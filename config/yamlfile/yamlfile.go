@@ -48,6 +48,14 @@ type gateDef struct {
 	Steps  []stepDef         `yaml:"steps"`
 	Always []string          `yaml:"always"`
 	Trust  *trustDef         `yaml:"trust"`
+	Cache  *cacheDef         `yaml:"cache"`
+	Tools  []string          `yaml:"tools"`
+}
+
+type cacheDef struct {
+	Agreements int      `yaml:"agreements"`
+	Store      string   `yaml:"store"`
+	IgnoreEnv  []string `yaml:"ignore-env"`
 }
 
 type trustDef struct {
@@ -66,6 +74,8 @@ type stepDef struct {
 	Inputs  []string          `yaml:"inputs"`
 	Select  *selectDef        `yaml:"select"`
 	Split   *splitDef         `yaml:"split"`
+	Outputs *[]string         `yaml:"outputs"`
+	Cache   *bool             `yaml:"cache"`
 }
 
 type selectDef port.Select
@@ -193,6 +203,13 @@ func Parse(path string, data []byte) (port.Config, error) {
 		if def.Trust != nil {
 			g.Trust = def.Trust.Agreements
 		}
+		if def.Cache != nil {
+			if def.Cache.Agreements < 1 {
+				return port.Config{}, wrap(path, fmt.Errorf("gate %q has cache agreements %d (fix: set cache: {agreements: 20}, at least 1, or remove cache to turn caching off)", name, def.Cache.Agreements))
+			}
+			g.Cache = &port.CacheConfig{Agreements: def.Cache.Agreements, Store: def.Cache.Store, IgnoreEnv: def.Cache.IgnoreEnv}
+		}
+		g.Tools = def.Tools
 		for _, s := range def.Steps {
 			step := port.Step{ID: s.ID, Run: s.Run, Needs: s.Needs, Locks: s.Locks, Env: plan.MergeEnv(f.Gates[name].Env, s.Env), Dir: strings.TrimSuffix(s.Dir, "/"), Timeout: time.Duration(s.Timeout), Isolate: s.Isolate, Inputs: s.Inputs}
 			if s.Select != nil {
@@ -203,6 +220,10 @@ func Parse(path string, data []byte) (port.Config, error) {
 				sp := port.Split(*s.Split)
 				step.Split = &sp
 			}
+			if s.Outputs != nil {
+				step.Outputs, step.OutputsSet = append([]string{}, *s.Outputs...), true
+			}
+			step.NoCache = s.Cache != nil && !*s.Cache
 			g.Steps = append(g.Steps, step)
 		}
 		if err := plan.ValidateFile(g, def.Trust != nil); err != nil {
@@ -257,6 +278,8 @@ func kind(t string) string {
 		return "gate"
 	case "trustDef":
 		return "trust"
+	case "cacheDef":
+		return "cache"
 	default:
 		return "file"
 	}
@@ -265,11 +288,13 @@ func kind(t string) string {
 func allowed(t string) string {
 	switch t {
 	case "stepDef":
-		return "a step takes id, run, needs, locks, env, dir, timeout, isolate, inputs, select and split"
+		return "a step takes id, run, needs, locks, env, dir, timeout, isolate, inputs, select, split, outputs and cache"
 	case "gateDef":
-		return "a gate takes env, steps, always and trust"
+		return "a gate takes env, steps, always, trust, cache and tools"
 	case "trustDef":
 		return "trust takes agreements"
+	case "cacheDef":
+		return "cache takes agreements, store and ignore-env"
 	default:
 		return "the file takes version and gates"
 	}
@@ -299,6 +324,12 @@ func Encode(cfg port.Config) ([]byte, error) {
 		}
 		if g.Trust > 0 {
 			pairs = append(pairs, "trust", flow(mapping("agreements", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprint(g.Trust)})))
+		}
+		if g.Cache != nil {
+			pairs = append(pairs, "cache", cacheNode(*g.Cache))
+		}
+		if len(g.Tools) > 0 {
+			pairs = append(pairs, "tools", list(g.Tools))
 		}
 		gates.Content = append(gates.Content, str(g.Name), mapping(pairs...))
 	}
@@ -355,7 +386,24 @@ func stepNode(s port.Step) *yaml.Node {
 	if s.Split != nil {
 		pairs = append(pairs, "split", splitNode(*s.Split))
 	}
+	if s.OutputsSet {
+		pairs = append(pairs, "outputs", flow(list(s.Outputs)))
+	}
+	if s.NoCache {
+		pairs = append(pairs, "cache", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "false"})
+	}
 	return mapping(pairs...)
+}
+
+func cacheNode(c port.CacheConfig) *yaml.Node {
+	pairs := []any{"agreements", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprint(c.Agreements)}}
+	if c.Store != "" {
+		pairs = append(pairs, "store", str(c.Store))
+	}
+	if len(c.IgnoreEnv) > 0 {
+		pairs = append(pairs, "ignore-env", flow(list(c.IgnoreEnv)))
+	}
+	return flow(mapping(pairs...))
 }
 
 func selectNode(sel port.Select) *yaml.Node {

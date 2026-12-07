@@ -38,7 +38,7 @@ func (Format) Encode(cfg port.Config) ([]byte, error) { return Encode(cfg) }
 // Starter implements port.ConfigFormat.
 func (Format) Starter() []byte { return Starter() }
 
-var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "trust"}
+var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "trust", "cache", "tools"}
 
 var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "env", "dir", "locks", "isolate", "timeout", "split", "select"}
 
@@ -52,7 +52,7 @@ func Parse(path string, data []byte) (port.Config, error) {
 }
 
 func parse(data []byte) (port.Gate, error) {
-	top, _, err := object(data, "the file", topKeys, "the file takes $schema, tasks, globalDependencies, globalEnv (or env) and trust")
+	top, _, err := object(data, "the file", topKeys, "the file takes $schema, tasks, globalDependencies, globalEnv (or env), trust, cache and tools")
 	if err != nil {
 		return port.Gate{}, err
 	}
@@ -69,6 +69,14 @@ func parse(data []byte) (port.Gate, error) {
 		if g.Trust, err = trust(top["trust"]); err != nil {
 			return port.Gate{}, err
 		}
+	}
+	if top["cache"] != nil {
+		if g.Cache, err = cacheConfig(top["cache"]); err != nil {
+			return port.Gate{}, err
+		}
+	}
+	if err := decode(top["tools"], &g.Tools, "tools", "a list of commands"); err != nil {
+		return port.Gate{}, err
 	}
 	if top["tasks"] == nil {
 		return port.Gate{}, errors.New(`no tasks (fix: add "tasks": {"test": {"command": "go test ./..."}})`)
@@ -114,6 +122,23 @@ func trust(raw json.RawMessage) (int, error) {
 	return *t.Agreements, nil
 }
 
+func cacheConfig(raw json.RawMessage) (*port.CacheConfig, error) {
+	var c struct {
+		Agreements *int     `json:"agreements"`
+		Store      string   `json:"store"`
+		IgnoreEnv  []string `json:"ignore-env"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil || c.Agreements == nil {
+		return nil, errors.New(`cache must be {"agreements": N} with optional "store" and "ignore-env" (fix: set "cache": {"agreements": 20}, or remove it to turn caching off)`)
+	}
+	if *c.Agreements < 1 {
+		return nil, fmt.Errorf(`cache has agreements %d (fix: set "cache": {"agreements": 20}, at least 1, or remove cache to turn caching off)`, *c.Agreements)
+	}
+	return &port.CacheConfig{Agreements: *c.Agreements, Store: c.Store, IgnoreEnv: c.IgnoreEnv}, nil
+}
+
 func task(id string, raw json.RawMessage) (port.Step, error) {
 	where := fmt.Sprintf("task %q", id)
 	fields, _, err := object(raw, where, taskKeys, "a task takes command, dependsOn, inputs, outputs, cache, env, dir, locks, isolate, timeout, split and select")
@@ -138,14 +163,17 @@ func task(id string, raw json.RawMessage) (port.Step, error) {
 	if slices.ContainsFunc(s.Inputs, func(in string) bool { return strings.Contains(in, "$TURBO_") }) {
 		return port.Step{}, fmt.Errorf(`%s inputs holds a $TURBO_ marker, which has no meaning here (fix: list globs; a task without inputs is reached by every change)`, where)
 	}
-	var outputs []string
-	if err := decode(fields["outputs"], &outputs, where+" outputs", "a list of globs"); err != nil {
-		return port.Step{}, err
+	if fields["outputs"] != nil {
+		s.Outputs, s.OutputsSet = []string{}, true
+		if err := decode(fields["outputs"], &s.Outputs, where+" outputs", "a list of globs"); err != nil {
+			return port.Step{}, err
+		}
 	}
-	var cache bool
+	cache := true
 	if err := decode(fields["cache"], &cache, where+" cache", "true or false"); err != nil {
 		return port.Step{}, err
 	}
+	s.NoCache = !cache
 	if s.Env, err = envMap(fields["env"], where+" env"); err != nil {
 		return port.Step{}, err
 	}
@@ -417,6 +445,19 @@ func Encode(cfg port.Config) ([]byte, error) {
 	if g.Trust > 0 {
 		doc = append(doc, pair{"trust", ordered{{"agreements", g.Trust}}})
 	}
+	if g.Cache != nil {
+		c := ordered{{"agreements", g.Cache.Agreements}}
+		if g.Cache.Store != "" {
+			c = append(c, pair{"store", g.Cache.Store})
+		}
+		if len(g.Cache.IgnoreEnv) > 0 {
+			c = append(c, pair{"ignore-env", g.Cache.IgnoreEnv})
+		}
+		doc = append(doc, pair{"cache", c})
+	}
+	if len(g.Tools) > 0 {
+		doc = append(doc, pair{"tools", g.Tools})
+	}
 	tasks := ordered{}
 	for _, s := range g.Steps {
 		tasks = append(tasks, pair{s.ID, taskOf(s)})
@@ -465,6 +506,12 @@ func taskOf(s port.Step) ordered {
 	}
 	if len(s.Inputs) > 0 {
 		t = append(t, pair{"inputs", s.Inputs})
+	}
+	if s.OutputsSet {
+		t = append(t, pair{"outputs", s.Outputs})
+	}
+	if s.NoCache {
+		t = append(t, pair{"cache", false})
 	}
 	if s.Select != nil {
 		if len(s.Select.Options) == 0 {

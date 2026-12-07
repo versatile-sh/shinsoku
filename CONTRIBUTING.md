@@ -24,12 +24,13 @@ Dependencies point inward: adapters import `port`, `schema`, `core` and the stan
 | Folder | Role |
 |---|---|
 | `schema/` | `report.json`: the run record every layer shares |
-| `port/` | What the core needs from outside: `StepSource`, `Executor`, `Splitter`, `Selector`, `ConfigFormat`, `Reporter`, `Store`, `Repo`, `Clock`, and the plain types they speak (`Step`, `Gate`, `Outcome`, `SplitPlan`, `Selection`, `Changes`) |
+| `port/` | What the core needs from outside: `StepSource`, `Executor`, `Splitter`, `Selector`, `ConfigFormat`, `Cache`, `Reporter`, `Store`, `Repo`, `Clock`, and the plain types they speak (`Step`, `Gate`, `Outcome`, `SplitPlan`, `Selection`, `Changes`) |
 | `core/plan` | Validation, topological waves, the serial order, task selection with or without dependencies, the gate `env` merge. Pure |
 | `core/shard` | Expands split steps into shards (ids, inheritance, needs fan-in) or into their unsplit form. Pure |
 | `core/sched` | The scheduler: jobs, needs, locks, fail-fast, cancellation. Pure: the runner and the clock are injected |
 | `core/compare` | The parity verdict of two runs, test by test for a split step. Pure |
 | `core/affect` | Globs, the `always` list, the order of the selection rules, trust, needs and the narrowed gate. Pure: selectors are asked through a callback |
+| `core/cache` | The cache key from its ingredients, which steps may be cached and served, the check of a hit against a real run, and the cache streaks. Pure |
 | `core/shadow` | The shadow verdict of a selected run against a full run, the rerun confirmation, and the streaks of the ledger. Pure |
 | `balance/` | Packs units with estimated costs into shards that finish together, and checks a split is complete. Standalone library |
 | `split/gotest` | Lists Go packages and tests, plans balanced `go test` shards, reads test times, and maps changed files to the packages they reach through `go list -deps -test`. Standalone library |
@@ -39,7 +40,9 @@ Dependencies point inward: adapters import `port`, `schema`, `core` and the stan
 | `selector/gotest` | `Selector` over `split/gotest` and the go tool |
 | `exec/local` | `Executor` on this machine: `sh -c`, process groups, rusage |
 | `report/text`, `report/json` | `Reporter`s, and the live start and end lines |
-| `store/fs` | `Store` under `.shinsoku/runs`, unit times under `.shinsoku/times`, the shadow ledger `.shinsoku/shadow/ledger.jsonl` |
+| `store/fs` | `Store` under `.shinsoku/runs`, unit times under `.shinsoku/times`, the shadow ledger `.shinsoku/shadow/ledger.jsonl`, the cache ledger `.shinsoku/cache/ledger.jsonl` |
+| `cache/fs` | `Cache` of step results under the user cache folder |
+| `fingerprint/` | Hashes the ingredients of a cache key from the disk: input globs, the Go closure of a step, the inherited environment, a step definition |
 | `gitrepo/` | `Repo` through the git command line, including the files changed since a merge base and the default branch |
 | `app/` | The command table and its help, flag parsing, the registry of adapters, the exit codes |
 | `cmd/shinsoku/` | `main` |
@@ -88,6 +91,16 @@ A selector maps changed files to the units of a step they reach: pytest by test 
 5. Keep the mapping in a standalone library and put external calls behind an injected runner, tested with recorded output (`split/gotest/testdata/deps.json` holds a `go list -deps -test -json` stream with `ROOT` for the module folder). Register it: `Selectors: map[string]port.Selector{"gotest": …, "pytest": …}`. `select: pytest` now works.
 
 A selection is never trusted on its word: document that a new selector starts in shadow, and test its widening cases first.
+
+### A cache store
+
+A store keeps cached step results somewhere: the user cache folder, a shared folder, a remote object store.
+
+1. Create `cache/<name>/` with a type that implements `port.Cache`: `Get(key)`, `Put(key, entry)`, `Delete(key)` and `List()`. A key is 64 lowercase hex digits; refuse anything else with an error wrapping `port.ErrInvalid`.
+2. `Get` answers `found == false` with no error for an absent key, and an error wrapping `port.ErrCorrupt` for an entry that cannot be decoded or was stored under another key: shinsoku warns and treats it as a miss. Any other error is a miss too.
+3. `Put` must never leave a half-written entry visible to a concurrent `Get`: write then rename, or use the store's conditional or atomic write. Two runs may `Put` the same key at once; the last one wins.
+4. The store never decides what is trusted: the streaks live in the cache ledger of the checkout, so a shared store only shares results, never trust.
+5. Register a constructor under a name in `Caches`, taking the folder shinsoku computed for the project: `Caches: map[string]func(root string) port.Cache{"fs": …, "s3": …}`. `cache: {agreements: 20, store: s3}` now selects it. Test it with the `cache/fs` tests as the model, `-race` on.
 
 ### A reporter
 

@@ -105,6 +105,7 @@ type runSpec struct {
 	reuse      *reuse
 	logs       string
 	summarize  bool
+	cache      *cacheSpec
 }
 
 func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Writer) (schema.Report, port.RunDir, error) {
@@ -160,9 +161,14 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 		runner := newStepRunner(env, spec.executor, dir)
 		runner.jobs, runner.keepTmp, runner.live, runner.wholes, runner.prefix = jobs, spec.keepTmp, detail, wholes, projectPrefix(ctx, env)
 		runner.only, runner.reuse = spec.only, spec.reuse
+		if spec.cache != nil {
+			if runner.cache, err = openCache(ctx, env, spec.cache, g, report, spec.serial, live); err != nil {
+				return schema.Report{}, port.RunDir{}, err
+			}
+		}
 		s := sched.Scheduler{
 			Now:      env.Now,
-			Observer: liveLines{inner: textreport.Live{W: live, Log: func(id string) string { return shown(runner.log(id)) }}, logs: spec.logs},
+			Observer: liveLines{inner: cacheObserver{inner: textreport.Live{W: live, Log: func(id string) string { return shown(runner.log(id)) }}, rc: runner.cache, w: live}, logs: spec.logs},
 			Run:      runner.run,
 			Split:    runner,
 		}
@@ -174,6 +180,11 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 		if spec.order != nil {
 			report.Steps = ordered(spec.order, res.Steps, spec.unaffected)
 		}
+		if err := runner.cache.commit(ctx, &report); err != nil {
+			return schema.Report{}, port.RunDir{}, err
+		}
+		runner.cache.finish(report.Steps)
+		report.Status = cachedStatus(report.Status, report.Steps)
 	}
 	if err := store.Save(dir, report); err != nil {
 		return schema.Report{}, port.RunDir{}, err
@@ -191,16 +202,17 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 		fmt.Fprintf(live, "NOTHING AFFECTED: %s unaffected, none ran: shinsoku report %s\n", plural(len(report.Steps), "step"), dir.Name)
 		return report, dir, nil
 	}
-	counts := ""
-	if n := len(spec.unaffected); n > 0 {
-		counts = fmt.Sprintf(" (%d ran, %d unaffected)", len(report.Steps)-n, n)
+	if report.Status == schema.StatusCached {
+		fmt.Fprintf(live, "ALL CACHED: no step ran, every result was served from the cache%s: shinsoku report %s\n", countsText(report.Steps), dir.Name)
+		return report, dir, nil
 	}
+	counts := countsText(report.Steps)
 	fmt.Fprintf(live, "%s in %s%s: shinsoku report %s\n", strings.ToUpper(string(report.Status)), textDuration(report.WallMS), counts, dir.Name)
 	return report, dir, nil
 }
 
 type liveLines struct {
-	inner textreport.Live
+	inner sched.Observer
 	logs  string
 }
 
@@ -278,6 +290,8 @@ func compareCmd(env Env, args []string, stdout, stderr io.Writer) error {
 	if len(positional) < 2 && !*asJSON {
 		fmt.Fprintf(stdout, "comparing %s (%s) with %s (%s)\n", a.Name, a.Mode, b.Name, b.Mode)
 	}
+	a, notesA := forCompare(a)
+	b, notesB := forCompare(b)
 	var tests compare.Tests
 	if tests.A, err = resultsOf(a, dirA, env.Registry); err != nil {
 		return err
@@ -286,6 +300,7 @@ func compareCmd(env Env, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	cmpd := compare.RunsWith(a, b, tests, compare.Options{AllowDifferentTree: *allowTree})
+	cmpd.Notes = append(cmpd.Notes, append(notesA, notesB...)...)
 	if err := env.Registry.reporter(*asJSON).Compare(stdout, cmpd); err != nil {
 		return err
 	}
