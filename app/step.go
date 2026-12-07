@@ -13,10 +13,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/versatile-sh/gate-engine/core/sched"
-	"github.com/versatile-sh/gate-engine/core/shard"
-	"github.com/versatile-sh/gate-engine/port"
-	"github.com/versatile-sh/gate-engine/schema"
+	"github.com/versatile-sh/shinsoku/core/sched"
+	"github.com/versatile-sh/shinsoku/core/shard"
+	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/schema"
 )
 
 const exitNotFound = 127
@@ -52,10 +52,80 @@ type stepRunner struct {
 	groups    map[string]*splitGroup
 	wholes    map[string][]string
 	prefix    string
+	only      map[string][]string
+	reuse     *reuse
+	reused    map[string]schema.StepRun
 }
 
 func newStepRunner(env Env, executor port.Executor, dir port.RunDir) *stepRunner {
-	return &stepRunner{env: env, executor: executor, dir: dir, collect: newCollector(env), live: io.Discard, worktrees: map[string]string{}, groups: map[string]*splitGroup{}, wholes: map[string][]string{}}
+	return &stepRunner{
+		env: env, executor: executor, dir: dir, collect: newCollector(env), live: io.Discard, worktrees: map[string]string{},
+		groups: map[string]*splitGroup{}, wholes: map[string][]string{}, reused: map[string]schema.StepRun{},
+	}
+}
+
+type reuse struct {
+	from  port.RunDir
+	steps map[string]schema.StepRun
+}
+
+func newReuse(dir port.RunDir, r schema.Report) *reuse {
+	out := &reuse{from: dir, steps: map[string]schema.StepRun{}}
+	for _, s := range r.Steps {
+		switch s.Status {
+		case schema.StatusPassed, schema.StatusFailed, schema.StatusTimedOut:
+			out.steps[reuseKey(logical(s.ID, s.SplitOf), s.Run, s.Dir, s.Isolate)] = s
+		}
+	}
+	return out
+}
+
+func logical(id, splitOf string) string {
+	if splitOf != "" {
+		return splitOf
+	}
+	return id
+}
+
+func reuseKey(id string, run []string, dir, isolate string) string {
+	return strings.Join(append([]string{id, dir, isolate}, run...), "\x00")
+}
+
+func (u *reuse) find(step port.Step) (schema.StepRun, bool) {
+	if u == nil {
+		return schema.StepRun{}, false
+	}
+	s, ok := u.steps[reuseKey(logical(step.ID, step.SplitOf), step.Run, step.Dir, step.Isolate)]
+	return s, ok
+}
+
+func (r *stepRunner) replay(step port.Step, prior schema.StepRun, inv port.Invocation) port.Outcome {
+	copyFile := func(rel, to string) {
+		if rel == "" {
+			return
+		}
+		data, err := os.ReadFile(filepath.Join(r.reuse.from.Path, rel))
+		if err != nil {
+			return
+		}
+		_ = os.MkdirAll(filepath.Dir(to), 0o755)
+		_ = os.WriteFile(to, data, 0o644)
+	}
+	copyFile(prior.Log, inv.Log)
+	if inv.Results != "" {
+		copyFile(prior.Results, inv.Results)
+		if got, err := readResults(r.env.Registry, schema.StepRun{Splitter: step.Splitter, Results: prior.Results}, r.reuse.from); err == nil {
+			r.keepResults(step, got, false)
+		}
+	}
+	r.note(inv.Log, "reused from run "+r.reuse.from.Name+", step "+prior.ID+": the same command on the same commit")
+	r.mu.Lock()
+	r.reused[step.ID] = prior
+	r.mu.Unlock()
+	return port.Outcome{
+		Status: prior.Status, ExitCode: prior.ExitCode, Reason: prior.Reason, PeakRSSKiB: prior.PeakRSSKiB,
+		UserCPU: time.Duration(prior.UserCPUMS) * time.Millisecond, SystemCPU: time.Duration(prior.SystemCPUMS) * time.Millisecond,
+	}
 }
 
 func (r *stepRunner) log(id string) string {
@@ -76,7 +146,7 @@ func projectKey(dir string) string {
 }
 
 func (r *stepRunner) scratch(root, kind, id string) string {
-	return filepath.Join(root, "gate", kind, projectKey(r.env.Dir), r.dir.Name, id)
+	return filepath.Join(root, "shinsoku", kind, projectKey(r.env.Dir), r.dir.Name, id)
 }
 
 func (r *stepRunner) tmpDir(id string) string {
@@ -123,6 +193,9 @@ func (r *stepRunner) run(ctx context.Context, step port.Step) port.Outcome {
 	inv := port.Invocation{Step: step, Dir: filepath.Join(r.env.Dir, step.Dir), Log: r.log(step.ID), TmpDir: r.tmpDir(step.ID)}
 	if step.Splitter != "" {
 		inv.Results = r.results(step.ID)
+	}
+	if prior, ok := r.reuse.find(step); ok {
+		return r.replay(step, prior, inv)
 	}
 	if deadline, timeout, ok := r.deadline(step); ok {
 		if !time.Now().Before(deadline) {
@@ -232,7 +305,7 @@ func (r *stepRunner) Expand(ctx context.Context, step port.Step) ([]port.Step, e
 		}
 		root = r.inTree(g.tree)
 	}
-	if g.req, err = r.env.request(step, r.jobs, r.live); err != nil {
+	if g.req, err = r.env.request(step, r.jobs, r.only[step.ID], r.live); err != nil {
 		r.drop(ctx, g)
 		return nil, err
 	}
@@ -240,6 +313,7 @@ func (r *stepRunner) Expand(ctx context.Context, step port.Step) ([]port.Step, e
 	p, err := sp.Plan(ctx, g.req)
 	switch {
 	case err == nil:
+		p.Note = narrowNote(p.Note, g.req.Only)
 	case errors.Is(err, port.ErrInvalid) || ctx.Err() != nil:
 		r.drop(ctx, g)
 		return nil, err
@@ -360,7 +434,7 @@ func (r *stepRunner) drop(ctx context.Context, g *splitGroup) {
 		return
 	}
 	if err := r.removeTree(ctx, g.tree); err != nil {
-		fmt.Fprintf(r.live, "gate: remove the planning worktree %s: %v\n", g.tree, err)
+		fmt.Fprintf(r.live, "shinsoku: remove the planning worktree %s: %v\n", g.tree, err)
 	}
 	g.tree = ""
 }
@@ -371,7 +445,7 @@ func (r *stepRunner) note(log, msg string) {
 		return
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "gate: %s\n", msg)
+	fmt.Fprintf(f, "shinsoku: %s\n", msg)
 }
 
 func (r *stepRunner) finish(steps []schema.StepRun) {
@@ -397,6 +471,9 @@ func (r *stepRunner) finish(steps []schema.StepRun) {
 		}
 		if w, ok := r.wholes[steps[i].SplitOf]; ok {
 			steps[i].Whole = w
+		}
+		if prior, ok := r.reused[id]; ok {
+			steps[i].ReusedFrom, steps[i].WallMS = r.reuse.from.Name, prior.WallMS
 		}
 	}
 }

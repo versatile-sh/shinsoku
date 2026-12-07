@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"io"
 
-	"github.com/versatile-sh/gate-engine/port"
-	"github.com/versatile-sh/gate-engine/schema"
+	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/schema"
 )
 
 // Reporter implements port.Reporter with indented JSON.
@@ -33,9 +33,10 @@ type planSplit struct {
 }
 
 type plan struct {
-	Gate   string       `json:"gate"`
-	Waves  [][]planStep `json:"waves"`
-	Splits []planSplit  `json:"splits"`
+	Gate      string            `json:"gate"`
+	Waves     [][]planStep      `json:"waves"`
+	Splits    []planSplit       `json:"splits"`
+	Selection *schema.Selection `json:"selection,omitempty"`
 }
 
 type row struct {
@@ -63,9 +64,9 @@ func (Reporter) Run(w io.Writer, dir port.RunDir, r schema.Report) error {
 	return write(w, run{Dir: dir.Path, Report: r})
 }
 
-// Plan writes the waves of a gate and the balance of each split step.
+// Plan writes the waves of a gate, the balance of each split step and, with --since, the selection.
 func (Reporter) Plan(w io.Writer, v port.PlanView) error {
-	p := plan{Gate: v.Gate, Waves: make([][]planStep, len(v.Waves)), Splits: []planSplit{}}
+	p := plan{Gate: v.Gate, Waves: make([][]planStep, len(v.Waves)), Splits: []planSplit{}, Selection: v.Selection}
 	for i, wave := range v.Waves {
 		p.Waves[i] = []planStep{}
 		for _, s := range wave.Steps {

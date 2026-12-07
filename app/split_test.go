@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/versatile-sh/gate-engine/app"
-	"github.com/versatile-sh/gate-engine/port"
-	"github.com/versatile-sh/gate-engine/schema"
-	gotestsplit "github.com/versatile-sh/gate-engine/splitter/gotest"
+	"github.com/versatile-sh/shinsoku/app"
+	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/schema"
+	gotestsplit "github.com/versatile-sh/shinsoku/splitter/gotest"
 )
 
 const splitProject = `version: 1
@@ -62,7 +62,7 @@ func (e streamExecutor) Execute(_ context.Context, inv port.Invocation) port.Out
 	var lines []string
 	words := strings.Fields(inv.Step.Run[0])
 	switch {
-	case strings.HasPrefix(inv.Step.Run[0], "gate_list="):
+	case strings.HasPrefix(inv.Step.Run[0], "shinsoku_list="):
 		words = remainder(inv.Step.Run[0])
 	case slices.Contains(words, "./..."):
 		words = slices.Sorted(maps.Keys(seconds))
@@ -90,9 +90,9 @@ func remainder(command string) []string {
 	for line := range strings.Lines(command) {
 		line = strings.TrimSpace(line)
 		switch {
-		case strings.HasSuffix(line, "<<'GATE_EXCLUDE'"):
+		case strings.HasSuffix(line, "<<'SHINSOKU_EXCLUDE'"):
 			in = true
-		case line == "GATE_EXCLUDE":
+		case line == "SHINSOKU_EXCLUDE":
 			in = false
 		case in:
 			excluded = append(excluded, line)
@@ -104,10 +104,10 @@ func remainder(command string) []string {
 func splitEnv(t *testing.T, drop string) app.Env {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "gate.yml"), []byte(splitProject), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "shinsoku.yml"), []byte(splitProject), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	commitAll(t, dir, ".gate/\n")
+	commitAll(t, dir, ".shinsoku/\n")
 	env := newEnv(t, dir)
 	env.Registry.Splitters[gotestsplit.Name] = gotestsplit.Splitter{Runner: listRunner{}}
 	env.Registry.Executors["stream"] = streamExecutor{drop: drop}
@@ -129,7 +129,7 @@ type planJSON struct {
 
 func planOf(t *testing.T, env app.Env, args ...string) planJSON {
 	t.Helper()
-	r := gate(t, env, append([]string{"plan", "--json"}, args...)...)
+	r := cli(t, env, append([]string{"plan", "--json"}, args...)...)
 	if r.code != app.ExitOK {
 		t.Fatalf("plan: %d %s%s", r.code, r.stdout, r.stderr)
 	}
@@ -142,12 +142,12 @@ func planOf(t *testing.T, env app.Env, args ...string) planJSON {
 
 func TestTimesAreRecordedThenBalanceTheNextPlan(t *testing.T) {
 	env := splitEnv(t, "")
-	first := gate(t, env, "plan", "--jobs", "2")
-	if first.code != app.ExitOK || !strings.Contains(first.stdout, "test#02") || !strings.Contains(first.stdout, "split test by gotest: 3 shards") || !strings.Contains(first.stdout, "UNBALANCED: estimate: planned before its needs ran; gate run plans it again once they pass; no recorded times yet") {
+	first := cli(t, env, "plan", "--jobs", "2")
+	if first.code != app.ExitOK || !strings.Contains(first.stdout, "test#02") || !strings.Contains(first.stdout, "split test by gotest: 3 shards") || !strings.Contains(first.stdout, "UNBALANCED: estimate: planned before its needs ran; shinsoku run plans it again once they pass; no recorded times yet") {
 		t.Fatalf("first plan: %d\n%s%s", first.code, first.stdout, first.stderr)
 	}
-	run := gate(t, env, "run", "--executor", "stream", "--jobs", "2")
-	if run.code != app.ExitOK || !strings.Contains(run.stdout, "times    test  10 units recorded in .gate/times/test.json") {
+	run := cli(t, env, "run", "--executor", "stream", "--jobs", "2")
+	if run.code != app.ExitOK || !strings.Contains(run.stdout, "times    test  10 units recorded in .shinsoku/times/test.json") {
 		t.Fatalf("run: %d\n%s%s", run.code, run.stdout, run.stderr)
 	}
 	p := planOf(t, env)
@@ -167,7 +167,7 @@ func TestTimesAreRecordedThenBalanceTheNextPlan(t *testing.T) {
 	if after := p.Waves[2][0]; after.ID != "after" || !slices.Equal(after.Needs, []string{"test#01", "test#02", "test#03", "test#04"}) {
 		t.Fatalf("after %+v must wait for every shard", after)
 	}
-	text := gate(t, env, "plan")
+	text := cli(t, env, "plan")
 	if !strings.Contains(text.stdout, "test#01  est 1m40s  needs tools") || !strings.Contains(text.stdout, "est max 1m40s min 1m30s, balance 0.90") {
 		t.Fatalf("text plan:\n%s", text.stdout)
 	}
@@ -175,11 +175,11 @@ func TestTimesAreRecordedThenBalanceTheNextPlan(t *testing.T) {
 
 func TestSerialRunsTheUnsplitStepAndCompareProvesParity(t *testing.T) {
 	env := splitEnv(t, "")
-	serial := runReport(t, gate(t, env, "run", "--serial", "--executor", "stream", "--json"))
-	if len(serial.Steps) != 3 || serial.Steps[1].ID != "test" || serial.Steps[1].Run[0] != `go test -json -count=1 ./... > "$GATE_RESULTS"` || serial.Steps[1].Results != "steps/test.json" {
+	serial := runReport(t, cli(t, env, "run", "--serial", "--executor", "stream", "--json"))
+	if len(serial.Steps) != 3 || serial.Steps[1].ID != "test" || serial.Steps[1].Run[0] != `go test -json -count=1 ./... > "$SHINSOKU_RESULTS"` || serial.Steps[1].Results != "steps/test.json" {
 		t.Fatalf("serial steps %+v", serial.Steps)
 	}
-	parallel := runReport(t, gate(t, env, "run", "--executor", "stream", "--json"))
+	parallel := runReport(t, cli(t, env, "run", "--executor", "stream", "--json"))
 	if len(parallel.Steps) != 6 || parallel.Steps[1].SplitOf != "test" || parallel.Steps[4].ID != "test#04" {
 		t.Fatalf("parallel steps %+v", parallel.Steps)
 	}
@@ -187,16 +187,16 @@ func TestSerialRunsTheUnsplitStepAndCompareProvesParity(t *testing.T) {
 	if err != nil || !strings.Contains(string(log), "ok  \tm/a") {
 		t.Fatalf("shard log %q %v: the stream must be readable as text", log, err)
 	}
-	cmp := gate(t, env, "compare", serial.Name, parallel.Name)
+	cmp := cli(t, env, "compare", serial.Name, parallel.Name)
 	if cmp.code != app.ExitOK || !strings.Contains(cmp.stdout, "SAME  test  (passed, 1 part vs 4 parts, 5 tests agree)") || !strings.Contains(cmp.stdout, "SAME: 3 steps agree") {
 		t.Fatalf("compare: %d\n%s%s", cmp.code, cmp.stdout, cmp.stderr)
 	}
 	dropped := splitEnv(t, "m/c")
-	if err := os.CopyFS(filepath.Join(dropped.Dir, ".gate"), os.DirFS(filepath.Join(env.Dir, ".gate"))); err != nil {
+	if err := os.CopyFS(filepath.Join(dropped.Dir, ".shinsoku"), os.DirFS(filepath.Join(env.Dir, ".shinsoku"))); err != nil {
 		t.Fatal(err)
 	}
-	broken := runReport(t, gate(t, dropped, "run", "--executor", "stream", "--json"))
-	diff := gate(t, dropped, "compare", serial.Name, broken.Name)
+	broken := runReport(t, cli(t, dropped, "run", "--executor", "stream", "--json"))
+	diff := cli(t, dropped, "compare", serial.Name, broken.Name)
 	if diff.code != app.ExitFail || !strings.Contains(diff.stdout, "DIFF  test: only in "+serial.Name+": m/c.Test1") {
 		t.Fatalf("compare with a dropped test: %d\n%s%s", diff.code, diff.stdout, diff.stderr)
 	}
@@ -204,7 +204,7 @@ func TestSerialRunsTheUnsplitStepAndCompareProvesParity(t *testing.T) {
 
 func TestOnlyASplitStepRunsAllItsShards(t *testing.T) {
 	env := splitEnv(t, "")
-	rep := runReport(t, gate(t, env, "run", "--only", "test", "--executor", "stream", "--json"))
+	rep := runReport(t, cli(t, env, "run", "test", "--executor", "stream", "--json"))
 	var got []string
 	for _, s := range rep.Steps {
 		got = append(got, s.ID)
@@ -223,10 +223,10 @@ func (unplannable) Plan(context.Context, port.SplitRequest) (port.SplitPlan, err
 func TestRunFallsBackToTheUnsplitCommandWhenPlanningFails(t *testing.T) {
 	env := splitEnv(t, "")
 	env.Registry.Splitters[gotestsplit.Name] = unplannable{gotestsplit.Splitter{Runner: listRunner{}}}
-	if p := gate(t, env, "plan"); p.code != app.ExitUsage || !strings.Contains(p.stderr, "no required module") {
+	if p := cli(t, env, "plan"); p.code != app.ExitUsage || !strings.Contains(p.stderr, "no required module") {
 		t.Fatalf("plan must stay strict: %d %s", p.code, p.stderr)
 	}
-	r := gate(t, env, "run", "--executor", "stream")
+	r := cli(t, env, "run", "--executor", "stream")
 	if r.code != app.ExitOK || !strings.Contains(r.stdout, "split    test  cannot be planned, so it runs unsplit as one shard") || !strings.Contains(r.stdout, "ok       test#01") {
 		t.Fatalf("run: %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
@@ -240,12 +240,12 @@ func (brokenSplitter) Verify(context.Context, port.SplitRequest) (port.SplitPlan
 
 func TestVerifyExitsOneOnABrokenPlan(t *testing.T) {
 	env := splitEnv(t, "")
-	ok := gate(t, env, "verify")
+	ok := cli(t, env, "verify")
 	if ok.code != app.ExitOK || !strings.Contains(ok.stdout, "ok    test: 3 shards by gotest cover every unit exactly once") || !strings.Contains(ok.stdout, "test: estimate") {
 		t.Fatalf("verify: %d\n%s%s", ok.code, ok.stdout, ok.stderr)
 	}
 	env.Registry.Splitters[gotestsplit.Name] = brokenSplitter{gotestsplit.Splitter{Runner: listRunner{}}}
-	bad := gate(t, env, "verify")
+	bad := cli(t, env, "verify")
 	if bad.code != app.ExitFail || !strings.Contains(bad.stdout, "FAIL  test: incomplete split: missing m/c") {
 		t.Fatalf("verify: %d\n%s%s", bad.code, bad.stdout, bad.stderr)
 	}
@@ -254,7 +254,7 @@ func TestVerifyExitsOneOnABrokenPlan(t *testing.T) {
 func TestUnknownSplitterIsAConfigurationError(t *testing.T) {
 	env := splitEnv(t, "")
 	delete(env.Registry.Splitters, gotestsplit.Name)
-	r := gate(t, env, "run")
+	r := cli(t, env, "run")
 	if r.code != app.ExitUsage || !strings.Contains(r.stderr, `unknown splitter "gotest"`) {
 		t.Fatalf("%d %s", r.code, r.stderr)
 	}

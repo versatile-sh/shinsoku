@@ -1,4 +1,4 @@
-module github.com/versatile-sh/gate-engine
+module github.com/versatile-sh/shinsoku
 
 go 1.27.3
 

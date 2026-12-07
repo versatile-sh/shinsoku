@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/versatile-sh/gate-engine/core/plan"
-	"github.com/versatile-sh/gate-engine/core/shard"
-	"github.com/versatile-sh/gate-engine/port"
+	"github.com/versatile-sh/shinsoku/core/plan"
+	"github.com/versatile-sh/shinsoku/core/shard"
+	"github.com/versatile-sh/shinsoku/port"
 )
 
 func gate() port.Gate {

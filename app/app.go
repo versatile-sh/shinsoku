@@ -1,4 +1,4 @@
-// Package app is the composition root of the gate command line: flags, the registry of adapters and the exit-code contract.
+// Package app is the composition root of the shinsoku command line: flags, the registry of adapters and the exit-code contract.
 package app
 
 import (
@@ -13,10 +13,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/versatile-sh/gate-engine/port"
+	"github.com/versatile-sh/shinsoku/port"
 )
 
-// Version is the gate version written into every report.
+// Version is the shinsoku version written into every report.
 const Version = "0.1.0"
 
 // Exit codes: every step passed or runs agree; a step failed or runs differ; a usage or configuration error.
@@ -26,23 +26,7 @@ const (
 	ExitUsage = 2
 )
 
-const usage = `gate runs a project's check as parallel steps, records every step and proves parity with a serial run.
-
-usage:
-  gate init [--from mise:<task>] [--expand task,task|all] [--independent task,task|all] [--force]
-                                             write gate.yml
-  gate plan [gate] [--jobs N] [--serial] [--json]
-                                             print the steps in waves, shards with their estimates
-  gate run [gate] [--jobs N] [--serial] [--fail-fast] [--only id,id] [--label text] [--allow-dirty] [--json]
-                                             run the steps; every run is kept under .gate/runs
-  gate verify [gate] [--jobs N]              check that every split step runs each unit exactly once
-  gate report [run] [--json]                 print the last or the named run
-  gate compare <runA> <runB> [--json]        SAME or DIFF per step; exit 1 on any DIFF
-  gate version
-
-exit status: 0 passed, SAME or verified; 1 a step failed, DIFF or a split drops or doubles work; 2 usage or configuration error`
-
-// Env is everything gate reads from the process; tests build their own.
+// Env is everything shinsoku reads from the process; tests build their own.
 // Temp and Cache hold per-step temporary directories and kept worktrees, outside the project; empty means the system ones.
 type Env struct {
 	Now      port.Clock
@@ -71,13 +55,13 @@ func (env Env) cache() string {
 	return env.temp()
 }
 
-// Main runs gate with the real process environment and returns the exit code.
+// Main runs shinsoku with the real process environment and returns the exit code.
 func Main(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	dir, err := os.Getwd()
 	if err != nil {
-		fmt.Fprintln(stderr, "gate:", err)
+		fmt.Fprintln(stderr, "shinsoku:", err)
 		return ExitUsage
 	}
 	env := Env{Now: time.Now, Dir: dir, Environ: os.Environ(), CPUs: runtime.NumCPU()}
@@ -88,31 +72,52 @@ func Main(args []string, stdout, stderr io.Writer) int {
 // Run dispatches one command line and returns the exit code.
 func Run(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stdout, usage)
+		fmt.Fprintln(stdout, usageText())
 		return ExitOK
 	}
 	var err error
 	switch args[0] {
 	case "init":
 		err = initCmd(ctx, env, args[1:], stdout, stderr)
-	case "plan":
-		err = planCmd(ctx, env, args[1:], stdout, stderr)
 	case "run":
 		err = runCmd(ctx, env, args[1:], stdout, stderr)
+	case "plan":
+		err = planCmd(ctx, env, args[1:], stdout, stderr)
+	case "ls":
+		err = lsCmd(ctx, env, args[1:], stdout, stderr)
 	case "verify":
 		err = verifyCmd(ctx, env, args[1:], stdout, stderr)
+	case "shadow":
+		err = shadowCmd(ctx, env, args[1:], stdout, stderr)
 	case "report":
 		err = reportCmd(env, args[1:], stdout, stderr)
 	case "compare":
 		err = compareCmd(env, args[1:], stdout, stderr)
-	case "version":
-		fmt.Fprintln(stdout, "gate", Version)
+	case "version", "--version", "-v":
+		fmt.Fprintln(stdout, "shinsoku", Version)
 	case "help", "-h", "--help":
-		fmt.Fprintln(stdout, usage)
+		err = helpCmd(args[1:], stdout)
 	default:
 		err = badUsage(fmt.Sprintf("unknown command %q", args[0]))
 	}
+	var h helpError
+	if errors.As(err, &h) {
+		fmt.Fprint(stdout, h.Error())
+		return ExitOK
+	}
 	return exitCode(err, stderr)
+}
+
+func helpCmd(args []string, stdout io.Writer) error {
+	if len(args) == 0 {
+		fmt.Fprintln(stdout, usageText())
+		return nil
+	}
+	c, ok := findCommand(args[0])
+	if !ok {
+		return badUsage(fmt.Sprintf("unknown command %q", args[0]))
+	}
+	return helpError{c}
 }
 
 var errFailed = errors.New("failed")
@@ -133,10 +138,10 @@ func exitCode(err error, stderr io.Writer) int {
 	case errors.Is(err, flag.ErrHelp):
 		return ExitUsage
 	case errors.As(err, &u):
-		fmt.Fprintf(stderr, "gate: %s\n\n%s\n", u.msg, usage)
+		fmt.Fprintf(stderr, "shinsoku: %s\n(see shinsoku --help)\n", u.msg)
 		return ExitUsage
 	default:
-		fmt.Fprintln(stderr, "gate:", err)
+		fmt.Fprintln(stderr, "shinsoku:", err)
 		return ExitUsage
 	}
 }
@@ -154,10 +159,4 @@ func parseFlags(fs *flag.FlagSet, args []string) ([]string, error) {
 		positional = append(positional, args[0])
 		args = args[1:]
 	}
-}
-
-func newFlags(name string, stderr io.Writer) *flag.FlagSet {
-	fs := flag.NewFlagSet("gate "+name, flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	return fs
 }

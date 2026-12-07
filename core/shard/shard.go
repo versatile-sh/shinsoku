@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/versatile-sh/gate-engine/core/plan"
-	"github.com/versatile-sh/gate-engine/port"
+	"github.com/versatile-sh/shinsoku/core/plan"
+	"github.com/versatile-sh/shinsoku/port"
 )
 
 // Steps returns the split steps of g, in file order.

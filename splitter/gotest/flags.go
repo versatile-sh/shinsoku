@@ -64,19 +64,19 @@ var refusedFlags = map[string]string{
 	"fuzztime":            "it belongs to -fuzz, which no shard can share",
 	"fuzzminimizetime":    "it belongs to -fuzz, which no shard can share",
 	"failfast":            "it stops a package at its first failure, so the shards and the unsplit run would test different sets",
-	"args":                "every argument after it goes to the test binary, so the packages gate adds to each shard would not be tested",
+	"args":                "every argument after it goes to the test binary, so the packages shinsoku adds to each shard would not be tested",
 	"c":                   "it compiles the test binaries without running them, so no shard runs a test",
 	"n":                   "it prints the commands without running them, so no shard runs a test",
-	"exec":                "it runs each test binary through another program, which gate cannot prove behaves the same per shard",
-	"toolexec":            "it runs each build tool through another program, which gate cannot prove behaves the same per shard",
-	"C":                   "it changes the directory the command runs in, away from the one gate lists",
-	"buildmode":           "it changes what is built, which gate cannot prove is the same per shard",
-	"compiler":            "gate lists and checks packages with the gc toolchain only",
-	"gccgoflags":          "gate lists and checks packages with the gc toolchain only",
-	"installsuffix":       "it changes where packages are installed, which gate cannot prove is the same per shard",
-	"linkshared":          "it links against shared libraries, which gate cannot prove are the same per shard",
-	"pkgdir":              "it changes where packages are installed, which gate cannot prove is the same per shard",
-	"pgo":                 "the profile picked for each main package depends on the packages named, which gate cannot prove is the same per shard",
+	"exec":                "it runs each test binary through another program, which shinsoku cannot prove behaves the same per shard",
+	"toolexec":            "it runs each build tool through another program, which shinsoku cannot prove behaves the same per shard",
+	"C":                   "it changes the directory the command runs in, away from the one shinsoku lists",
+	"buildmode":           "it changes what is built, which shinsoku cannot prove is the same per shard",
+	"compiler":            "shinsoku lists and checks packages with the gc toolchain only",
+	"gccgoflags":          "shinsoku lists and checks packages with the gc toolchain only",
+	"installsuffix":       "it changes where packages are installed, which shinsoku cannot prove is the same per shard",
+	"linkshared":          "it links against shared libraries, which shinsoku cannot prove are the same per shard",
+	"pkgdir":              "it changes where packages are installed, which shinsoku cannot prove is the same per shard",
+	"pgo":                 "the profile picked for each main package depends on the packages named, which shinsoku cannot prove is the same per shard",
 	"artifacts":           "every shard would write into the same output directory",
 	"debug-actiongraph":   oneFile,
 	"debug-trace":         oneFile,
@@ -110,7 +110,7 @@ func refuseFlag(id, where, f string) error {
 	name, _, _ := flagName(f)
 	switch {
 	case slices.Contains(reservedFlags, name):
-		return invalid(id, fmt.Sprintf("has the flag %s in %s, which gate sets on each shard", f, where), "remove it")
+		return invalid(id, fmt.Sprintf("has the flag %s in %s, which shinsoku sets on each shard", f, where), "remove it")
 	case slices.Contains(outputFlags, name):
 		return invalid(id, fmt.Sprintf("has the flag %s in %s, which a split cannot honour: %s", f, where, oneFile), "remove it, or run it in a step without split")
 	}
@@ -118,7 +118,7 @@ func refuseFlag(id, where, f string) error {
 		return invalid(id, fmt.Sprintf("has the flag %s in %s, which a split cannot honour: %s", f, where, why), "remove it, or run it in a step without split")
 	}
 	if _, ok := safeFlags[name]; !ok {
-		return invalid(id, fmt.Sprintf("has the flag %s in %s, which gate does not know to be safe when the package list is divided", f, where), unknownFix)
+		return invalid(id, fmt.Sprintf("has the flag %s in %s, which shinsoku does not know to be safe when the package list is divided", f, where), unknownFix)
 	}
 	return nil
 }
@@ -133,13 +133,13 @@ func (s *scan) fields(fields []string) error {
 	for i := 0; i < len(fields); i++ {
 		f := fields[i]
 		if s.shell && isShellMeta(f) {
-			return invalid(s.id, fmt.Sprintf("has %s in %s, which the shell expands or reads after gate checks it", f, s.where), "write the flags literally, without $, backticks, quotes, backslashes or other shell characters; "+unknownFix)
+			return invalid(s.id, fmt.Sprintf("has %s in %s, which the shell expands or reads after shinsoku checks it", f, s.where), "write the flags literally, without $, backticks, quotes, backslashes or other shell characters; "+unknownFix)
 		}
 		switch {
 		case f == placeholder:
 			continue
 		case !isFlag(f):
-			return invalid(s.id, fmt.Sprintf("has %s in %s, which is not a flag gate knows", f, s.where), "list packages in packages:, not in the flags; "+unknownFix)
+			return invalid(s.id, fmt.Sprintf("has %s in %s, which is not a flag shinsoku knows", f, s.where), "list packages in packages:, not in the flags; "+unknownFix)
 		}
 		if err := refuseFlag(s.id, s.where, f); err != nil {
 			return err
@@ -153,7 +153,7 @@ func (s *scan) fields(fields []string) error {
 			i++
 			value = fields[i]
 			if isShellMeta(value) {
-				return invalid(s.id, fmt.Sprintf("has %s in %s, which the shell expands or reads after gate checks it", value, s.where), "write the flags literally, without $, backticks, quotes, backslashes or other shell characters; "+unknownFix)
+				return invalid(s.id, fmt.Sprintf("has %s in %s, which the shell expands or reads after shinsoku checks it", value, s.where), "write the flags literally, without $, backticks, quotes, backslashes or other shell characters; "+unknownFix)
 			}
 		}
 		if rule.check != nil {
@@ -175,7 +175,7 @@ func checkTemplate(id, text string) error {
 	fields := strings.Fields(text)
 	for _, f := range fields {
 		if isShellMeta(f) {
-			return invalid(id, fmt.Sprintf("has %s in %s, which the shell expands or reads after gate checks it", f, where), "write the command literally, without $, backticks, quotes, backslashes or other shell characters")
+			return invalid(id, fmt.Sprintf("has %s in %s, which the shell expands or reads after shinsoku checks it", f, where), "write the command literally, without $, backticks, quotes, backslashes or other shell characters")
 		}
 	}
 	first := slices.Index(fields, placeholder)
@@ -195,7 +195,7 @@ func checkTemplate(id, text string) error {
 	}
 	for _, f := range between {
 		if f != placeholder {
-			return invalid(id, fmt.Sprintf("has %s in %s after its first placeholder and before --, where gate cannot tell whether it belongs to the program or to go test", f, where), "put the program's own arguments before the first placeholder and go test flags after -- or in flags")
+			return invalid(id, fmt.Sprintf("has %s in %s after its first placeholder and before --, where shinsoku cannot tell whether it belongs to the program or to go test", f, where), "put the program's own arguments before the first placeholder and go test flags after -- or in flags")
 		}
 	}
 	return s.fields(after)

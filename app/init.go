@@ -9,65 +9,111 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/versatile-sh/gate-engine/core/plan"
-	"github.com/versatile-sh/gate-engine/gatefile"
-	"github.com/versatile-sh/gate-engine/port"
+	"github.com/versatile-sh/shinsoku/config/jsonfile"
+	"github.com/versatile-sh/shinsoku/core/plan"
+	"github.com/versatile-sh/shinsoku/port"
 )
 
 func initCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) error {
-	fs := newFlags("init", stderr)
-	from := fs.String("from", "", "read the steps from a task runner: <source>:<arg>, for example mise:check")
-	force := fs.Bool("force", false, "overwrite an existing gate.yml")
-	expand := fs.String("expand", "", "nested tasks whose commands each become a step, chained in file order: task,task or all")
-	independent := fs.String("independent", "", "expanded tasks whose commands do not depend on each other: task,task or all")
-	positional, err := parseFlags(fs, args)
+	c, _ := findCommand("init")
+	fs := flagSet(c)
+	from := fs.String("from", "", "")
+	format := fs.String("format", "", "")
+	force := fs.Bool("force", false, "")
+	expand := fs.String("expand", "", "")
+	independent := fs.String("independent", "", "")
+	cwd := fs.String("cwd", "", "")
+	positional, err := parseArgs(c, fs, args)
 	if err != nil {
 		return err
 	}
 	if len(positional) > 0 {
-		return badUsage("init takes no arguments: gate init [--from mise:<task>] [--expand task,task|all] [--independent task,task|all] [--force]")
+		return badUsage("init takes no arguments (see shinsoku init --help)")
 	}
-	path := filepath.Join(env.Dir, gatefile.Name)
-	if _, err := os.Stat(path); err == nil && !*force {
-		return fmt.Errorf("%s already exists (fix: gate init --force to overwrite it)", path)
+	if env, err = env.at(*cwd); err != nil {
+		return err
 	}
-	data, summary, err := initContent(ctx, env, *from, port.SourceOptions{Expand: splitList(*expand), Independent: splitList(*independent)}, stderr)
+	f, err := initFormat(env, *format)
+	if err != nil {
+		return err
+	}
+	for _, other := range env.Registry.Formats {
+		if other.File() != f.File() && exists(filepath.Join(env.Dir, other.File())) {
+			return badUsage(fmt.Sprintf("%s already exists, and shinsoku reads one configuration (fix: remove it, or run shinsoku init --format %s)", other.File(), formatName(other)))
+		}
+	}
+	path := filepath.Join(env.Dir, f.File())
+	if exists(path) && !*force {
+		return fmt.Errorf("%s already exists (fix: shinsoku init --force to overwrite it)", path)
+	}
+	data, summary, err := initContent(ctx, env, f, *from, port.SourceOptions{Expand: splitList(*expand), Independent: splitList(*independent)}, stderr)
 	if err != nil {
 		return err
 	}
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
-	fmt.Fprintf(stdout, "wrote %s: %s\n", gatefile.Name, summary)
-	if err := ignoreGateDir(env.Dir); err != nil {
+	fmt.Fprintf(stdout, "wrote %s: %s\n", f.File(), summary)
+	if err := ignoreStateDir(env.Dir); err != nil {
 		return err
 	}
-	fmt.Fprintln(stdout, "next: gate plan, then gate run --serial --label reference, then gate run")
+	fmt.Fprintln(stdout, "next: shinsoku run --dry, then shinsoku run --serial --label reference, then shinsoku run, then shinsoku compare")
 	return nil
 }
 
-func initContent(ctx context.Context, env Env, from string, opts port.SourceOptions, stderr io.Writer) ([]byte, string, error) {
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func formatName(f port.ConfigFormat) string {
+	return strings.TrimPrefix(filepath.Ext(f.File()), ".")
+}
+
+func initFormat(env Env, name string) (port.ConfigFormat, error) {
+	if name == "yaml" {
+		name = "yml"
+	}
+	if name == "" {
+		name = "yml"
+		if exists(filepath.Join(env.Dir, jsonfile.Name)) || exists(filepath.Join(env.Dir, "turbo.json")) {
+			name = "json"
+		}
+	}
+	for _, f := range env.Registry.Formats {
+		if formatName(f) == name {
+			return f, nil
+		}
+	}
+	known := make([]string, len(env.Registry.Formats))
+	for i, f := range env.Registry.Formats {
+		known[i] = formatName(f)
+	}
+	return nil, badUsage(fmt.Sprintf("--format %q: use one of %s", name, strings.Join(known, ", ")))
+}
+
+func initContent(ctx context.Context, env Env, f port.ConfigFormat, from string, opts port.SourceOptions, stderr io.Writer) ([]byte, string, error) {
 	if from != "" {
 		source, arg, err := env.Registry.source(from)
 		if err != nil {
 			return nil, "", err
 		}
-		return fromSource(ctx, env, source, arg, from, opts)
+		return fromSource(ctx, env, f, source, arg, from, opts)
 	}
 	if detected := detect(env.Dir); detected != "" {
 		source, arg, err := env.Registry.source(detected)
 		if err == nil {
-			data, summary, err := fromSource(ctx, env, source, arg, detected, opts)
+			data, summary, err := fromSource(ctx, env, f, source, arg, detected, opts)
 			if err == nil {
 				return data, summary, nil
 			}
-			fmt.Fprintf(stderr, "gate: %s: %v; writing a starter file instead\n", detected, err)
+			fmt.Fprintf(stderr, "shinsoku: %s: %v; writing a starter file instead\n", detected, err)
 		}
 	}
-	return gatefile.Starter(), "a commented starter file; replace its commands with yours", nil
+	return f.Starter(), "a starter file; replace its commands with yours", nil
 }
 
-func fromSource(ctx context.Context, env Env, source port.StepSource, arg, spec string, opts port.SourceOptions) ([]byte, string, error) {
+func fromSource(ctx context.Context, env Env, f port.ConfigFormat, source port.StepSource, arg, spec string, opts port.SourceOptions) ([]byte, string, error) {
 	g, err := source.Gate(ctx, env.Dir, arg, opts)
 	if err != nil {
 		return nil, "", err
@@ -75,13 +121,16 @@ func fromSource(ctx context.Context, env Env, source port.StepSource, arg, spec 
 	if err := plan.Validate(g); err != nil {
 		return nil, "", fmt.Errorf("%s produced an invalid gate: %w", spec, err)
 	}
-	data, err := gatefile.Encode(port.Config{Gates: []port.Gate{g}})
+	data, err := f.Encode(port.Config{Gates: []port.Gate{g}})
 	if err != nil {
 		return nil, "", err
 	}
 	summary := fmt.Sprintf("gate %s, %d steps from %s", g.Name, len(g.Steps), spec)
+	if formatName(f) == "json" && g.Name != jsonfile.Gate {
+		summary += fmt.Sprintf(" (named %s in %s, which holds one gate)", jsonfile.Gate, f.File())
+	}
 	if chains := chained(g); len(chains) > 0 {
-		summary += fmt.Sprintf("\nchained in file order, as the task runner runs them: %s\nto let the commands of a task run in parallel: gate init --from %s --independent <task>|all --force", strings.Join(chains, ", "), spec)
+		summary += fmt.Sprintf("\nchained in file order, as the task runner runs them: %s\nto let the commands of a task run in parallel: shinsoku init --from %s --independent <task>|all --force", strings.Join(chains, ", "), spec)
 	}
 	return data, summary, nil
 }
@@ -95,8 +144,8 @@ func detect(dir string) string {
 	return ""
 }
 
-func ignoreGateDir(dir string) error {
-	path := filepath.Join(dir, ".gate", ".gitignore")
+func ignoreStateDir(dir string) error {
+	path := filepath.Join(dir, ".shinsoku", ".gitignore")
 	if _, err := os.Stat(path); err == nil {
 		return nil
 	}

@@ -1,5 +1,5 @@
-// Package gatefile reads and writes gate.yml: strict YAML, unknown keys rejected, every gate validated before anything runs.
-package gatefile
+// Package yamlfile reads and writes shinsoku.yml: strict YAML, unknown keys rejected, every gate validated before anything runs.
+package yamlfile
 
 import (
 	"bytes"
@@ -13,14 +13,29 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/versatile-sh/gate-engine/core/plan"
-	"github.com/versatile-sh/gate-engine/port"
+	"github.com/versatile-sh/shinsoku/core/plan"
+	"github.com/versatile-sh/shinsoku/port"
 )
 
-// Name is the file name gate looks for at the project root.
-const Name = "gate.yml"
+// Name is the file name of this format at the project root.
+const Name = "shinsoku.yml"
 
-// Version is the only gate.yml version this build reads and writes.
+// Format is the port.ConfigFormat of shinsoku.yml.
+type Format struct{}
+
+// File implements port.ConfigFormat.
+func (Format) File() string { return Name }
+
+// Parse implements port.ConfigFormat.
+func (Format) Parse(path string, data []byte) (port.Config, error) { return Parse(path, data) }
+
+// Encode implements port.ConfigFormat.
+func (Format) Encode(cfg port.Config) ([]byte, error) { return Encode(cfg) }
+
+// Starter implements port.ConfigFormat.
+func (Format) Starter() []byte { return Starter() }
+
+// Version is the only shinsoku.yml version this build reads and writes.
 const Version = 1
 
 type file struct {
@@ -29,8 +44,14 @@ type file struct {
 }
 
 type gateDef struct {
-	Env   map[string]string `yaml:"env"`
-	Steps []stepDef         `yaml:"steps"`
+	Env    map[string]string `yaml:"env"`
+	Steps  []stepDef         `yaml:"steps"`
+	Always []string          `yaml:"always"`
+	Trust  *trustDef         `yaml:"trust"`
+}
+
+type trustDef struct {
+	Agreements int `yaml:"agreements"`
 }
 
 type stepDef struct {
@@ -42,7 +63,37 @@ type stepDef struct {
 	Dir     string            `yaml:"dir"`
 	Timeout duration          `yaml:"timeout"`
 	Isolate string            `yaml:"isolate"`
+	Inputs  []string          `yaml:"inputs"`
+	Select  *selectDef        `yaml:"select"`
 	Split   *splitDef         `yaml:"split"`
+}
+
+type selectDef port.Select
+
+func (s *selectDef) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		s.By = n.Value
+		return nil
+	}
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: select must be a selector name or a mapping with by and its options", n.Line)
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		key, val := n.Content[i], n.Content[i+1]
+		if key.Value == "by" {
+			s.By = val.Value
+			continue
+		}
+		var c commands
+		if err := c.UnmarshalYAML(val); err != nil {
+			return fmt.Errorf("line %d: select option %q must be a value or a list of values", val.Line, key.Value)
+		}
+		if s.Options == nil {
+			s.Options = map[string][]string{}
+		}
+		s.Options[key.Value] = c
+	}
+	return nil
 }
 
 type splitDef port.Split
@@ -115,9 +166,9 @@ func (d *duration) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
-var unknownField = regexp.MustCompile(`line (\d+): field (\S+) not found in type gatefile\.(\w+)`)
+var unknownField = regexp.MustCompile(`line (\d+): field (\S+) not found in type yamlfile\.(\w+)`)
 
-// Parse reads gate.yml content; path is only used in messages. Any broken rule fails the whole file.
+// Parse reads shinsoku.yml content; path is only used in messages. Any broken rule fails the whole file.
 func Parse(path string, data []byte) (port.Config, error) {
 	var f file
 	dec := yaml.NewDecoder(bytes.NewReader(data))
@@ -137,33 +188,29 @@ func Parse(path string, data []byte) (port.Config, error) {
 	}
 	var cfg port.Config
 	for _, name := range order {
-		g := port.Gate{Name: name}
-		for _, s := range f.Gates[name].Steps {
-			if strings.Contains(s.ID, "#") {
-				return port.Config{}, wrap(path, fmt.Errorf("gate %q, step %q has a '#' in its id (fix: remove it; '#' is reserved for the shards of a split step)", name, s.ID))
+		def := f.Gates[name]
+		g := port.Gate{Name: name, Always: def.Always}
+		if def.Trust != nil {
+			g.Trust = def.Trust.Agreements
+		}
+		for _, s := range def.Steps {
+			step := port.Step{ID: s.ID, Run: s.Run, Needs: s.Needs, Locks: s.Locks, Env: plan.MergeEnv(f.Gates[name].Env, s.Env), Dir: strings.TrimSuffix(s.Dir, "/"), Timeout: time.Duration(s.Timeout), Isolate: s.Isolate, Inputs: s.Inputs}
+			if s.Select != nil {
+				sel := port.Select(*s.Select)
+				step.Select = &sel
 			}
-			step := port.Step{ID: s.ID, Run: s.Run, Needs: s.Needs, Locks: s.Locks, Env: mergeEnv(f.Gates[name].Env, s.Env), Dir: strings.TrimSuffix(s.Dir, "/"), Timeout: time.Duration(s.Timeout), Isolate: s.Isolate}
 			if s.Split != nil {
 				sp := port.Split(*s.Split)
 				step.Split = &sp
 			}
 			g.Steps = append(g.Steps, step)
 		}
-		if err := plan.Validate(g); err != nil {
+		if err := plan.ValidateFile(g, def.Trust != nil); err != nil {
 			return port.Config{}, wrap(path, err)
 		}
 		cfg.Gates = append(cfg.Gates, g)
 	}
 	return cfg, nil
-}
-
-func mergeEnv(gate, step map[string]string) map[string]string {
-	if len(gate) == 0 {
-		return step
-	}
-	out := maps.Clone(gate)
-	maps.Copy(out, step)
-	return out
 }
 
 func gateOrder(data []byte) ([]string, error) {
@@ -208,6 +255,8 @@ func kind(t string) string {
 		return "step"
 	case "gateDef":
 		return "gate"
+	case "trustDef":
+		return "trust"
 	default:
 		return "file"
 	}
@@ -216,9 +265,11 @@ func kind(t string) string {
 func allowed(t string) string {
 	switch t {
 	case "stepDef":
-		return "a step takes id, run, needs, locks, env, dir, timeout, isolate and split"
+		return "a step takes id, run, needs, locks, env, dir, timeout, isolate, inputs, select and split"
 	case "gateDef":
-		return "a gate takes env and steps"
+		return "a gate takes env, steps, always and trust"
+	case "trustDef":
+		return "trust takes agreements"
 	default:
 		return "the file takes version and gates"
 	}
@@ -234,7 +285,7 @@ func (e invalidError) Error() string        { return e.err.Error() }
 func (e invalidError) Unwrap() error        { return e.err }
 func (e invalidError) Is(target error) bool { return target == port.ErrInvalid }
 
-// Encode writes cfg as gate.yml, steps in order, a single command as a scalar.
+// Encode writes cfg as shinsoku.yml, steps in order, a single command as a scalar.
 func Encode(cfg port.Config) ([]byte, error) {
 	gates := &yaml.Node{Kind: yaml.MappingNode}
 	for _, g := range cfg.Gates {
@@ -242,7 +293,14 @@ func Encode(cfg port.Config) ([]byte, error) {
 		for _, s := range g.Steps {
 			steps.Content = append(steps.Content, stepNode(s))
 		}
-		gates.Content = append(gates.Content, str(g.Name), mapping("steps", steps))
+		pairs := []any{"steps", steps}
+		if len(g.Always) > 0 {
+			pairs = append(pairs, "always", flow(list(g.Always)))
+		}
+		if g.Trust > 0 {
+			pairs = append(pairs, "trust", flow(mapping("agreements", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprint(g.Trust)})))
+		}
+		gates.Content = append(gates.Content, str(g.Name), mapping(pairs...))
 	}
 	doc := mapping("version", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprint(Version)}, "gates", gates)
 	var buf bytes.Buffer
@@ -288,8 +346,25 @@ func stepNode(s port.Step) *yaml.Node {
 	if s.Isolate != "" {
 		pairs = append(pairs, "isolate", str(s.Isolate))
 	}
+	if len(s.Inputs) > 0 {
+		pairs = append(pairs, "inputs", flow(list(s.Inputs)))
+	}
+	if s.Select != nil {
+		pairs = append(pairs, "select", selectNode(*s.Select))
+	}
 	if s.Split != nil {
 		pairs = append(pairs, "split", splitNode(*s.Split))
+	}
+	return mapping(pairs...)
+}
+
+func selectNode(sel port.Select) *yaml.Node {
+	if len(sel.Options) == 0 {
+		return str(sel.By)
+	}
+	pairs := []any{"by", str(sel.By)}
+	for _, k := range slices.Sorted(maps.Keys(sel.Options)) {
+		pairs = append(pairs, k, flow(list(sel.Options[k])))
 	}
 	return mapping(pairs...)
 }
@@ -333,12 +408,12 @@ func flow(n *yaml.Node) *yaml.Node {
 	return n
 }
 
-// Starter is the commented gate.yml written when no task runner is detected.
+// Starter is the commented shinsoku.yml written when no task runner is detected.
 func Starter() []byte {
 	return []byte(starter)
 }
 
-const starter = `# gate.yml: the steps of your project's check. Reference: README, "gate.yml reference".
+const starter = `# shinsoku.yml: the steps of your project's check. Reference: README, "shinsoku.yml reference".
 version: 1
 gates:
   check:

@@ -7,9 +7,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/versatile-sh/gate-engine/core/plan"
-	"github.com/versatile-sh/gate-engine/port"
-	"github.com/versatile-sh/gate-engine/schema"
+	"github.com/versatile-sh/shinsoku/core/plan"
+	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/schema"
 )
 
 // Options says how many steps may run at once and what a failure does.
@@ -180,7 +180,7 @@ func (s Scheduler) finish(st *state, f finished, stopping bool) bool {
 		if f.err != nil && rec.Status == schema.StatusPassed {
 			rec.Status, rec.Reason = schema.StatusFailed, f.err.Error()
 			fail := base(step)
-			fail.ID, fail.Run, fail.Splitter = step.ID+CheckSuffix, []string{"gate: completeness check of " + step.ID}, ""
+			fail.ID, fail.Run, fail.Splitter = step.ID+CheckSuffix, []string{"shinsoku: completeness check of " + step.ID}, ""
 			fail.Status, fail.Reason = schema.StatusFailed, "completeness check failed: "+f.err.Error()
 			st.groups[f.id].failure = &fail
 			s.observe(fail)

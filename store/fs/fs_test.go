@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/versatile-sh/gate-engine/port"
-	"github.com/versatile-sh/gate-engine/schema"
-	"github.com/versatile-sh/gate-engine/store/fs"
+	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/schema"
+	"github.com/versatile-sh/shinsoku/store/fs"
 )
 
 func TestRunsAreNeverOverwritten(t *testing.T) {

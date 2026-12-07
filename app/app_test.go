@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/versatile-sh/gate-engine/app"
-	"github.com/versatile-sh/gate-engine/port"
-	"github.com/versatile-sh/gate-engine/schema"
+	"github.com/versatile-sh/shinsoku/app"
+	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/schema"
 )
 
 const project = `version: 1
@@ -47,7 +47,7 @@ func newEnv(t *testing.T, dir string, extra ...string) app.Env {
 	return app.Env{Now: time.Now, Dir: dir, Environ: environ, CPUs: 4, Registry: app.DefaultRegistry(environ), Temp: t.TempDir(), Cache: t.TempDir()}
 }
 
-func gate(t *testing.T, env app.Env, args ...string) result {
+func cli(t *testing.T, env app.Env, args ...string) result {
 	t.Helper()
 	var out, errOut bytes.Buffer
 	code := app.Run(t.Context(), env, args, &out, &errOut)
@@ -60,7 +60,7 @@ func setup(t *testing.T) string {
 	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "gate.yml"), []byte(project), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "shinsoku.yml"), []byte(project), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -84,7 +84,7 @@ func TestSerialAndParallelRunsCompareSame(t *testing.T) {
 	dir := setup(t)
 	commitAll(t, dir, "out/\n")
 	env := newEnv(t, dir)
-	serial := gate(t, env, "run", "--serial", "--label", "Reference Run", "--json")
+	serial := cli(t, env, "run", "--serial", "--label", "Reference Run", "--json")
 	if serial.code != app.ExitOK {
 		t.Fatalf("serial: %d\n%s%s", serial.code, serial.stdout, serial.stderr)
 	}
@@ -92,7 +92,7 @@ func TestSerialAndParallelRunsCompareSame(t *testing.T) {
 	if !strings.HasSuffix(ref.Name, "-serial-reference-run") || ref.Mode != schema.ModeSerial || ref.Jobs != 1 {
 		t.Fatalf("serial report %+v", ref.Report)
 	}
-	parallel := gate(t, env, "run", "check", "--jobs", "3", "--json")
+	parallel := cli(t, env, "run", "--gate", "check", "--jobs", "3", "--json")
 	if parallel.code != app.ExitOK {
 		t.Fatalf("parallel: %d\n%s%s", parallel.code, parallel.stdout, parallel.stderr)
 	}
@@ -115,7 +115,7 @@ func TestSerialAndParallelRunsCompareSame(t *testing.T) {
 	if err != nil || !strings.Contains(string(docsLog), "strict") {
 		t.Errorf("docs log %q %v", docsLog, err)
 	}
-	cmp := gate(t, env, "compare", ref.Name, par.Name)
+	cmp := cli(t, env, "compare", ref.Name, par.Name)
 	if cmp.code != app.ExitOK || !strings.Contains(cmp.stdout, "SAME: 4 steps agree") {
 		t.Fatalf("compare: %d\n%s%s", cmp.code, cmp.stdout, cmp.stderr)
 	}
@@ -124,11 +124,11 @@ func TestSerialAndParallelRunsCompareSame(t *testing.T) {
 func TestInjectedFailureComparesDiff(t *testing.T) {
 	dir := setup(t)
 	commitAll(t, dir, "out/\n")
-	ref := gate(t, newEnv(t, dir), "run", "--serial", "--json")
+	ref := cli(t, newEnv(t, dir), "run", "--serial", "--json")
 	if ref.code != app.ExitOK {
 		t.Fatalf("reference: %s%s", ref.stdout, ref.stderr)
 	}
-	broken := gate(t, newEnv(t, dir, "INJECT_FAIL=1"), "run", "--json")
+	broken := cli(t, newEnv(t, dir, "INJECT_FAIL=1"), "run", "--json")
 	if broken.code != app.ExitFail {
 		t.Fatalf("broken run exit %d", broken.code)
 	}
@@ -136,11 +136,11 @@ func TestInjectedFailureComparesDiff(t *testing.T) {
 	if rep.Status != schema.StatusFailed {
 		t.Fatalf("status %s", rep.Status)
 	}
-	cmp := gate(t, newEnv(t, dir), "compare", runReport(t, ref).Name, rep.Name)
+	cmp := cli(t, newEnv(t, dir), "compare", runReport(t, ref).Name, rep.Name)
 	if cmp.code != app.ExitFail || !strings.Contains(cmp.stdout, "DIFF  lint: status passed vs failed") || !strings.Contains(cmp.stdout, "DIFF: 1 of 4 steps differ") {
 		t.Fatalf("compare: %d\n%s", cmp.code, cmp.stdout)
 	}
-	report := gate(t, newEnv(t, dir), "report")
+	report := cli(t, newEnv(t, dir), "report")
 	if report.code != app.ExitOK || !strings.Contains(report.stdout, "FAILED lint") || !strings.Contains(report.stdout, "| $ test -z \"$INJECT_FAIL\"") || !strings.Contains(report.stdout, "sum of step walls") {
 		t.Fatalf("report:\n%s%s", report.stdout, report.stderr)
 	}
@@ -149,10 +149,10 @@ func TestInjectedFailureComparesDiff(t *testing.T) {
 func TestFailedNeedIsSkippedAndExitIsOne(t *testing.T) {
 	dir := t.TempDir()
 	yml := "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: exit 4\n      - id: b\n        run: echo b\n        needs: [a]\n"
-	if err := os.WriteFile(filepath.Join(dir, "gate.yml"), []byte(yml), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "shinsoku.yml"), []byte(yml), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r := gate(t, newEnv(t, dir), "run")
+	r := cli(t, newEnv(t, dir), "run")
 	if r.code != app.ExitFail || !strings.Contains(r.stdout, "FAIL     a") || !strings.Contains(r.stdout, "skipped  b  needs a, which failed") {
 		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
 	}
@@ -160,7 +160,7 @@ func TestFailedNeedIsSkippedAndExitIsOne(t *testing.T) {
 
 func TestOnlyRunsTheNamedStepsAndTheirNeeds(t *testing.T) {
 	dir := setup(t)
-	r := gate(t, newEnv(t, dir), "run", "--only", "unit", "--json")
+	r := cli(t, newEnv(t, dir), "run", "unit", "--json")
 	rep := runReport(t, r)
 	if r.code != app.ExitOK || len(rep.Steps) != 2 || rep.Steps[0].ID != "build" || rep.Steps[1].ID != "unit" {
 		t.Fatalf("%d %+v", r.code, rep.Steps)
@@ -169,7 +169,7 @@ func TestOnlyRunsTheNamedStepsAndTheirNeeds(t *testing.T) {
 
 func TestPlanPrintsWaves(t *testing.T) {
 	dir := setup(t)
-	r := gate(t, newEnv(t, dir), "plan", "--json")
+	r := cli(t, newEnv(t, dir), "plan", "--json")
 	var p struct {
 		Gate  string `json:"gate"`
 		Waves [][]struct {
@@ -182,30 +182,30 @@ func TestPlanPrintsWaves(t *testing.T) {
 	if p.Gate != "check" || len(p.Waves) != 2 || len(p.Waves[0]) != 3 || p.Waves[1][0].ID != "unit" {
 		t.Fatalf("plan %+v", p)
 	}
-	text := gate(t, newEnv(t, dir), "plan")
-	if !strings.Contains(text.stdout, "gate check: 4 steps in 2 waves") || !strings.Contains(text.stdout, "needs build  locks cache") {
+	text := cli(t, newEnv(t, dir), "plan")
+	if !strings.Contains(text.stdout, "check: 4 steps in 2 waves") || !strings.Contains(text.stdout, "needs build  locks cache") {
 		t.Fatalf("plan:\n%s", text.stdout)
 	}
 }
 
 func TestConfigErrorsExitTwoNamingTheFile(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "gate.yml"), []byte("version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: x\n        needz: [b]\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "shinsoku.yml"), []byte("version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: x\n        needz: [b]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r := gate(t, newEnv(t, dir), "run")
-	if r.code != app.ExitUsage || !strings.Contains(r.stderr, "gate.yml: line 7: unknown key \"needz\"") {
+	r := cli(t, newEnv(t, dir), "run")
+	if r.code != app.ExitUsage || !strings.Contains(r.stderr, "shinsoku.yml: line 7: unknown key \"needz\"") {
 		t.Fatalf("%d\n%s", r.code, r.stderr)
 	}
-	if _, err := os.Stat(filepath.Join(dir, ".gate")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, ".shinsoku")); !os.IsNotExist(err) {
 		t.Fatal("a run folder was created for an invalid file")
 	}
 	for _, args := range [][]string{{"nope"}, {"compare", "one"}, {"run", "--jobs", "0"}} {
-		if r := gate(t, newEnv(t, dir), args...); r.code != app.ExitUsage {
+		if r := cli(t, newEnv(t, dir), args...); r.code != app.ExitUsage {
 			t.Errorf("%v: exit %d", args, r.code)
 		}
 	}
-	if r := gate(t, newEnv(t, dir)); r.code != app.ExitOK || !strings.Contains(r.stdout, "usage:") {
+	if r := cli(t, newEnv(t, dir)); r.code != app.ExitOK || !strings.Contains(r.stdout, "usage:") {
 		t.Errorf("no arguments: %d %s", r.code, r.stdout)
 	}
 }
@@ -223,28 +223,28 @@ func TestInitWritesFromASourceAndIgnoresRuns(t *testing.T) {
 	}
 	env := newEnv(t, dir)
 	env.Registry.Sources["fake"] = fakeSource{}
-	r := gate(t, env, "init", "--from", "fake:ci")
+	r := cli(t, env, "init", "--from", "fake:ci")
 	if r.code != app.ExitOK || !strings.Contains(r.stdout, "gate ci, 2 steps from fake:ci") || !strings.Contains(r.stdout, "chained in file order, as the task runner runs them: one -> two") {
 		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".gitignore")); !os.IsNotExist(err) {
 		t.Fatalf("init must not create or edit the project's .gitignore: %v", err)
 	}
-	ignore, err := os.ReadFile(filepath.Join(dir, ".gate", ".gitignore"))
+	ignore, err := os.ReadFile(filepath.Join(dir, ".shinsoku", ".gitignore"))
 	if err != nil || string(ignore) != "*\n" {
-		t.Fatalf(".gate/.gitignore %q %v", ignore, err)
+		t.Fatalf(".shinsoku/.gitignore %q %v", ignore, err)
 	}
-	if again := gate(t, env, "init"); again.code != app.ExitUsage || !strings.Contains(again.stderr, "--force") {
+	if again := cli(t, env, "init"); again.code != app.ExitUsage || !strings.Contains(again.stderr, "--force") {
 		t.Fatalf("overwrite without --force: %d %s", again.code, again.stderr)
 	}
-	forced := gate(t, env, "init", "--force")
+	forced := cli(t, env, "init", "--force")
 	if forced.code != app.ExitOK || !strings.Contains(forced.stdout, "starter") {
 		t.Fatalf("--force: %d %s", forced.code, forced.stdout)
 	}
-	if run := gate(t, env, "run"); run.code != app.ExitOK {
+	if run := cli(t, env, "run"); run.code != app.ExitOK {
 		t.Fatalf("starter run: %d %s%s", run.code, run.stdout, run.stderr)
 	}
-	if bad := gate(t, env, "init", "--force", "--from", "nosuch:x"); bad.code != app.ExitUsage || !strings.Contains(bad.stderr, "known: fake, mise") {
+	if bad := cli(t, env, "init", "--force", "--from", "nosuch:x"); bad.code != app.ExitUsage || !strings.Contains(bad.stderr, "known: fake, mise") {
 		t.Fatalf("unknown source: %d %s", bad.code, bad.stderr)
 	}
 }
@@ -253,16 +253,16 @@ func TestReportsAreKeptPerRun(t *testing.T) {
 	dir := setup(t)
 	env := newEnv(t, dir)
 	for range 2 {
-		if r := gate(t, env, "run", "--serial", "--label", "same"); r.code != app.ExitOK {
+		if r := cli(t, env, "run", "--serial", "--label", "same"); r.code != app.ExitOK {
 			t.Fatalf("%s%s", r.stdout, r.stderr)
 		}
 	}
-	entries, err := os.ReadDir(filepath.Join(dir, ".gate", "runs"))
+	entries, err := os.ReadDir(filepath.Join(dir, ".shinsoku", "runs"))
 	if err != nil || len(entries) != 2 {
 		t.Fatalf("runs %v %v", entries, err)
 	}
 	for _, e := range entries {
-		if _, err := os.Stat(filepath.Join(dir, ".gate", "runs", e.Name(), "report.json")); err != nil {
+		if _, err := os.Stat(filepath.Join(dir, ".shinsoku", "runs", e.Name(), "report.json")); err != nil {
 			t.Errorf("%s: %v", e.Name(), err)
 		}
 	}

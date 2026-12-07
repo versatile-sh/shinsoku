@@ -3,11 +3,8 @@ package app
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	iofs "io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,33 +12,48 @@ import (
 	"strings"
 	"time"
 
-	"github.com/versatile-sh/gate-engine/core/compare"
-	"github.com/versatile-sh/gate-engine/core/plan"
-	"github.com/versatile-sh/gate-engine/core/sched"
-	"github.com/versatile-sh/gate-engine/core/shard"
-	"github.com/versatile-sh/gate-engine/gatefile"
-	"github.com/versatile-sh/gate-engine/port"
-	textreport "github.com/versatile-sh/gate-engine/report/text"
-	"github.com/versatile-sh/gate-engine/schema"
-	"github.com/versatile-sh/gate-engine/store/fs"
+	"github.com/versatile-sh/shinsoku/core/compare"
+	"github.com/versatile-sh/shinsoku/core/sched"
+	"github.com/versatile-sh/shinsoku/core/shard"
+	"github.com/versatile-sh/shinsoku/port"
+	textreport "github.com/versatile-sh/shinsoku/report/text"
+	"github.com/versatile-sh/shinsoku/schema"
+	"github.com/versatile-sh/shinsoku/store/fs"
 )
 
 const defaultGate = "check"
 
 func (env Env) store() fs.Store {
-	return fs.Store{Root: filepath.Join(env.Dir, ".gate", "runs")}
+	return fs.Store{Root: filepath.Join(env.Dir, ".shinsoku", "runs")}
 }
 
 func loadConfig(env Env) (port.Config, error) {
-	path := filepath.Join(env.Dir, gatefile.Name)
-	data, err := os.ReadFile(path)
-	if errors.Is(err, iofs.ErrNotExist) {
-		return port.Config{}, fmt.Errorf("no %s in %s (fix: gate init)", gatefile.Name, env.Dir)
+	var found []port.ConfigFormat
+	for _, f := range env.Registry.Formats {
+		if _, err := os.Stat(filepath.Join(env.Dir, f.File())); err == nil {
+			found = append(found, f)
+		}
 	}
+	switch len(found) {
+	case 0:
+		return port.Config{}, fmt.Errorf("no %s in %s (fix: shinsoku init)", strings.Join(formatFiles(env), " or "), env.Dir)
+	case 1:
+	default:
+		return port.Config{}, badUsage(fmt.Sprintf("both %s and %s are in %s, and shinsoku reads one (fix: keep one of them)", found[0].File(), found[1].File(), env.Dir))
+	}
+	data, err := os.ReadFile(filepath.Join(env.Dir, found[0].File()))
 	if err != nil {
 		return port.Config{}, err
 	}
-	return gatefile.Parse(gatefile.Name, data)
+	return found[0].Parse(found[0].File(), data)
+}
+
+func formatFiles(env Env) []string {
+	out := make([]string, len(env.Registry.Formats))
+	for i, f := range env.Registry.Formats {
+		out[i] = f.File()
+	}
+	return out
 }
 
 func pickGate(cfg port.Config, name string) (port.Gate, error) {
@@ -59,9 +71,9 @@ func pickGate(cfg port.Config, name string) (port.Gate, error) {
 		if i := slices.Index(names, defaultGate); i >= 0 {
 			return cfg.Gates[i], nil
 		}
-		return port.Gate{}, badUsage("several gates and none is called check: name one of " + strings.Join(names, ", "))
+		return port.Gate{}, badUsage("several gates and none is called check: pass --gate with one of " + strings.Join(names, ", "))
 	}
-	return port.Gate{}, badUsage(fmt.Sprintf("no gate %q in %s: use one of %s", name, gatefile.Name, strings.Join(names, ", ")))
+	return port.Gate{}, badUsage(fmt.Sprintf("no gate %q in the configuration: use one of %s", name, strings.Join(names, ", ")))
 }
 
 func oneOptional(positional []string, what string) (string, error) {
@@ -75,149 +87,148 @@ func oneOptional(positional []string, what string) (string, error) {
 	}
 }
 
-func planCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) error {
-	fs := newFlags("plan", stderr)
-	asJSON := fs.Bool("json", false, "print JSON")
-	jobs := fs.Int("jobs", max(1, env.CPUs/2), "shard count used when no time is recorded")
-	serial := fs.Bool("serial", false, "show the serial reference run: split steps unsplit")
-	positional, err := parseFlags(fs, args)
-	if err != nil {
-		return err
-	}
-	name, err := oneOptional(positional, "gate")
-	if err != nil {
-		return err
-	}
-	cfg, err := loadConfig(env)
-	if err != nil {
-		return err
-	}
-	g, err := pickGate(cfg, name)
-	if err != nil {
-		return err
-	}
-	var splits []port.SplitSummary
-	if *serial {
-		g, err = wholeGate(ctx, env, g)
-	} else {
-		g, splits, err = expandGate(ctx, env, g, *jobs, nil, stderr)
-	}
-	if err != nil {
-		return err
-	}
-	return env.Registry.reporter(*asJSON).Plan(stdout, port.PlanView{Gate: g.Name, Waves: plan.Waves(g), Splits: splits})
+type runSpec struct {
+	gate       port.Gate
+	inputs     port.Gate
+	order      []string
+	only       map[string][]string
+	unaffected []schema.StepRun
+	selection  *schema.Selection
+	serial     bool
+	jobs       int
+	failFast   bool
+	keepTmp    bool
+	label      string
+	asJSON     bool
+	allowDirty bool
+	executor   port.Executor
+	reuse      *reuse
+	logs       string
+	summarize  bool
 }
 
-func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) error {
-	fs := newFlags("run", stderr)
-	jobs := fs.Int("jobs", max(1, env.CPUs/2), "steps running at once")
-	serial := fs.Bool("serial", false, "one step at a time in file order, split steps unsplit: the reference run")
-	allowDirty := fs.Bool("allow-dirty", false, "run isolate: worktree steps on HEAD even when the tree has uncommitted changes")
-	failFast := fs.Bool("fail-fast", false, "stop every other step at the first failure")
-	keepTmp := fs.Bool("keep-tmp", false, "keep the TMPDIR of every step after it ends")
-	only := fs.String("only", "", "comma-separated step ids to run, with the steps they need")
-	label := fs.String("label", "", "text added to the run folder name")
-	asJSON := fs.Bool("json", false, "print the report as JSON at the end; live lines go to stderr")
-	executorName := fs.String("executor", "local", "where steps run: "+strings.Join(slices.Sorted(maps.Keys(env.Registry.Executors)), ", "))
-	positional, err := parseFlags(fs, args)
-	if err != nil {
-		return err
+func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Writer) (schema.Report, port.RunDir, error) {
+	live := &lockedWriter{w: liveOut(spec.asJSON, stdout, stderr)}
+	detail := io.Writer(live)
+	if spec.logs != "" && spec.logs != logsFull {
+		detail = io.Discard
 	}
-	name, err := oneOptional(positional, "gate")
-	if err != nil {
-		return err
-	}
-	if *jobs < 1 {
-		return badUsage("--jobs must be at least 1")
-	}
-	cfg, err := loadConfig(env)
-	if err != nil {
-		return err
-	}
-	g, err := pickGate(cfg, name)
-	if err != nil {
-		return err
-	}
-	if g, err = plan.Select(g, splitList(*only)); err != nil {
-		return err
-	}
-	executor, ok := env.Registry.Executors[*executorName]
-	if !ok {
-		return badUsage(fmt.Sprintf("unknown executor %q, known: %s", *executorName, strings.Join(slices.Sorted(maps.Keys(env.Registry.Executors)), ", ")))
-	}
+	g := spec.gate
 	wholes, err := validateSplits(ctx, env, g)
 	if err != nil {
-		return err
+		return schema.Report{}, port.RunDir{}, err
 	}
-	if *serial {
+	if spec.serial {
 		g = shard.Whole(g, wholes)
 	}
-	if err := checkIsolation(ctx, env, g, *allowDirty); err != nil {
-		return err
+	if err := checkIsolation(ctx, env, g, spec.allowDirty); err != nil {
+		return schema.Report{}, port.RunDir{}, err
 	}
-	if err := ignoreGateDir(env.Dir); err != nil {
-		return err
+	if err := ignoreStateDir(env.Dir); err != nil {
+		return schema.Report{}, port.RunDir{}, err
 	}
-	mode := schema.ModeParallel
-	if *serial {
-		mode, *jobs = schema.ModeSerial, 1
+	mode, jobs := schema.ModeParallel, spec.jobs
+	if spec.serial {
+		mode, jobs = schema.ModeSerial, 1
 	}
-	report := schema.Report{Schema: schema.Version, Tool: "gate", Version: Version, Gate: g.Name, Label: *label, Mode: mode, Jobs: *jobs, FailFast: *failFast, HostCPUs: env.CPUs, Inputs: inputsHash(ctx, env, g), Start: env.Now().UTC()}
+	report := schema.Report{Schema: schema.Version, Tool: "shinsoku", Version: Version, Gate: g.Name, Label: spec.label, Mode: mode, Jobs: jobs, FailFast: spec.failFast, HostCPUs: env.CPUs, Selection: spec.selection, Inputs: inputsHash(ctx, env, spec.inputs), Start: env.Now().UTC()}
 	head := "nogit"
 	if git, ok := env.Registry.Repo.Head(ctx, env.Dir); ok {
 		report.Git = &git
 		head = cmp.Or(git.Head, "nocommit")
 	}
 	store := env.store()
-	dir, err := store.Create(runName(env.Now(), head, mode, *label))
+	dir, err := store.Create(runName(env.Now(), head, mode, spec.label))
 	if err != nil {
-		return err
+		return schema.Report{}, port.RunDir{}, err
 	}
 	report.Name = dir.Name
 	if err := store.Save(dir, report); err != nil {
-		return err
+		return schema.Report{}, port.RunDir{}, err
 	}
-	live := &lockedWriter{w: liveOut(*asJSON, stdout, stderr)}
 	shown := func(path string) string {
 		if rel, err := filepath.Rel(env.Dir, path); err == nil {
 			return rel
 		}
 		return path
 	}
-	fmt.Fprintf(live, "gate %s: %d steps, %s, run %s\n", g.Name, len(g.Steps), modeText(mode, *jobs), shown(dir.Path))
-	runner := newStepRunner(env, executor, dir)
-	runner.jobs, runner.keepTmp, runner.live, runner.wholes, runner.prefix = *jobs, *keepTmp, live, wholes, projectPrefix(ctx, env)
-	s := sched.Scheduler{
-		Now:      env.Now,
-		Observer: textreport.Live{W: live, Log: func(id string) string { return shown(runner.log(id)) }},
-		Run:      runner.run,
-		Split:    runner,
-	}
-	res := s.Execute(ctx, g, sched.Options{Jobs: *jobs, Serial: *serial, FailFast: *failFast})
-	report.Start, report.WallMS, report.Status, report.Steps = res.Start.UTC(), res.Wall.Milliseconds(), res.Status, res.Steps
-	runner.finish(report.Steps)
-	runner.collect.save(live, shown)
-	if err := store.Save(dir, report); err != nil {
-		return err
-	}
-	if *asJSON {
-		if err := env.Registry.reporter(true).Run(stdout, dir, report); err != nil {
-			return err
-		}
+	fmt.Fprintf(live, "%s: %d steps, %s, run %s\n", g.Name, len(g.Steps), modeText(mode, jobs), shown(dir.Path))
+	printSelection(detail, spec.selection)
+	if len(g.Steps) == 0 {
+		report.Start, report.Status, report.Steps = env.Now().UTC(), schema.StatusUnaffected, ordered(spec.order, spec.unaffected)
 	} else {
-		fmt.Fprintf(live, "%s in %s: gate report %s\n", strings.ToUpper(string(report.Status)), textDuration(res.Wall.Milliseconds()), dir.Name)
+		runner := newStepRunner(env, spec.executor, dir)
+		runner.jobs, runner.keepTmp, runner.live, runner.wholes, runner.prefix = jobs, spec.keepTmp, detail, wholes, projectPrefix(ctx, env)
+		runner.only, runner.reuse = spec.only, spec.reuse
+		s := sched.Scheduler{
+			Now:      env.Now,
+			Observer: liveLines{inner: textreport.Live{W: live, Log: func(id string) string { return shown(runner.log(id)) }}, logs: spec.logs},
+			Run:      runner.run,
+			Split:    runner,
+		}
+		res := s.Execute(ctx, g, sched.Options{Jobs: jobs, Serial: spec.serial, FailFast: spec.failFast})
+		report.Start, report.WallMS, report.Status = res.Start.UTC(), res.Wall.Milliseconds(), res.Status
+		runner.finish(res.Steps)
+		runner.collect.save(detail, shown)
+		report.Steps = res.Steps
+		if spec.order != nil {
+			report.Steps = ordered(spec.order, res.Steps, spec.unaffected)
+		}
 	}
-	if !report.Passed() {
-		return errFailed
+	if err := store.Save(dir, report); err != nil {
+		return schema.Report{}, port.RunDir{}, err
 	}
-	return nil
+	if spec.summarize {
+		fmt.Fprintf(live, "summary  %s\n", shown(filepath.Join(dir.Path, fs.ReportFile)))
+	}
+	if spec.asJSON {
+		if err := env.Registry.reporter(true).Run(stdout, dir, report); err != nil {
+			return schema.Report{}, port.RunDir{}, err
+		}
+		return report, dir, nil
+	}
+	if report.Status == schema.StatusUnaffected {
+		fmt.Fprintf(live, "NOTHING AFFECTED: %s unaffected, none ran: shinsoku report %s\n", plural(len(report.Steps), "step"), dir.Name)
+		return report, dir, nil
+	}
+	counts := ""
+	if n := len(spec.unaffected); n > 0 {
+		counts = fmt.Sprintf(" (%d ran, %d unaffected)", len(report.Steps)-n, n)
+	}
+	fmt.Fprintf(live, "%s in %s%s: shinsoku report %s\n", strings.ToUpper(string(report.Status)), textDuration(report.WallMS), counts, dir.Name)
+	return report, dir, nil
+}
+
+type liveLines struct {
+	inner textreport.Live
+	logs  string
+}
+
+func (l liveLines) Started(s port.Step) {
+	if l.logs == "" || l.logs == logsFull {
+		l.inner.Started(s)
+	}
+}
+
+func (l liveLines) Finished(r schema.StepRun) {
+	switch {
+	case l.logs == logsNone:
+	case l.logs == logsErrorsOnly && (r.Status == schema.StatusPassed || r.Status == schema.StatusUnaffected):
+	default:
+		l.inner.Finished(r)
+	}
 }
 
 func reportCmd(env Env, args []string, stdout, stderr io.Writer) error {
-	fs := newFlags("report", stderr)
-	asJSON := fs.Bool("json", false, "print JSON")
-	positional, err := parseFlags(fs, args)
+	c, _ := findCommand("report")
+	fs := flagSet(c)
+	asJSON := fs.Bool("json", false, "")
+	cwd := fs.String("cwd", "", "")
+	positional, err := parseArgs(c, fs, args)
 	if err != nil {
+		return err
+	}
+	if env, err = env.at(*cwd); err != nil {
 		return err
 	}
 	ref, err := oneOptional(positional, "run")
@@ -244,28 +255,28 @@ func reportCmd(env Env, args []string, stdout, stderr io.Writer) error {
 }
 
 func unfinished(name string) error {
-	return fmt.Errorf("run %s did not finish: it is still running, or gate was stopped before it wrote the result", name)
+	return fmt.Errorf("run %s did not finish: it is still running, or shinsoku was stopped before it wrote the result", name)
 }
 
 func compareCmd(env Env, args []string, stdout, stderr io.Writer) error {
-	fs := newFlags("compare", stderr)
-	asJSON := fs.Bool("json", false, "print JSON")
-	allowTree := fs.Bool("allow-different-tree", false, "compare runs of different heads or trees, saying so in the output")
-	positional, err := parseFlags(fs, args)
+	c, _ := findCommand("compare")
+	fs := flagSet(c)
+	asJSON := fs.Bool("json", false, "")
+	allowTree := fs.Bool("allow-different-tree", false, "")
+	cwd := fs.String("cwd", "", "")
+	positional, err := parseArgs(c, fs, args)
 	if err != nil {
 		return err
 	}
-	if len(positional) != 2 {
-		return badUsage("compare takes two runs: gate compare <runA> <runB>")
+	if env, err = env.at(*cwd); err != nil {
+		return err
 	}
-	store := env.store()
-	a, dirA, err := store.Load(positional[0])
+	a, dirA, b, dirB, err := comparedRuns(env.store(), positional)
 	if err != nil {
 		return err
 	}
-	b, dirB, err := store.Load(positional[1])
-	if err != nil {
-		return err
+	if len(positional) < 2 && !*asJSON {
+		fmt.Fprintf(stdout, "comparing %s (%s) with %s (%s)\n", a.Name, a.Mode, b.Name, b.Mode)
 	}
 	var tests compare.Tests
 	if tests.A, err = resultsOf(a, dirA, env.Registry); err != nil {
@@ -274,14 +285,48 @@ func compareCmd(env Env, args []string, stdout, stderr io.Writer) error {
 	if tests.B, err = resultsOf(b, dirB, env.Registry); err != nil {
 		return err
 	}
-	c := compare.RunsWith(a, b, tests, compare.Options{AllowDifferentTree: *allowTree})
-	if err := env.Registry.reporter(*asJSON).Compare(stdout, c); err != nil {
+	cmpd := compare.RunsWith(a, b, tests, compare.Options{AllowDifferentTree: *allowTree})
+	if err := env.Registry.reporter(*asJSON).Compare(stdout, cmpd); err != nil {
 		return err
 	}
-	if !compare.Same(c) {
+	if !compare.Same(cmpd) {
 		return errFailed
 	}
 	return nil
+}
+
+func comparedRuns(store fs.Store, refs []string) (schema.Report, port.RunDir, schema.Report, port.RunDir, error) {
+	var (
+		a, b       schema.Report
+		dirA, dirB port.RunDir
+		err        error
+	)
+	switch len(refs) {
+	case 0:
+		if a, dirA, err = store.LatestWhere(func(r schema.Report) bool { return r.Mode == schema.ModeSerial }); err != nil {
+			return a, dirA, b, dirB, fmt.Errorf("no serial run to compare against (fix: shinsoku run --serial --label reference): %w", err)
+		}
+		b, dirB, err = store.LatestWhere(func(r schema.Report) bool { return r.Mode == schema.ModeParallel && r.Selection == nil })
+		if err != nil {
+			return a, dirA, b, dirB, fmt.Errorf("no full parallel run to compare (fix: shinsoku run): %w", err)
+		}
+	case 1:
+		if a, dirA, err = store.Load(refs[0]); err != nil {
+			return a, dirA, b, dirB, err
+		}
+		b, dirB, err = store.LatestWhere(func(r schema.Report) bool { return r.Name != a.Name })
+		if err != nil {
+			return a, dirA, b, dirB, fmt.Errorf("no other run to compare %s with: %w", a.Name, err)
+		}
+	case 2:
+		if a, dirA, err = store.Load(refs[0]); err != nil {
+			return a, dirA, b, dirB, err
+		}
+		b, dirB, err = store.Load(refs[1])
+	default:
+		err = badUsage("compare takes at most two runs: shinsoku compare [runA [runB]]")
+	}
+	return a, dirA, b, dirB, err
 }
 
 var nonLabel = regexp.MustCompile(`[^a-z0-9]+`)

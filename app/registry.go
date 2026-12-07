@@ -6,23 +6,28 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/versatile-sh/gate-engine/exec/local"
-	"github.com/versatile-sh/gate-engine/gitrepo"
-	"github.com/versatile-sh/gate-engine/port"
-	jsonreport "github.com/versatile-sh/gate-engine/report/json"
-	textreport "github.com/versatile-sh/gate-engine/report/text"
-	"github.com/versatile-sh/gate-engine/source/mise"
-	gotestsplit "github.com/versatile-sh/gate-engine/splitter/gotest"
-	"github.com/versatile-sh/gate-engine/store/fs"
+	"github.com/versatile-sh/shinsoku/config/jsonfile"
+	"github.com/versatile-sh/shinsoku/config/yamlfile"
+	"github.com/versatile-sh/shinsoku/exec/local"
+	"github.com/versatile-sh/shinsoku/gitrepo"
+	"github.com/versatile-sh/shinsoku/port"
+	jsonreport "github.com/versatile-sh/shinsoku/report/json"
+	textreport "github.com/versatile-sh/shinsoku/report/text"
+	gotestselect "github.com/versatile-sh/shinsoku/selector/gotest"
+	"github.com/versatile-sh/shinsoku/source/mise"
+	gotestsplit "github.com/versatile-sh/shinsoku/splitter/gotest"
+	"github.com/versatile-sh/shinsoku/store/fs"
 )
 
-// Registry holds the adapters by name: a new step source, executor, splitter or reporter is one entry here.
+// Registry holds the adapters by name: a new step source, executor, splitter, selector, reporter or configuration format is one entry here.
 type Registry struct {
 	Sources   map[string]port.StepSource
 	Executors map[string]port.Executor
 	Splitters map[string]port.Splitter
+	Selectors map[string]port.Selector
 	Reporters map[string]port.Reporter
 	Repo      port.Repo
+	Formats   []port.ConfigFormat
 }
 
 // DefaultRegistry wires the adapters this build ships; environ is what every step inherits.
@@ -31,8 +36,10 @@ func DefaultRegistry(environ []string) Registry {
 		Sources:   map[string]port.StepSource{"mise": mise.Source{}},
 		Executors: map[string]port.Executor{"local": local.Executor{Environ: environ}},
 		Splitters: map[string]port.Splitter{gotestsplit.Name: gotestsplit.Splitter{Runner: gotestsplit.CLI{Environ: environ}}},
+		Selectors: map[string]port.Selector{gotestselect.Name: gotestselect.Selector{Runner: gotestsplit.CLI{Environ: environ}}},
 		Reporters: map[string]port.Reporter{"text": textreport.Reporter{Tail: fs.Tail, Lines: 20}, "json": jsonreport.Reporter{}},
 		Repo:      gitrepo.Repo{},
+		Formats:   []port.ConfigFormat{yamlfile.Format{}, jsonfile.Format{}},
 	}
 }
 
@@ -40,6 +47,14 @@ func (r Registry) splitter(name string) (port.Splitter, error) {
 	s, ok := r.Splitters[name]
 	if !ok {
 		return nil, badUsage(fmt.Sprintf("unknown splitter %q, known: %s", name, strings.Join(slices.Sorted(maps.Keys(r.Splitters)), ", ")))
+	}
+	return s, nil
+}
+
+func (r Registry) selector(name string) (port.Selector, error) {
+	s, ok := r.Selectors[name]
+	if !ok {
+		return nil, badUsage(fmt.Sprintf("unknown selector %q, known: %s", name, strings.Join(slices.Sorted(maps.Keys(r.Selectors)), ", ")))
 	}
 	return s, nil
 }
