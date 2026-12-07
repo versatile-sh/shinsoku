@@ -13,14 +13,14 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/versatile-sh/gate-engine/port"
-	"github.com/versatile-sh/gate-engine/schema"
+	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/schema"
 )
 
 // ReportFile is the name of the run record inside a run folder.
 const ReportFile = "report.json"
 
-// Store implements port.Store under Root, normally .gate/runs.
+// Store implements port.Store under Root, normally .shinsoku/runs.
 type Store struct {
 	Root string
 }
@@ -85,6 +85,11 @@ func (s Store) Load(ref string) (schema.Report, port.RunDir, error) {
 
 // Latest reads the run that started last.
 func (s Store) Latest() (schema.Report, port.RunDir, error) {
+	return s.LatestWhere(nil)
+}
+
+// LatestWhere reads the run that started last among those keep accepts; a nil keep accepts every run.
+func (s Store) LatestWhere(keep func(schema.Report) bool) (schema.Report, port.RunDir, error) {
 	entries, err := os.ReadDir(s.Root)
 	if err != nil && !errors.Is(err, iofs.ErrNotExist) {
 		return schema.Report{}, port.RunDir{}, fmt.Errorf("list runs: %w", err)
@@ -99,13 +104,13 @@ func (s Store) Latest() (schema.Report, port.RunDir, error) {
 			continue
 		}
 		r, d, err := read(filepath.Join(s.Root, e.Name()))
-		if err != nil {
+		if err != nil || (keep != nil && !keep(r)) {
 			continue
 		}
 		runs = append(runs, run{r, d})
 	}
 	if len(runs) == 0 {
-		return schema.Report{}, port.RunDir{}, fmt.Errorf("no run in %s: %w (fix: gate run)", s.Root, port.ErrNotFound)
+		return schema.Report{}, port.RunDir{}, fmt.Errorf("no run in %s: %w (fix: shinsoku run)", s.Root, port.ErrNotFound)
 	}
 	sort.Slice(runs, func(i, j int) bool {
 		if !runs[i].report.Start.Equal(runs[j].report.Start) {
@@ -152,7 +157,7 @@ func read(dir string) (schema.Report, port.RunDir, error) {
 		return schema.Report{}, port.RunDir{}, fmt.Errorf("read %s: %w", filepath.Join(dir, ReportFile), err)
 	}
 	if r.Schema > schema.Version {
-		return schema.Report{}, port.RunDir{}, fmt.Errorf("%s has schema %d, newer than %d (fix: upgrade gate): %w", dir, r.Schema, schema.Version, port.ErrInvalid)
+		return schema.Report{}, port.RunDir{}, fmt.Errorf("%s has schema %d, newer than %d (fix: upgrade shinsoku): %w", dir, r.Schema, schema.Version, port.ErrInvalid)
 	}
 	return r, port.RunDir{Name: filepath.Base(dir), Path: dir}, nil
 }

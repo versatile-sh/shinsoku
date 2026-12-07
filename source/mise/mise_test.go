@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/versatile-sh/gate-engine/core/plan"
-	"github.com/versatile-sh/gate-engine/port"
-	"github.com/versatile-sh/gate-engine/source/mise"
+	"github.com/versatile-sh/shinsoku/core/plan"
+	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/source/mise"
 )
 
 func fixture(t *testing.T) map[string]json.RawMessage {

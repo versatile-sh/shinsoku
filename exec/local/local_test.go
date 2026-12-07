@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/versatile-sh/gate-engine/exec/local"
-	"github.com/versatile-sh/gate-engine/port"
-	"github.com/versatile-sh/gate-engine/schema"
+	"github.com/versatile-sh/shinsoku/exec/local"
+	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/schema"
 )
 
 func invocation(t *testing.T, step port.Step) port.Invocation {
@@ -148,14 +148,14 @@ func TestBackgroundProcessesDieWithTheirStep(t *testing.T) {
 }
 
 func TestAStepDiesWhenGateIsKilled(t *testing.T) {
-	if dir := os.Getenv("GATE_TEST_KILLED_GATE"); dir != "" {
+	if dir := os.Getenv("SHINSOKU_TEST_KILLED"); dir != "" {
 		inv := port.Invocation{Step: port.Step{ID: "orphan", Run: []string{"echo $$ > child.pid; exec sleep 300"}}, Dir: dir, Log: filepath.Join(dir, "orphan.log"), TmpDir: filepath.Join(dir, "tmp")}
 		local.Executor{Environ: os.Environ()}.Execute(context.Background(), inv)
 		return
 	}
 	dir := t.TempDir()
 	helper := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestAStepDiesWhenGateIsKilled$")
-	helper.Env = append(os.Environ(), "GATE_TEST_KILLED_GATE="+dir)
+	helper.Env = append(os.Environ(), "SHINSOKU_TEST_KILLED="+dir)
 	if err := helper.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestAStepDiesWhenGateIsKilled(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the helper gate never started its step")
+			t.Fatal("the helper shinsoku never started its step")
 		}
 	}
 	pid := childPID(t, inv)

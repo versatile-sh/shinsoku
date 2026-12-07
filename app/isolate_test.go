@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/versatile-sh/gate-engine/app"
-	"github.com/versatile-sh/gate-engine/schema"
+	"github.com/versatile-sh/shinsoku/app"
+	"github.com/versatile-sh/shinsoku/schema"
 )
 
 const isolatedProject = `version: 1
@@ -16,7 +16,7 @@ gates:
   check:
     steps:
       - id: write
-        run: echo made > generated.txt && test -f tracked.txt && case "$(pwd)" in */gate/worktrees/*/write) true;; *) false;; esac
+        run: echo made > generated.txt && test -f tracked.txt && case "$(pwd)" in */shinsoku/worktrees/*/write) true;; *) false;; esac
         isolate: worktree
       - id: broken
         run: touch leftover.txt && false
@@ -25,7 +25,7 @@ gates:
 
 func git(t *testing.T, dir string, args ...string) {
 	t.Helper()
-	base := []string{"-C", dir, "-c", "user.email=gate@example.com", "-c", "user.name=gate", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"}
+	base := []string{"-C", dir, "-c", "user.email=shinsoku@example.com", "-c", "user.name=shinsoku", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"}
 	if out, err := exec.CommandContext(t.Context(), "git", append(base, args...)...).CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
@@ -44,7 +44,7 @@ func commitAll(t *testing.T, dir, ignore string) {
 func isolatedRepo(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	for name, content := range map[string]string{"gate.yml": isolatedProject, "tracked.txt": "tracked\n", ".gitignore": ".gate/\n"} {
+	for name, content := range map[string]string{"shinsoku.yml": isolatedProject, "tracked.txt": "tracked\n", ".gitignore": ".shinsoku/\n"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -57,7 +57,7 @@ func isolatedRepo(t *testing.T) string {
 
 func TestIsolatedStepsRunInAWorktreeOfHead(t *testing.T) {
 	dir := isolatedRepo(t)
-	r := gate(t, newEnv(t, dir), "run", "--json")
+	r := cli(t, newEnv(t, dir), "run", "--json")
 	if r.code != app.ExitFail {
 		t.Fatalf("exit %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
@@ -89,14 +89,14 @@ func TestIsolationRefusesADirtyTreeUnlessAllowed(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "tracked.txt"), []byte("edited\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	refused := gate(t, newEnv(t, dir), "run", "--only", "write")
+	refused := cli(t, newEnv(t, dir), "run", "write")
 	if refused.code != app.ExitUsage || !strings.Contains(refused.stderr, "uncommitted changes") || !strings.Contains(refused.stderr, "--allow-dirty") {
 		t.Fatalf("dirty tree: %d\n%s", refused.code, refused.stderr)
 	}
-	if _, err := os.Stat(filepath.Join(dir, ".gate")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, ".shinsoku")); !os.IsNotExist(err) {
 		t.Fatal("a run folder was created for a refused run")
 	}
-	allowed := gate(t, newEnv(t, dir), "run", "--only", "write", "--allow-dirty")
+	allowed := cli(t, newEnv(t, dir), "run", "write", "--allow-dirty")
 	if allowed.code != app.ExitOK {
 		t.Fatalf("--allow-dirty: %d\n%s%s", allowed.code, allowed.stdout, allowed.stderr)
 	}
@@ -104,10 +104,10 @@ func TestIsolationRefusesADirtyTreeUnlessAllowed(t *testing.T) {
 
 func TestIsolationRefusesAProjectOutsideGit(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "gate.yml"), []byte(isolatedProject), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "shinsoku.yml"), []byte(isolatedProject), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r := gate(t, newEnv(t, dir), "run")
+	r := cli(t, newEnv(t, dir), "run")
 	if r.code != app.ExitUsage || !strings.Contains(r.stderr, "needs a git repository") {
 		t.Fatalf("%d\n%s", r.code, r.stderr)
 	}

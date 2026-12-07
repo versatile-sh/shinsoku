@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/versatile-sh/gate-engine/core/plan"
-	"github.com/versatile-sh/gate-engine/port"
+	"github.com/versatile-sh/shinsoku/core/plan"
+	"github.com/versatile-sh/shinsoku/port"
 )
 
 func step(id string, needs ...string) port.Step {
@@ -100,5 +100,13 @@ func TestSelectPullsTransitiveNeeds(t *testing.T) {
 	}
 	if _, err := plan.Select(g, []string{"nope"}); !errors.Is(err, port.ErrInvalid) {
 		t.Fatalf("unknown id: %v", err)
+	}
+}
+
+func TestSelectKeepsWhatTheGateSaysBesideItsSteps(t *testing.T) {
+	g := port.Gate{Name: "check", Always: []string{"tools/**"}, Trust: 7, Steps: []port.Step{{ID: "a", Run: []string{"true"}}, {ID: "b", Run: []string{"true"}, Needs: []string{"a"}}}}
+	out, err := plan.Select(g, []string{"b"})
+	if err != nil || out.Trust != 7 || len(out.Always) != 1 || len(out.Steps) != 2 {
+		t.Fatalf("%v %+v", err, out)
 	}
 }

@@ -1,5 +1,5 @@
 /.claude/
-/.gate/
-/gate
+/.shinsoku/
+/shinsoku
 *.test
 *.out

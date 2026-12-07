@@ -1,4 +1,4 @@
-// Package port declares what the gate needs from outside: step sources, an executor, reporters, a run store, a clock and the repository state.
+// Package port declares what the core needs from outside: step sources, an executor, reporters, a run store, a clock and the repository state.
 package port
 
 import (
@@ -7,7 +7,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/versatile-sh/gate-engine/schema"
+	"github.com/versatile-sh/shinsoku/schema"
 )
 
 // ErrNotFound is returned when a run, a gate or a task does not exist.
@@ -23,7 +23,7 @@ type Clock func() time.Time
 const IsolateWorktree = "worktree"
 
 // Step is one unit of a gate: commands run in order through sh, in Dir relative to the project root.
-// Split asks a splitter to shard it; SplitOf, Splitter and Estimate are set on the steps a split produced.
+// Inputs and Select say what a change must touch to reach it; Split shards it; SplitOf, Splitter and Estimate mark a shard.
 type Step struct {
 	ID       string
 	Run      []string
@@ -33,10 +33,46 @@ type Step struct {
 	Locks    []string
 	Timeout  time.Duration
 	Isolate  string
+	Inputs   []string
+	Select   *Select
 	Split    *Split
 	SplitOf  string
 	Splitter string
 	Estimate time.Duration
+}
+
+// Select names the selector that maps changed files to the units of a step, with the selector's own options.
+type Select struct {
+	By      string
+	Options map[string][]string
+}
+
+// SelectRequest is one step to select for, the project root and the changed files, relative to the root.
+type SelectRequest struct {
+	Step    Step
+	Root    string
+	Changed []string
+}
+
+// Selection is what a selector answers: All, or the affected Units (none means unaffected), and Reason in words.
+type Selection struct {
+	All    bool
+	Units  []string
+	Reason string
+}
+
+// Selector maps changed files to the units of a step they reach; it answers All whenever it cannot be sure.
+// An error is returned only for a configuration that breaks a rule, wrapping ErrInvalid.
+type Selector interface {
+	Select(ctx context.Context, req SelectRequest) (Selection, error)
+}
+
+// Changes is what changed since a revision: the merge base and the changed paths, relative to the project root.
+// Unknown, when set, says why the changed files cannot be known, and every step is then affected.
+type Changes struct {
+	Base    string
+	Files   []string
+	Unknown string
 }
 
 // Split is how a step is sharded: the splitter's name, one of Target or Shards, and the splitter's own options.
@@ -47,14 +83,15 @@ type Split struct {
 	Options map[string][]string
 }
 
-// SplitRequest is one split step to plan, with the unit times recorded by earlier runs and the fallback shard count;
-// for Check, Cut holds the units its plan cut further.
+// SplitRequest is one split step to plan, with the unit times recorded by earlier runs and the fallback shard count.
+// Only, when not empty, limits the plan to the units a selector named; for Check, Cut holds the units its plan cut further.
 type SplitRequest struct {
 	Step     Step
 	Root     string
 	Times    map[string]time.Duration
 	Fallback int
 	Cut      []string
+	Only     []string
 }
 
 // Shard is one command list of a split plan with its estimated time.
@@ -87,7 +124,7 @@ type ShardResults struct {
 }
 
 // Splitter turns a split step into shards that finish together, reads back what each shard ran and checks that
-// every unit ran once; each command it returns writes machine-readable results to $GATE_RESULTS.
+// every unit ran once; each command it returns writes machine-readable results to $SHINSOKU_RESULTS.
 type Splitter interface {
 	Whole(step Step) ([]string, error)
 	Plan(ctx context.Context, req SplitRequest) (SplitPlan, error)
@@ -102,15 +139,26 @@ type SourceOptions struct {
 	Independent []string
 }
 
-// Gate is a named list of steps, in file order.
+// Gate is a named list of steps, in file order; a changed file matching Always reaches every step.
+// Trust is the agreements in a row a step's selection needs before shinsoku run --since narrows it; 0 never trusts.
 type Gate struct {
-	Name  string
-	Steps []Step
+	Name   string
+	Steps  []Step
+	Always []string
+	Trust  int
 }
 
-// Config is a whole gate.yml: its gates in file order.
+// Config is a whole configuration file, whatever its format: its gates in file order.
 type Config struct {
 	Gates []Gate
+}
+
+// ConfigFormat reads and writes one configuration file format into Config; File is the name it has at the project root.
+type ConfigFormat interface {
+	File() string
+	Parse(path string, data []byte) (Config, error)
+	Encode(cfg Config) ([]byte, error)
+	Starter() []byte
 }
 
 // StepSource turns a foreign task runner into a gate; arg names what to read, for example a task name.
@@ -118,7 +166,7 @@ type StepSource interface {
 	Gate(ctx context.Context, root, arg string, opts SourceOptions) (Gate, error)
 }
 
-// Invocation is one step to execute, with the absolute paths it runs in and writes to; Results, when set, is $GATE_RESULTS.
+// Invocation is one step to execute, with the absolute paths it runs in and writes to; Results, when set, is $SHINSOKU_RESULTS.
 type Invocation struct {
 	Step    Step
 	Dir     string
@@ -173,11 +221,12 @@ type SplitSummary struct {
 	Note     string
 }
 
-// PlanView is what gate plan shows: the waves of the expanded gate and how each split step was sharded.
+// PlanView is what shinsoku plan shows: the waves of the expanded gate, how each split step was sharded and, with --since, the selection.
 type PlanView struct {
-	Gate   string
-	Waves  []Wave
-	Splits []SplitSummary
+	Gate      string
+	Waves     []Wave
+	Splits    []SplitSummary
+	Selection *schema.Selection
 }
 
 // Reporter renders a run, a plan and a comparison.
@@ -207,4 +256,5 @@ type Repo interface {
 	IsRepo(ctx context.Context, dir string) bool
 	AddWorktree(ctx context.Context, dir, path string) error
 	RemoveWorktree(ctx context.Context, dir, path string) error
+	Changes(ctx context.Context, dir, since string) (Changes, error)
 }

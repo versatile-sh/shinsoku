@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/versatile-sh/gate-engine/balance"
+	"github.com/versatile-sh/shinsoku/balance"
 )
 
 // DefaultCommand is the shard command template used when Options.Command is empty.
@@ -406,19 +406,19 @@ func renderRest(tmpl string, s Shard, opts Options) string {
 	for _, p := range orAll(opts.Patterns) {
 		list = append(list, shellQuote(p))
 	}
-	filter := `gate_rest=$gate_list`
+	filter := `shinsoku_rest=$shinsoku_list`
 	if len(s.Exclude) > 0 {
 		end := marker(s.Exclude)
-		filter = "gate_rest=$(printf '%s\\n' \"$gate_list\" | grep -vxF -f /dev/fd/3 3<<'" + end + "'\n" + strings.Join(s.Exclude, "\n") + "\n" + end + "\n)"
+		filter = "shinsoku_rest=$(printf '%s\\n' \"$shinsoku_list\" | grep -vxF -f /dev/fd/3 3<<'" + end + "'\n" + strings.Join(s.Exclude, "\n") + "\n" + end + "\n)"
 	}
 	empty := opts.Empty
 	if empty == "" {
 		empty = ":"
 	}
-	return fmt.Sprintf("gate_list=$(%s) || exit $?\n%s\nif [ -n \"$gate_rest\" ]; then %s; else %s; fi", strings.Join(list, " "), filter, fill(tmpl, opts.Flags, "$gate_rest"), empty)
+	return fmt.Sprintf("shinsoku_list=$(%s) || exit $?\n%s\nif [ -n \"$shinsoku_rest\" ]; then %s; else %s; fi", strings.Join(list, " "), filter, fill(tmpl, opts.Flags, "$shinsoku_rest"), empty)
 }
 
-const excludeEnd = "GATE_EXCLUDE"
+const excludeEnd = "SHINSOKU_EXCLUDE"
 
 func marker(lines []string) string {
 	end := excludeEnd
@@ -450,8 +450,8 @@ type Ran struct {
 	Tests    map[string][]string
 }
 
-// CheckRan lists the packages again and fails unless each ran in exactly one shard, or, when it ran in
-// several, unless each of its listed top-level tests ran in exactly one of them.
+// CheckRan lists the packages again and fails unless each ran in exactly one shard (or, when it ran in several,
+// each of its listed top-level tests ran in exactly one of them) and no package outside the listing ran.
 func (g *Go) CheckRan(ctx context.Context, dir string, patterns []string, ran []Ran) error {
 	return g.CheckRanCut(ctx, dir, patterns, ran, nil)
 }
@@ -469,7 +469,12 @@ func (g *Go) CheckRanCut(ctx context.Context, dir string, patterns []string, ran
 			shardsOf[p] = append(shardsOf[p], i)
 		}
 	}
-	var missing, doubled []string
+	var missing, doubled, unexpected []string
+	for p := range shardsOf {
+		if !slices.Contains(pkgs, p) {
+			unexpected = append(unexpected, p)
+		}
+	}
 	for _, p := range pkgs {
 		switch {
 		case len(shardsOf[p]) == 0:
@@ -483,7 +488,7 @@ func (g *Go) CheckRanCut(ctx context.Context, dir string, patterns []string, ran
 			missing, doubled = append(missing, m...), append(doubled, d...)
 		}
 	}
-	return balance.Problem(missing, doubled, nil)
+	return balance.Problem(missing, doubled, unexpected)
 }
 
 func (g *Go) checkTests(ctx context.Context, dir, pkg string, shards []int, ran []Ran, cut bool) (missing, doubled []string, err error) {

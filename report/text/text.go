@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/versatile-sh/gate-engine/port"
-	"github.com/versatile-sh/gate-engine/schema"
+	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/schema"
 )
 
 // Tail returns the last n lines of a log file.
@@ -45,7 +45,7 @@ func (t Reporter) Run(w io.Writer, dir port.RunDir, r schema.Report) error {
 		fmt.Fprintf(w, "  %-*s  %-9s  %8s  cpu %8s  rss %s\n", width, s.ID, s.Status, ms(s.WallMS), ms(s.UserCPUMS+s.SystemCPUMS), rss(s.PeakRSSKiB))
 	}
 	for _, s := range r.Steps {
-		if s.Status == schema.StatusPassed || s.Status == schema.StatusSkipped {
+		if s.Status == schema.StatusPassed || s.Status == schema.StatusSkipped || s.Status == schema.StatusUnaffected {
 			continue
 		}
 		fmt.Fprintf(w, "\n%s %s: %s\n", strings.ToUpper(string(s.Status)), s.ID, s.Reason)
@@ -66,9 +66,29 @@ func (t Reporter) Run(w io.Writer, dir port.RunDir, r schema.Report) error {
 			fmt.Fprintf(w, "  | %s\n", l)
 		}
 	}
+	unaffected := 0
 	for _, s := range r.Steps {
-		if s.Status == schema.StatusSkipped {
+		switch {
+		case s.Status == schema.StatusSkipped:
 			fmt.Fprintf(w, "SKIPPED %s: %s\n", s.ID, s.Reason)
+		case s.Status == schema.StatusUnaffected:
+			unaffected++
+			fmt.Fprintf(w, "UNAFFECTED %s: %s\n", s.ID, s.Reason)
+		case s.ReusedFrom != "":
+			fmt.Fprintf(w, "REUSED %s: from run %s\n", s.ID, s.ReusedFrom)
+		}
+	}
+	if sel := r.Selection; sel != nil {
+		fmt.Fprintf(w, "selection since %s: %s changed, %s unaffected", sel.Since, plural(sel.Changed, "file"), plural(unaffected, "step"))
+		if sel.All != "" {
+			fmt.Fprintf(w, "; every step affected: %s", sel.All)
+		}
+		if sel.Forced {
+			fmt.Fprint(w, "; forced")
+		}
+		fmt.Fprintln(w)
+		if unaffected == len(r.Steps) {
+			fmt.Fprintln(w, "nothing affected: no step ran")
 		}
 	}
 	ratio := ""
@@ -79,8 +99,9 @@ func (t Reporter) Run(w io.Writer, dir port.RunDir, r schema.Report) error {
 	return nil
 }
 
-// Plan prints the waves of a gate with the needs, locks and estimate of each step, then the balance of each split step.
+// Plan prints the waves of a gate with the needs, locks and estimate of each step, the balance of each split step, and the selection.
 func (Reporter) Plan(w io.Writer, p port.PlanView) error {
+	defer planSelection(w, p.Selection)
 	n := 0
 	var all []schema.StepRun
 	for _, wave := range p.Waves {
@@ -90,7 +111,7 @@ func (Reporter) Plan(w io.Writer, p port.PlanView) error {
 		}
 	}
 	width := idWidth(all)
-	fmt.Fprintf(w, "gate %s: %s in %s\n", p.Gate, plural(n, "step"), plural(len(p.Waves), "wave"))
+	fmt.Fprintf(w, "%s: %s in %s\n", p.Gate, plural(n, "step"), plural(len(p.Waves), "wave"))
 	for i, wave := range p.Waves {
 		fmt.Fprintf(w, "wave %d\n", i+1)
 		for _, s := range wave.Steps {
@@ -127,6 +148,37 @@ func (Reporter) Plan(w io.Writer, p port.PlanView) error {
 		fmt.Fprintln(w, line)
 	}
 	return nil
+}
+
+func planSelection(w io.Writer, sel *schema.Selection) {
+	if sel == nil {
+		return
+	}
+	fmt.Fprintf(w, "selection since %s: %s changed", sel.Since, plural(sel.Changed, "file"))
+	if sel.Base != "" {
+		fmt.Fprintf(w, " from merge base %s", sel.Base)
+	}
+	fmt.Fprintln(w)
+	if sel.All != "" {
+		fmt.Fprintf(w, "every step is affected: %s\n", sel.All)
+	}
+	if sel.Forced {
+		fmt.Fprintln(w, "forced: trust is not checked")
+	}
+	ran := 0
+	for _, d := range sel.Steps {
+		if d.Decision != schema.DecisionUnaffected {
+			ran++
+		}
+		line := fmt.Sprintf("  %-10s  %s  %s", d.Decision, d.ID, d.Rule)
+		if len(d.Units) > 0 {
+			line += fmt.Sprintf(" [%s]", strings.Join(d.Units, " "))
+		}
+		fmt.Fprintln(w, line)
+	}
+	if ran == 0 {
+		fmt.Fprintln(w, "nothing affected: no step would run")
+	}
 }
 
 // Compare prints SAME or DIFF per step, the notes on what was accepted or not compared, and one final verdict line.
@@ -173,6 +225,8 @@ func (l Live) Finished(r schema.StepRun) {
 		fmt.Fprintf(l.W, "ok       %s  %s\n", r.ID, ms(r.WallMS))
 	case schema.StatusSkipped:
 		fmt.Fprintf(l.W, "skipped  %s  %s\n", r.ID, r.Reason)
+	case schema.StatusUnaffected:
+		fmt.Fprintf(l.W, "unaffected %s  %s\n", r.ID, r.Reason)
 	default:
 		label := "FAIL"
 		if r.Status != schema.StatusFailed {

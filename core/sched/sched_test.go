@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/versatile-sh/gate-engine/core/sched"
-	"github.com/versatile-sh/gate-engine/port"
-	"github.com/versatile-sh/gate-engine/schema"
+	"github.com/versatile-sh/shinsoku/core/sched"
+	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/schema"
 )
 
 type event struct {

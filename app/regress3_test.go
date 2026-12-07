@@ -10,19 +10,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/versatile-sh/gate-engine/app"
-	"github.com/versatile-sh/gate-engine/port"
-	"github.com/versatile-sh/gate-engine/schema"
-	gotestsplit "github.com/versatile-sh/gate-engine/splitter/gotest"
+	"github.com/versatile-sh/shinsoku/app"
+	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/schema"
+	gotestsplit "github.com/versatile-sh/shinsoku/splitter/gotest"
 )
 
 const oneSplitStep = "version: 1\ngates:\n  check:\n    steps:\n      - id: test\n        run: go test -count=1 ./...\n        split: {by: gotest, shards: 2, flags: \"-count=1\"}\n"
 
 func serialThenParallel(t *testing.T, env app.Env) (serial, parallel runJSON, cmp result) {
 	t.Helper()
-	serial = runReport(t, gate(t, env, "run", "--serial", "--json"))
-	parallel = runReport(t, gate(t, env, "run", "--jobs", "2", "--json"))
-	return serial, parallel, gate(t, env, "compare", serial.Name, parallel.Name)
+	serial = runReport(t, cli(t, env, "run", "--serial", "--json"))
+	parallel = runReport(t, cli(t, env, "run", "--jobs", "2", "--json"))
+	return serial, parallel, cli(t, env, "compare", serial.Name, parallel.Name)
 }
 
 func TestAPatternMatchingNoPackageFailsInBothModes(t *testing.T) {
@@ -32,9 +32,9 @@ func TestAPatternMatchingNoPackageFailsInBothModes(t *testing.T) {
 		"every package excluded by build tags": {"p/p.go": "//go:build never\n\npackage p\n", "p/p_test.go": "//go:build never\n\npackage p\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			files["gate.yml"] = oneSplitStep
+			files["shinsoku.yml"] = oneSplitStep
 			dir, env := goModule(t, files)
-			commitAll(t, dir, ".gate/\n")
+			commitAll(t, dir, ".shinsoku/\n")
 			serial, parallel, cmp := serialThenParallel(t, env)
 			if serial.Status != schema.StatusFailed || parallel.Status != schema.StatusFailed || cmp.code != app.ExitOK {
 				t.Fatalf("serial %s, parallel %s, compare %d: both must fail as go test does\n%s", serial.Status, parallel.Status, cmp.code, cmp.stdout)
@@ -55,9 +55,9 @@ func TestQuotedGOFLAGSAreRefusedBeforeAnythingRuns(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, env := goModule(t, map[string]string{"a/a_test.go": passing})
-			writeTree(t, dir, map[string]string{"gate.yml": edit(oneSplitStep, &env)})
+			writeTree(t, dir, map[string]string{"shinsoku.yml": edit(oneSplitStep, &env)})
 			for _, mode := range [][]string{{"run", "--serial"}, {"run"}} {
-				if r := gate(t, env, mode...); r.code != app.ExitUsage || !strings.Contains(r.stderr, "GOFLAGS") {
+				if r := cli(t, env, mode...); r.code != app.ExitUsage || !strings.Contains(r.stderr, "GOFLAGS") {
 					t.Fatalf("%v: %d, want a refusal naming GOFLAGS\n%s%s", mode, r.code, r.stdout, r.stderr)
 				}
 			}
@@ -67,10 +67,10 @@ func TestQuotedGOFLAGSAreRefusedBeforeAnythingRuns(t *testing.T) {
 
 func TestASplitStepInADirectoryMadeByANeedRuns(t *testing.T) {
 	dir, env := goModule(t, map[string]string{
-		"a/a_test.go": passing,
-		"gate.yml":    "version: 1\ngates:\n  check:\n    steps:\n      - id: gen\n        run: mkdir -p gen && cp -r a gen/ && printf 'module example.com/gen\\n\\ngo 1.21\\n' > gen/go.mod\n      - id: test\n        needs: [gen]\n        dir: gen\n        run: go test -count=1 ./...\n        split: {by: gotest, shards: 2, flags: \"-count=1\"}\n",
+		"a/a_test.go":  passing,
+		"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: gen\n        run: mkdir -p gen && cp -r a gen/ && printf 'module example.com/gen\\n\\ngo 1.21\\n' > gen/go.mod\n      - id: test\n        needs: [gen]\n        dir: gen\n        run: go test -count=1 ./...\n        split: {by: gotest, shards: 2, flags: \"-count=1\"}\n",
 	})
-	commitAll(t, dir, ".gate/\ngen/\n")
+	commitAll(t, dir, ".shinsoku/\ngen/\n")
 	serial, parallel, cmp := serialThenParallel(t, env)
 	if serial.Status != schema.StatusPassed || parallel.Status != schema.StatusPassed || cmp.code != app.ExitOK {
 		t.Fatalf("serial %s, parallel %s, compare %d\n%s", serial.Status, parallel.Status, cmp.code, cmp.stdout)
@@ -96,18 +96,18 @@ func (fixedSplitter) Check(context.Context, port.SplitRequest, []port.ShardResul
 
 func fixedEnv(t *testing.T, dir, yml string, shards ...string) app.Env {
 	t.Helper()
-	writeTree(t, dir, map[string]string{"gate.yml": yml})
-	commitAll(t, dir, ".gate/\n")
+	writeTree(t, dir, map[string]string{"shinsoku.yml": yml})
+	commitAll(t, dir, ".shinsoku/\n")
 	env := newEnv(t, dir)
 	env.Registry.Splitters[gotestsplit.Name] = fixedSplitter{gotestsplit.Splitter{Runner: listRunner{}}, shards}
 	return env
 }
 
 func TestTheTimeoutOfASplitStepBindsAllItsShardsTogether(t *testing.T) {
-	shard := `sleep 1 && : > "$GATE_RESULTS"`
+	shard := `sleep 1 && : > "$SHINSOKU_RESULTS"`
 	yml := "version: 1\ngates:\n  check:\n    steps:\n      - id: test\n        run: go test -count=1 ./...\n        timeout: 1500ms\n        split: {by: gotest, shards: 3, flags: \"-count=1\"}\n      - id: after\n        needs: [test]\n        run: \"true\"\n"
 	env := fixedEnv(t, t.TempDir(), yml, shard, shard, shard)
-	rep := runReport(t, gate(t, env, "run", "--jobs", "1", "--json"))
+	rep := runReport(t, cli(t, env, "run", "--jobs", "1", "--json"))
 	got := map[string]schema.StepRun{}
 	for _, s := range rep.Steps {
 		got[s.ID] = s
@@ -136,58 +136,58 @@ func (f failingShard) Execute(ctx context.Context, inv port.Invocation) port.Out
 func TestTimesAreNotRecordedWhenAShardFails(t *testing.T) {
 	env := splitEnv(t, "")
 	env.Registry.Executors["stream"] = failingShard{id: "test#02"}
-	if r := gate(t, env, "run", "--executor", "stream", "--jobs", "2"); r.code != app.ExitFail {
+	if r := cli(t, env, "run", "--executor", "stream", "--jobs", "2"); r.code != app.ExitFail {
 		t.Fatalf("run: %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
-	if _, err := os.Stat(filepath.Join(env.Dir, ".gate", "times", "test.json")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(env.Dir, ".shinsoku", "times", "test.json")); !os.IsNotExist(err) {
 		t.Fatalf("a split with a failed shard recorded times: %v", err)
 	}
 }
 
 func TestReportAndCompareSayARunInProgressDidNotFinish(t *testing.T) {
 	dir := t.TempDir()
-	writeTree(t, dir, map[string]string{"gate.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: wait\n        run: while [ -n \"$HOLD\" ] && [ ! -f release ]; do sleep 0.05; done\n"})
-	commitAll(t, dir, ".gate/\nrelease\n")
-	done := gate(t, newEnv(t, dir), "run", "--json")
+	writeTree(t, dir, map[string]string{"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: wait\n        run: while [ -n \"$HOLD\" ] && [ ! -f release ]; do sleep 0.05; done\n"})
+	commitAll(t, dir, ".shinsoku/\nrelease\n")
+	done := cli(t, newEnv(t, dir), "run", "--json")
 	var wg sync.WaitGroup
-	wg.Go(func() { gate(t, newEnv(t, dir, "HOLD=1"), "run", "--label", "slow") })
+	wg.Go(func() { cli(t, newEnv(t, dir, "HOLD=1"), "run", "--label", "slow") })
 	defer wg.Wait()
 	defer writeTree(t, dir, map[string]string{"release": ""})
 	var slow string
 	for deadline := time.Now().Add(10 * time.Second); slow == "" && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		matches, _ := filepath.Glob(filepath.Join(dir, ".gate", "runs", "*-slow", "report.json"))
+		matches, _ := filepath.Glob(filepath.Join(dir, ".shinsoku", "runs", "*-slow", "report.json"))
 		if len(matches) == 1 {
 			slow = filepath.Base(filepath.Dir(matches[0]))
 		}
 	}
 	if slow == "" {
-		t.Fatal("the running gate wrote no report.json")
+		t.Fatal("the running shinsoku wrote no report.json")
 	}
-	if r := gate(t, newEnv(t, dir), "report"); r.code == app.ExitOK || !strings.Contains(r.stderr, "run "+slow+" did not finish") {
+	if r := cli(t, newEnv(t, dir), "report"); r.code == app.ExitOK || !strings.Contains(r.stderr, "run "+slow+" did not finish") {
 		t.Fatalf("report: %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
-	if r := gate(t, newEnv(t, dir), "compare", runReport(t, done).Name, slow); r.code != app.ExitFail || !strings.Contains(r.stdout, "run "+slow+" did not finish") {
+	if r := cli(t, newEnv(t, dir), "compare", runReport(t, done).Name, slow); r.code != app.ExitFail || !strings.Contains(r.stdout, "run "+slow+" did not finish") {
 		t.Fatalf("compare: %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 }
 
 func TestCompareSeesAnotherGoEnvironment(t *testing.T) {
 	dir := t.TempDir()
-	writeTree(t, dir, map[string]string{"gate.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: \"true\"\n"})
-	commitAll(t, dir, ".gate/\n")
-	first := runReport(t, gate(t, newEnv(t, dir, "GOFLAGS="), "run", "--serial", "--json"))
-	second := runReport(t, gate(t, newEnv(t, dir, "GOFLAGS=-mod=mod"), "run", "--json"))
+	writeTree(t, dir, map[string]string{"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: \"true\"\n"})
+	commitAll(t, dir, ".shinsoku/\n")
+	first := runReport(t, cli(t, newEnv(t, dir, "GOFLAGS="), "run", "--serial", "--json"))
+	second := runReport(t, cli(t, newEnv(t, dir, "GOFLAGS=-mod=mod"), "run", "--json"))
 	if first.Inputs == "" || first.Inputs == second.Inputs {
 		t.Fatalf("inputs %q and %q", first.Inputs, second.Inputs)
 	}
-	if cmp := gate(t, newEnv(t, dir), "compare", first.Name, second.Name); cmp.code != app.ExitFail || !strings.Contains(cmp.stdout, "another toolchain or environment") {
+	if cmp := cli(t, newEnv(t, dir), "compare", first.Name, second.Name); cmp.code != app.ExitFail || !strings.Contains(cmp.stdout, "another toolchain or environment") {
 		t.Fatalf("compare: %d\n%s", cmp.code, cmp.stdout)
 	}
 }
 
 func treeOf(t *testing.T, dir string) string {
 	t.Helper()
-	rep := runReport(t, gate(t, newEnv(t, dir), "run", "--json"))
+	rep := runReport(t, cli(t, newEnv(t, dir), "run", "--json"))
 	if rep.Git == nil {
 		t.Fatal("no git state recorded")
 	}
@@ -207,8 +207,8 @@ func TestTheTreeSeesFilesTheIndexMarksUnchanged(t *testing.T) {
 	for flag, tag := range map[string]string{"--skip-worktree": "S data", "--assume-unchanged": "h data"} {
 		t.Run(flag, func(t *testing.T) {
 			dir := t.TempDir()
-			writeTree(t, dir, map[string]string{"data": "one\n", "gate.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: cat data\n"})
-			commitAll(t, dir, ".gate/\n")
+			writeTree(t, dir, map[string]string{"data": "one\n", "shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: cat data\n"})
+			commitAll(t, dir, ".shinsoku/\n")
 			git(t, dir, "update-index", flag, "data")
 			first := treeOf(t, dir)
 			writeTree(t, dir, map[string]string{"data": "two\n"})
@@ -225,11 +225,11 @@ func TestTheTreeSeesFilesTheIndexMarksUnchanged(t *testing.T) {
 func TestTheTreeCoversSymlinkTargetsOutsideTheRepository(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "repo")
-	writeTree(t, root, map[string]string{"ext/target": "one\n", "repo/gate.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: cat link\n"})
+	writeTree(t, root, map[string]string{"ext/target": "one\n", "repo/shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: cat link\n"})
 	if err := os.Symlink("../ext/target", filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	commitAll(t, dir, ".gate/\n")
+	commitAll(t, dir, ".shinsoku/\n")
 	first := treeOf(t, dir)
 	writeTree(t, root, map[string]string{"ext/target": "two\n"})
 	if second := treeOf(t, dir); first == "" || first == second {
@@ -260,8 +260,8 @@ func looseObjects(t *testing.T, dir string) int {
 
 func TestHashingTheTreeWritesNoObject(t *testing.T) {
 	dir := t.TempDir()
-	writeTree(t, dir, map[string]string{"gate.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: \"true\"\n"})
-	commitAll(t, dir, ".gate/\n")
+	writeTree(t, dir, map[string]string{"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: \"true\"\n"})
+	commitAll(t, dir, ".shinsoku/\n")
 	writeTree(t, dir, map[string]string{"untracked/big": strings.Repeat("x", 1<<20), "untracked/new": "new\n"})
 	before := looseObjects(t, dir)
 	if tree := treeOf(t, dir); tree == "" {
@@ -274,12 +274,12 @@ func TestHashingTheTreeWritesNoObject(t *testing.T) {
 
 func TestADirtyNestedRepositoryCountsEveryEdit(t *testing.T) {
 	dir := t.TempDir()
-	writeTree(t, dir, map[string]string{"gate.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: \"true\"\n", "nested/file": "one\n"})
+	writeTree(t, dir, map[string]string{"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: \"true\"\n", "nested/file": "one\n"})
 	nested := filepath.Join(dir, "nested")
 	git(t, nested, "init", "-q")
 	git(t, nested, "add", ".")
 	git(t, nested, "commit", "-q", "-m", "nested")
-	commitAll(t, dir, ".gate/\n")
+	commitAll(t, dir, ".shinsoku/\n")
 	writeTree(t, dir, map[string]string{"nested/file": "two\n"})
 	first := treeOf(t, dir)
 	writeTree(t, dir, map[string]string{"nested/file": "three\n"})
@@ -290,9 +290,9 @@ func TestADirtyNestedRepositoryCountsEveryEdit(t *testing.T) {
 
 func TestLongShardCommandsRunFromARunFolderWithASpaceAndAQuote(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "a b'c")
-	long := ": " + strings.Repeat("x", 40<<10) + ` && echo long-ran && : > "$GATE_RESULTS"`
+	long := ": " + strings.Repeat("x", 40<<10) + ` && echo long-ran && : > "$SHINSOKU_RESULTS"`
 	env := fixedEnv(t, dir, oneSplitStep, long)
-	rep := runReport(t, gate(t, env, "run", "--json"))
+	rep := runReport(t, cli(t, env, "run", "--json"))
 	if rep.Status != schema.StatusPassed || len(rep.Steps) != 1 || !strings.HasPrefix(rep.Steps[0].Run[0], "sh '") {
 		t.Fatalf("run %+v", rep.Steps)
 	}
@@ -304,9 +304,9 @@ func TestLongShardCommandsRunFromARunFolderWithASpaceAndAQuote(t *testing.T) {
 
 func TestIsolationRefusesARepositoryWithoutACommit(t *testing.T) {
 	dir := t.TempDir()
-	writeTree(t, dir, map[string]string{"gate.yml": isolatedProject})
+	writeTree(t, dir, map[string]string{"shinsoku.yml": isolatedProject})
 	git(t, dir, "init", "-q")
-	r := gate(t, newEnv(t, dir), "run")
+	r := cli(t, newEnv(t, dir), "run")
 	if r.code != app.ExitUsage || !strings.Contains(r.stderr, "needs a git repository with a commit") {
 		t.Fatalf("%d\n%s", r.code, r.stderr)
 	}
@@ -315,13 +315,13 @@ func TestIsolationRefusesARepositoryWithoutACommit(t *testing.T) {
 func TestAWrapperFlagThatNarrowsSelectionNeverPassesSilently(t *testing.T) {
 	wrapper := "#!/bin/sh\nset -e\nfirst=\n[ \"$1\" = --only-first ] && { first=1; shift; }\npkgs=\nwhile [ \"$1\" != -- ]; do if [ -z \"$first\" ] || [ -z \"$pkgs\" ]; then pkgs=\"$pkgs $1\"; fi; shift; done\nshift\nexec go test \"$@\" $pkgs\n"
 	_, env := goModule(t, map[string]string{
-		".bin/vxtest": wrapper,
-		"a/a_test.go": passing,
-		"b/b_test.go": "package b\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) {}\n",
-		"c/c_test.go": "package c\n\nimport \"testing\"\n\nfunc TestC(t *testing.T) {}\n",
-		"gate.yml":    "version: 1\ngates:\n  check:\n    steps:\n      - id: test\n        run: .bin/vxtest --only-first ./... -- -count=1\n        split: {by: gotest, shards: 2, flags: \"-count=1\", command: \".bin/vxtest --only-first {packages} -- {flags}\"}\n",
+		".bin/vxtest":  wrapper,
+		"a/a_test.go":  passing,
+		"b/b_test.go":  "package b\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) {}\n",
+		"c/c_test.go":  "package c\n\nimport \"testing\"\n\nfunc TestC(t *testing.T) {}\n",
+		"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: test\n        run: .bin/vxtest --only-first ./... -- -count=1\n        split: {by: gotest, shards: 2, flags: \"-count=1\", command: \".bin/vxtest --only-first {packages} -- {flags}\"}\n",
 	})
-	commitAll(t, env.Dir, ".gate/\n")
+	commitAll(t, env.Dir, ".shinsoku/\n")
 	serial, parallel, cmp := serialThenParallel(t, env)
 	if parallel.Status == schema.StatusPassed && cmp.code == app.ExitOK {
 		t.Fatalf("serial %s, parallel %s: a wrapper flag that drops packages passed silently\n%s", serial.Status, parallel.Status, cmp.stdout)
@@ -332,5 +332,37 @@ func TestAWrapperFlagThatNarrowsSelectionNeverPassesSilently(t *testing.T) {
 	}
 	if serial.Status != schema.StatusPassed || !checked || cmp.code != app.ExitFail {
 		t.Fatalf("serial %s, steps %+v, compare %d: the completeness check must name the dropped packages", serial.Status, parallel.Steps, cmp.code)
+	}
+}
+
+func TestTheTimeoutOfASplitStepHoldsWhenFilterNarrowsIt(t *testing.T) {
+	shard := `sleep 1 && : > "$SHINSOKU_RESULTS"`
+	dir, env := goModule(t, map[string]string{
+		"a/a_test.go":  passing,
+		"b/b_test.go":  "package b\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) {}\n",
+		"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: test\n        run: go test -count=1 ./...\n        timeout: 1500ms\n        split: {by: gotest, shards: 3, flags: \"-count=1\"}\n",
+	})
+	commitAll(t, dir, ".shinsoku/\n")
+	env.Registry.Splitters[gotestsplit.Name] = fixedSplitter{gotestsplit.Splitter{Runner: listRunner{}}, []string{shard, shard, shard}}
+	rep := runReport(t, cli(t, env, "run", "--filter", "./a", "--jobs", "1", "--json"))
+	got := map[string]schema.StepRun{}
+	for _, s := range rep.Steps {
+		got[s.ID] = s
+	}
+	if got["test#01"].Status != schema.StatusPassed || got["test#02"].Status != schema.StatusTimedOut || got["test#03"].Status != schema.StatusTimedOut {
+		t.Fatalf("shards %+v: a narrowed split keeps one deadline for all its shards", rep.Steps)
+	}
+}
+
+func TestARefusedSplitFlagFailsFilterAndPackageListingBeforeAnyListing(t *testing.T) {
+	dir, env := goModule(t, map[string]string{
+		"a/a_test.go":  passing,
+		"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: test\n        run: go test -count=1 -newflag ./...\n        split: {by: gotest, shards: 2, flags: \"-count=1 -newflag\"}\n",
+	})
+	commitAll(t, dir, ".shinsoku/\n")
+	for _, args := range [][]string{{"run", "--filter", "./a"}, {"run", "--dry", "--filter", "./a"}, {"ls", "--packages"}} {
+		if r := cli(t, env, args...); r.code != app.ExitUsage || !strings.Contains(r.stderr, "-newflag") {
+			t.Fatalf("%v: %d, want a refusal naming -newflag\n%s%s", args, r.code, r.stdout, r.stderr)
+		}
 	}
 }

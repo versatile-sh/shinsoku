@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/versatile-sh/gate-engine/core/compare"
-	"github.com/versatile-sh/gate-engine/port"
-	"github.com/versatile-sh/gate-engine/schema"
+	"github.com/versatile-sh/shinsoku/core/compare"
+	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/schema"
 )
 
 func part(id string, status schema.Status) schema.StepRun {

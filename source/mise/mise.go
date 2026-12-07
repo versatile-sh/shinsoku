@@ -1,4 +1,4 @@
-// Package mise turns a mise task into gate steps: each top-level run entry becomes a step, chained in file order as mise
+// Package mise turns a mise task into the steps of a gate: each top-level run entry becomes a step, chained in file order as mise
 // runs them; a task named in SourceOptions becomes one step per leaf command, chained the same way unless declared independent.
 package mise
 
@@ -14,7 +14,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/versatile-sh/gate-engine/port"
+	"github.com/versatile-sh/shinsoku/port"
 )
 
 // Info returns the JSON of `mise tasks info <task> --json` run in root.
@@ -385,13 +385,13 @@ func supported(t *task) error {
 	case len(t.WaitFor) > 0:
 		return unsupported(t.Name, "wait_for", "express the order with depends")
 	case t.Shell != nil && *t.Shell != "":
-		return unsupported(t.Name, "shell", "gate runs every command with sh -c; drop shell or edit gate.yml by hand")
+		return unsupported(t.Name, "shell", "shinsoku runs every command with sh -c; drop shell or edit shinsoku.yml by hand")
 	}
 	return nil
 }
 
 func unsupported(name, field, fix string) error {
-	return fmt.Errorf("mise task %q uses %s, which gate does not translate (fix: %s): %w", name, field, fix, port.ErrInvalid)
+	return fmt.Errorf("mise task %q uses %s, which shinsoku does not translate (fix: %s): %w", name, field, fix, port.ErrInvalid)
 }
 
 func runEntries(t *task) ([]entry, error) {
@@ -428,7 +428,7 @@ func runEntries(t *task) ([]entry, error) {
 		}
 		if err := json.Unmarshal(raw, &ref); err != nil || ref.Task == "" {
 			if len(ref.Tasks) > 0 {
-				return nil, unsupported(t.Name, "a parallel {tasks = [...]} entry", "list the tasks as separate {task = ...} entries; gate runs them in parallel by itself")
+				return nil, unsupported(t.Name, "a parallel {tasks = [...]} entry", "list the tasks as separate {task = ...} entries; shinsoku runs them in parallel by itself")
 			}
 			return nil, fmt.Errorf("mise task %q: run entry %s is not understood: %w", t.Name, raw, port.ErrInvalid)
 		}
@@ -471,7 +471,7 @@ func (e *expander) dependsOf(t *task) ([]string, error) {
 			name = ref.Task
 		}
 		if strings.ContainsAny(name, " \t") {
-			return nil, unsupported(t.Name, "a depends entry with arguments", "write that dependency as its own step in gate.yml")
+			return nil, unsupported(t.Name, "a depends entry with arguments", "write that dependency as its own step in shinsoku.yml")
 		}
 		out = append(out, name)
 	}

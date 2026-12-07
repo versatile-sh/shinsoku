@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/versatile-sh/gate-engine/core/compare"
-	"github.com/versatile-sh/gate-engine/schema"
+	"github.com/versatile-sh/shinsoku/core/compare"
+	"github.com/versatile-sh/shinsoku/schema"
 )
 
 func run(name string, steps ...schema.StepRun) schema.Report {

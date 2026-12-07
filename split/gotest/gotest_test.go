@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/versatile-sh/gate-engine/split/gotest"
+	"github.com/versatile-sh/shinsoku/split/gotest"
 )
 
 type fakeRunner struct {
@@ -192,7 +192,7 @@ func TestPlanSplitsOversizedPackageAndVerifies(t *testing.T) {
 		`go test -race -run '^(ExampleSlow|TestFooBar|TestPanics|TestWeird\.Name\+\(x\))$' example.com/app/slow`,
 		"go test -race -run '^(TestFoo|TestOther|TestSkip)$' example.com/app/slow",
 		`go test -race -skip '^(TestBig|TestOther|TestSkip|TestPanics|TestFoo|TestFooBar|TestWeird\.Name\+\(x\)|ExampleSlow)$' example.com/app/slow`,
-		allRest + "go test -race $gate_rest; else :; fi",
+		allRest + "go test -race $shinsoku_rest; else :; fi",
 	}
 	if !slices.Equal(commands, want) {
 		t.Fatalf("commands =\n%s\nwant\n%s", strings.Join(commands, "\n"), strings.Join(want, "\n"))
@@ -254,7 +254,7 @@ func TestPlanKeepsAPackageWholeWhenItsPatternIsOverBudget(t *testing.T) {
 	}
 }
 
-const allRest = "gate_list=$(go list ./...) || exit $?\ngate_rest=$(printf '%s\\n' \"$gate_list\" | grep -vxF -f /dev/fd/3 3<<'GATE_EXCLUDE'\nexample.com/app/empty\nexample.com/app/fast\nexample.com/app/fresh\nexample.com/app/huge\nexample.com/app/slow\nGATE_EXCLUDE\n)\nif [ -n \"$gate_rest\" ]; then "
+const allRest = "shinsoku_list=$(go list ./...) || exit $?\nshinsoku_rest=$(printf '%s\\n' \"$shinsoku_list\" | grep -vxF -f /dev/fd/3 3<<'SHINSOKU_EXCLUDE'\nexample.com/app/empty\nexample.com/app/fast\nexample.com/app/fresh\nexample.com/app/huge\nexample.com/app/slow\nSHINSOKU_EXCLUDE\n)\nif [ -n \"$shinsoku_rest\" ]; then "
 
 func TestPlanIsDeterministic(t *testing.T) {
 	_, a := planFixture(t)
@@ -271,7 +271,7 @@ func TestPlanCustomCommandWithoutFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "gotestsum -- example.com/app/empty example.com/app/fast example.com/app/fresh example.com/app/huge example.com/app/slow"
-	if len(plan.Shards) != 2 || plan.Shards[0].Command != want || plan.Shards[1].Command != allRest+"gotestsum -- $gate_rest; else :; fi" {
+	if len(plan.Shards) != 2 || plan.Shards[0].Command != want || plan.Shards[1].Command != allRest+"gotestsum -- $shinsoku_rest; else :; fi" {
 		t.Fatalf("shards = %+v, want one shard %q and the remainder shard", plan.Shards, want)
 	}
 	if err := g.VerifyPlan(context.Background(), plan); err != nil {
@@ -411,7 +411,7 @@ func restOutput(t *testing.T, planned, listed []string) []string {
 }
 
 func TestTheRemainderRunsOnlyWhatThePlanNeverNamed(t *testing.T) {
-	planned := []string{"example.com/a", "GATE_EXCLUDE", "GATE_EXCLUDE_", "example.com/b"}
+	planned := []string{"example.com/a", "SHINSOKU_EXCLUDE", "SHINSOKU_EXCLUDE_", "example.com/b"}
 	got := restOutput(t, planned, append(slices.Clone(planned), "example.com/late"))
 	if !slices.Equal(got, []string{"example.com/late"}) {
 		t.Fatalf("remainder ran %v, want only example.com/late", got)

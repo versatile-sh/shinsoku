@@ -3,19 +3,50 @@ package plan
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
 
-	"github.com/versatile-sh/gate-engine/port"
+	"github.com/versatile-sh/shinsoku/core/affect"
+	"github.com/versatile-sh/shinsoku/port"
 )
 
+const globFix = "write a path relative to the project root, such as src/** or **/*.go, with every [ closed"
+
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:._#-]*$`)
+
+// ValidateFile is Validate for a gate as a configuration file writes it: trust, when set, is at least 1 and no id holds a '#',
+// the mark of a shard; trustSet says the file had a trust entry.
+func ValidateFile(g port.Gate, trustSet bool) error {
+	if trustSet && g.Trust < 1 {
+		return invalid(g.Name, "", fmt.Sprintf("has trust agreements %d", g.Trust), "set trust: {agreements: 30}, at least 1, or remove trust to never narrow")
+	}
+	for _, s := range g.Steps {
+		if strings.Contains(s.ID, "#") {
+			return invalid(g.Name, s.ID, "has a '#' in its id", "remove it; '#' is reserved for the shards of a split step")
+		}
+	}
+	return Validate(g)
+}
+
+// MergeEnv returns the env of a step under the env of its gate: the step's value wins.
+func MergeEnv(gate, step map[string]string) map[string]string {
+	if len(gate) == 0 {
+		return step
+	}
+	out := maps.Clone(gate)
+	maps.Copy(out, step)
+	return out
+}
 
 // Validate rejects a gate with no steps, a bad or duplicate id, an empty command, an unknown need, a bad lock or a cycle.
 func Validate(g port.Gate) error {
 	if len(g.Steps) == 0 {
 		return invalid(g.Name, "", "has no steps", "add at least one step under steps:")
+	}
+	if _, err := affect.Compile(g.Always); err != nil {
+		return invalid(g.Name, "", "has a bad always "+err.Error(), globFix)
 	}
 	index := make(map[string]int, len(g.Steps))
 	for i, s := range g.Steps {
@@ -68,6 +99,12 @@ func validateStep(gate string, s port.Step) error {
 	}
 	if s.Isolate != "" && s.Isolate != port.IsolateWorktree {
 		return invalid(gate, s.ID, fmt.Sprintf("has isolate %q", s.Isolate), "use isolate: worktree, or remove it")
+	}
+	if _, err := affect.Compile(s.Inputs); err != nil {
+		return invalid(gate, s.ID, "has a bad inputs "+err.Error(), globFix)
+	}
+	if s.Select != nil && strings.TrimSpace(s.Select.By) == "" {
+		return invalid(gate, s.ID, "has a select without by", "name the selector, for example select: gotest")
 	}
 	if s.Split != nil {
 		return validateSplit(gate, s)
@@ -193,11 +230,32 @@ func Select(g port.Gate, only []string) (port.Gate, error) {
 		}
 		add(id)
 	}
-	out := port.Gate{Name: g.Name}
+	out := g
+	out.Steps = nil
 	for _, s := range g.Steps {
 		if keep[s.ID] {
 			out.Steps = append(out.Steps, s)
 		}
+	}
+	return out, nil
+}
+
+// Only keeps the steps named in only, in file order, without the steps they need: a need left out is dropped from Needs.
+func Only(g port.Gate, only []string) (port.Gate, error) {
+	byID := byID(g.Steps)
+	for _, id := range only {
+		if _, ok := byID[id]; !ok {
+			return port.Gate{}, invalid(g.Name, id, "is not a step of this gate", "use one of: "+strings.Join(ids(g.Steps), ", "))
+		}
+	}
+	out := g
+	out.Steps = nil
+	for _, s := range g.Steps {
+		if !slices.Contains(only, s.ID) {
+			continue
+		}
+		s.Needs = slices.DeleteFunc(slices.Clone(s.Needs), func(n string) bool { return !slices.Contains(only, n) })
+		out.Steps = append(out.Steps, s)
 	}
 	return out, nil
 }

@@ -12,30 +12,30 @@ import (
 	"sync"
 	"time"
 
-	"github.com/versatile-sh/gate-engine/core/compare"
-	"github.com/versatile-sh/gate-engine/core/shard"
-	"github.com/versatile-sh/gate-engine/port"
-	"github.com/versatile-sh/gate-engine/schema"
-	"github.com/versatile-sh/gate-engine/store/fs"
+	"github.com/versatile-sh/shinsoku/core/compare"
+	"github.com/versatile-sh/shinsoku/core/shard"
+	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/schema"
+	"github.com/versatile-sh/shinsoku/store/fs"
 )
 
 func (env Env) times() fs.Times {
-	return fs.Times{Root: filepath.Join(env.Dir, ".gate", "times")}
+	return fs.Times{Root: filepath.Join(env.Dir, ".shinsoku", "times")}
 }
 
-func (env Env) request(step port.Step, jobs int, warn io.Writer) (port.SplitRequest, error) {
+func (env Env) request(step port.Step, jobs int, only []string, warn io.Writer) (port.SplitRequest, error) {
 	times, err := env.times().Load(step.ID, step.Split.By)
 	if errors.Is(err, fs.ErrCorruptTimes) {
-		fmt.Fprintf(warn, "gate: %v; planning %s as if no time were recorded\n", err, step.ID)
+		fmt.Fprintf(warn, "shinsoku: %v; planning %s as if no time were recorded\n", err, step.ID)
 		times, err = nil, nil
 	}
 	if err != nil {
 		return port.SplitRequest{}, err
 	}
-	return port.SplitRequest{Step: step, Root: env.Dir, Times: times, Fallback: jobs}, nil
+	return port.SplitRequest{Step: step, Root: env.Dir, Times: times, Fallback: jobs, Only: only}, nil
 }
 
-const estimateNote = "estimate: planned before its needs ran; gate run plans it again once they pass"
+const estimateNote = "estimate: planned before its needs ran; shinsoku run plans it again once they pass"
 
 type validator interface {
 	Validate(ctx context.Context, req port.SplitRequest) error
@@ -71,7 +71,7 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-func expandGate(ctx context.Context, env Env, g port.Gate, jobs int, lenient, warn io.Writer) (port.Gate, []port.SplitSummary, error) {
+func expandGate(ctx context.Context, env Env, g port.Gate, jobs int, only map[string][]string, lenient, warn io.Writer) (port.Gate, []port.SplitSummary, error) {
 	steps := shard.Steps(g)
 	if len(steps) == 0 {
 		return g, nil, nil
@@ -86,13 +86,14 @@ func expandGate(ctx context.Context, env Env, g port.Gate, jobs int, lenient, wa
 		if err != nil {
 			return port.Gate{}, nil, err
 		}
-		req, err := env.request(s, jobs, warn)
+		req, err := env.request(s, jobs, only[s.ID], warn)
 		if err != nil {
 			return port.Gate{}, nil, err
 		}
 		p, err := sp.Plan(ctx, req)
 		switch {
 		case err == nil:
+			p.Note = narrowNote(p.Note, req.Only)
 			plans[s.ID] = p
 		case lenient == nil || errors.Is(err, port.ErrInvalid):
 			return port.Gate{}, nil, err
@@ -107,6 +108,13 @@ func expandGate(ctx context.Context, env Env, g port.Gate, jobs int, lenient, wa
 		}
 	}
 	return shard.Expand(g, plans)
+}
+
+func narrowNote(note string, only []string) string {
+	if len(only) == 0 {
+		return note
+	}
+	return appendNote(fmt.Sprintf("narrowed to %s by the selection or --filter", plural(len(only), "unit")), note)
 }
 
 func appendNote(a, b string) string {
@@ -157,10 +165,10 @@ func (c *collector) collect(step port.Step, results, logPath string) (port.Shard
 		return port.ShardResults{}, false
 	}
 	defer log.Close()
-	fmt.Fprintf(log, "gate: the test output below is the text of %s\n", filepath.Base(results))
+	fmt.Fprintf(log, "shinsoku: the test output below is the text of %s\n", filepath.Base(results))
 	got, err := sp.Read(f, log)
 	if err != nil {
-		fmt.Fprintf(log, "gate: %v\n", err)
+		fmt.Fprintf(log, "shinsoku: %v\n", err)
 		return port.ShardResults{}, false
 	}
 	return got, true
@@ -187,7 +195,7 @@ func (c *collector) save(live io.Writer, shown func(string) string) {
 	for _, id := range ids {
 		path, err := c.env.times().Merge(id, c.owner[id], c.times[id])
 		if err != nil {
-			fmt.Fprintf(live, "gate: record times of %s: %v\n", id, err)
+			fmt.Fprintf(live, "shinsoku: record times of %s: %v\n", id, err)
 			continue
 		}
 		fmt.Fprintf(live, "times    %s  %d units recorded in %s\n", id, len(c.times[id]), shown(path))
@@ -197,7 +205,7 @@ func (c *collector) save(live io.Writer, shown func(string) string) {
 func resultsOf(r schema.Report, dir port.RunDir, reg Registry) (map[string]compare.Group, error) {
 	out := map[string]compare.Group{}
 	for _, s := range r.Steps {
-		if s.Splitter == "" {
+		if s.Splitter == "" || s.Status == schema.StatusUnaffected {
 			continue
 		}
 		key := s.SplitOf
@@ -241,21 +249,32 @@ func readResults(reg Registry, s schema.StepRun, dir port.RunDir) (port.ShardRes
 }
 
 func verifyCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) error {
-	fs := newFlags("verify", stderr)
-	jobs := fs.Int("jobs", max(1, env.CPUs/2), "shard count used when no time is recorded")
-	positional, err := parseFlags(fs, args)
+	c, _ := findCommand("verify")
+	fs := flagSet(c)
+	jobsText := defaultConcurrency(env.CPUs)
+	fs.StringVar(&jobsText, "concurrency", jobsText, "")
+	fs.StringVar(&jobsText, "jobs", jobsText, "")
+	name := fs.String("gate", "", "")
+	cwd := fs.String("cwd", "", "")
+	positional, err := parseArgs(c, fs, args)
 	if err != nil {
 		return err
 	}
-	name, err := oneOptional(positional, "gate")
+	if len(positional) > 0 {
+		return badUsage("verify takes no arguments (see shinsoku verify --help)")
+	}
+	jobs, err := concurrency(jobsText, env.CPUs)
 	if err != nil {
+		return err
+	}
+	if env, err = env.at(*cwd); err != nil {
 		return err
 	}
 	cfg, err := loadConfig(env)
 	if err != nil {
 		return err
 	}
-	g, err := pickGate(cfg, name)
+	g, err := pickGate(cfg, *name)
 	if err != nil {
 		return err
 	}
@@ -266,7 +285,7 @@ func verifyCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wr
 	}
 	failed := 0
 	for _, s := range steps {
-		if err := verifyStep(ctx, env, s, *jobs, stdout); err != nil {
+		if err := verifyStep(ctx, env, s, jobs, stdout); err != nil {
 			failed++
 			fmt.Fprintf(stdout, "FAIL  %s: %v\n", s.ID, err)
 		}
@@ -287,7 +306,7 @@ func verifyStep(ctx context.Context, env Env, s port.Step, jobs int, stdout io.W
 	if _, err := sp.Whole(s); err != nil {
 		return err
 	}
-	req, err := env.request(s, jobs, stdout)
+	req, err := env.request(s, jobs, nil, stdout)
 	if err != nil {
 		return err
 	}

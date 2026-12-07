@@ -1,4 +1,4 @@
-// Package schema holds the run record every layer shares: the versioned report.json written for each gate run.
+// Package schema holds the run record every layer shares: the versioned report.json written for each shinsoku run.
 package schema
 
 import "time"
@@ -11,11 +11,12 @@ type Status string
 
 // The step and run statuses.
 const (
-	StatusPassed    Status = "passed"
-	StatusFailed    Status = "failed"
-	StatusSkipped   Status = "skipped"
-	StatusTimedOut  Status = "timed-out"
-	StatusCancelled Status = "cancelled"
+	StatusPassed     Status = "passed"
+	StatusFailed     Status = "failed"
+	StatusSkipped    Status = "skipped"
+	StatusTimedOut   Status = "timed-out"
+	StatusCancelled  Status = "cancelled"
+	StatusUnaffected Status = "unaffected"
 )
 
 // Mode says how the steps of a run were scheduled.
@@ -37,25 +38,26 @@ type Git struct {
 	Tree  string `json:"tree,omitempty"`
 }
 
-// Report is report.json: one gate run and every step it scheduled; Status is empty while the run has not finished.
+// Report is report.json: one shinsoku run and every step it scheduled; Status is empty while the run has not finished.
 // Inputs hashes the go toolchain, the go env keys that change results and the env of every step.
 type Report struct {
-	Schema   int       `json:"schema"`
-	Tool     string    `json:"tool"`
-	Version  string    `json:"version"`
-	Name     string    `json:"name"`
-	Gate     string    `json:"gate"`
-	Label    string    `json:"label,omitempty"`
-	Git      *Git      `json:"git"`
-	Inputs   string    `json:"inputs,omitempty"`
-	Mode     Mode      `json:"mode"`
-	Jobs     int       `json:"jobs"`
-	FailFast bool      `json:"fail_fast"`
-	HostCPUs int       `json:"host_cpus"`
-	Start    time.Time `json:"start"`
-	WallMS   int64     `json:"wall_ms"`
-	Status   Status    `json:"status,omitempty"`
-	Steps    []StepRun `json:"steps"`
+	Schema    int        `json:"schema"`
+	Tool      string     `json:"tool"`
+	Version   string     `json:"version"`
+	Name      string     `json:"name"`
+	Gate      string     `json:"gate"`
+	Label     string     `json:"label,omitempty"`
+	Git       *Git       `json:"git"`
+	Inputs    string     `json:"inputs,omitempty"`
+	Mode      Mode       `json:"mode"`
+	Jobs      int        `json:"jobs"`
+	FailFast  bool       `json:"fail_fast"`
+	HostCPUs  int        `json:"host_cpus"`
+	Start     time.Time  `json:"start"`
+	WallMS    int64      `json:"wall_ms"`
+	Status    Status     `json:"status,omitempty"`
+	Selection *Selection `json:"selection,omitempty"`
+	Steps     []StepRun  `json:"steps"`
 }
 
 // StepRun is the record of one step: what ran, how it ended and what the kernel accounted for it.
@@ -83,9 +85,15 @@ type StepRun struct {
 	Results       string   `json:"results,omitempty"`
 	Stopped       bool     `json:"stopped,omitempty"`
 	Whole         []string `json:"whole,omitempty"`
+	ReusedFrom    string   `json:"reused_from,omitempty"`
 }
 
 // Passed reports whether every step of the run passed.
 func (r Report) Passed() bool {
 	return r.Status == StatusPassed
+}
+
+// Succeeded reports whether the run exits 0: every step that ran passed, or nothing was affected.
+func (r Report) Succeeded() bool {
+	return r.Status == StatusPassed || r.Status == StatusUnaffected
 }

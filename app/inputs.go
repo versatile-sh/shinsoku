@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/versatile-sh/gate-engine/port"
+	"github.com/versatile-sh/shinsoku/port"
 )
 
 func inputsHash(ctx context.Context, env Env, g port.Gate) string {

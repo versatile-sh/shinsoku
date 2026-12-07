@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/versatile-sh/gate-engine/port"
-	"github.com/versatile-sh/gate-engine/schema"
+	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/schema"
 )
 
 const listed = 5
@@ -68,7 +68,7 @@ func runs(a, b schema.Report, opts Options) (reasons, notes []string) {
 	for _, r := range []schema.Report{a, b} {
 		switch r.Status {
 		case "":
-			reasons = append(reasons, fmt.Sprintf("run %s did not finish: it is still running, or gate was stopped before it wrote the result", r.Name))
+			reasons = append(reasons, fmt.Sprintf("run %s did not finish: it is still running, or shinsoku was stopped before it wrote the result", r.Name))
 		case schema.StatusCancelled:
 			reasons = append(reasons, fmt.Sprintf("run %s was cancelled, so not every step ran to its end", r.Name))
 		case schema.StatusPassed, schema.StatusFailed:
@@ -79,13 +79,10 @@ func runs(a, b schema.Report, opts Options) (reasons, notes []string) {
 	if a.Gate != b.Gate {
 		reasons = append(reasons, fmt.Sprintf("gate %s vs %s", a.Gate, b.Gate))
 	}
-	switch {
-	case a.Inputs == "" || b.Inputs == "":
-		reasons = append(reasons, "a run did not record its toolchain and environment, so they cannot be proved the same")
-	case a.Inputs != b.Inputs:
-		reasons = append(reasons, fmt.Sprintf("the runs saw another toolchain or environment (go version, go env or step env): inputs %s vs %s", a.Inputs, b.Inputs))
+	if why := InputsDiff(a.Inputs, b.Inputs); why != "" {
+		reasons = append(reasons, why)
 	}
-	if why := treeDiff(a.Git, b.Git); why != "" {
+	if why := TreeDiff(a.Git, b.Git); why != "" {
 		if opts.AllowDifferentTree {
 			notes = append(notes, "accepted by --allow-different-tree: "+why)
 		} else {
@@ -95,7 +92,19 @@ func runs(a, b schema.Report, opts Options) (reasons, notes []string) {
 	return reasons, notes
 }
 
-func treeDiff(a, b *schema.Git) string {
+// InputsDiff says why two inputs hashes (toolchain, go env and step env) do not prove the same inputs, or is empty when they do.
+func InputsDiff(a, b string) string {
+	switch {
+	case a == "" || b == "":
+		return "a run did not record its toolchain and environment, so they cannot be proved the same"
+	case a != b:
+		return fmt.Sprintf("the runs saw another toolchain or environment (go version, go env or step env): inputs %s vs %s", a, b)
+	}
+	return ""
+}
+
+// TreeDiff says why two git states do not prove the same files (head, tree hash and dirty flag), or is empty when they do.
+func TreeDiff(a, b *schema.Git) string {
 	switch {
 	case a == nil && b == nil:
 		return "neither run is in a git repository, so their trees cannot be proved the same"
@@ -116,7 +125,8 @@ func orNone(s string) string {
 	return s
 }
 
-func notComparable(s schema.StepRun) string {
+// NotComparable says why a step record proves nothing about its command, or is empty: cancelled, timed out, or stopped.
+func NotComparable(s schema.StepRun) string {
 	switch {
 	case s.Status == schema.StatusCancelled || s.Status == schema.StatusTimedOut:
 		return string(s.Status)
@@ -133,7 +143,7 @@ func refuse(nameA, nameB string, pa, pb []schema.StepRun) string {
 		parts []schema.StepRun
 	}{{nameA, pa}, {nameB, pb}} {
 		for _, p := range side.parts {
-			if why := notComparable(p); why != "" {
+			if why := NotComparable(p); why != "" {
 				out = append(out, fmt.Sprintf("%s %s in %s", p.ID, why, side.name))
 			}
 		}
@@ -191,17 +201,22 @@ func step(a, b schema.StepRun) port.Row {
 
 func outcome(parts []schema.StepRun) (schema.Status, string) {
 	var failed []string
-	skipped := 0
+	skipped, unaffected := 0, 0
 	status := schema.StatusPassed
 	for _, p := range parts {
 		switch p.Status {
 		case schema.StatusPassed:
+		case schema.StatusUnaffected:
+			unaffected++
 		case schema.StatusSkipped:
 			skipped++
 		default:
 			failed = append(failed, p.ID)
 			status = schema.StatusFailed
 		}
+	}
+	if unaffected == len(parts) {
+		return schema.StatusUnaffected, ""
 	}
 	if skipped == len(parts) {
 		return schema.StatusSkipped, ""
@@ -223,7 +238,7 @@ func splitRow(key, nameA, nameB string, pa, pb []schema.StepRun, ga, gb Group) p
 		row.Reason = fmt.Sprintf("%s vs %s", describe(sa, whyA), describe(sb, whyB))
 		return row
 	}
-	if sa == schema.StatusSkipped {
+	if sa == schema.StatusSkipped || sa == schema.StatusUnaffected {
 		row.Same = true
 		return row
 	}
@@ -274,7 +289,8 @@ func ran(parts []schema.StepRun, missing []string) []string {
 
 var packageRank = map[string]int{"no-tests": 1, "pass": 2, "fail": 3, "build-failed": 4}
 
-func packages(results []port.TestResult) map[string]string {
+// Packages returns the result of each package, the worst one when a package reports several.
+func Packages(results []port.TestResult) map[string]string {
 	out := map[string]string{}
 	for _, r := range results {
 		if packageRank[r.Result] > packageRank[out[r.Name]] {
@@ -285,7 +301,7 @@ func packages(results []port.TestResult) map[string]string {
 }
 
 func diffPackages(nameA, nameB string, a, b []port.TestResult) []string {
-	pa, pb := packages(a), packages(b)
+	pa, pb := Packages(a), Packages(b)
 	var onlyA, onlyB, differ []string
 	for _, name := range slices.Sorted(maps.Keys(pa)) {
 		other, ok := pb[name]
