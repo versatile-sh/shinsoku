@@ -1,0 +1,50 @@
+go: downloading example.com/dep v1.2.3
+{"Time":"2026-12-01T10:00:00Z","Action":"start","Package":"example.com/app/fast"}
+{"Time":"2026-12-01T10:00:00Z","Action":"run","Package":"example.com/app/fast","Test":"TestA"}
+{"Time":"2026-12-01T10:00:00Z","Action":"output","Package":"example.com/app/fast","Test":"TestA","Output":"=== RUN   TestA\n"}
+{"Time":"2026-12-01T10:00:00Z","Action":"output","Package":"example.com/app/fast","Test":"TestA","Output":"--- PASS: TestA (0.01s)\n"}
+{"Time":"2026-12-01T10:00:00Z","Action":"pass","Package":"example.com/app/fast","Test":"TestA","Elapsed":0.01}
+{"Time":"2026-12-01T10:00:00Z","Action":"run","Package":"example.com/app/fast","Test":"TestB"}
+{"Time":"2026-12-01T10:00:00Z","Action":"run","Package":"example.com/app/fast","Test":"TestB/one"}
+{"Time":"2026-12-01T10:00:00Z","Action":"pass","Package":"example.com/app/fast","Test":"TestB/one","Elapsed":0.02}
+{"Time":"2026-12-01T10:00:00Z","Action":"run","Package":"example.com/app/fast","Test":"TestB/two"}
+{"Time":"2026-12-01T10:00:00Z","Action":"pass","Package":"example.com/app/fast","Test":"TestB/two","Elapsed":0.01}
+{"Time":"2026-12-01T10:00:00Z","Action":"pass","Package":"example.com/app/fast","Test":"TestB","Elapsed":0.03}
+{"Time":"2026-12-01T10:00:00Z","Action":"output","Package":"example.com/app/fast","Output":"PASS\n"}
+{"Time":"2026-12-01T10:00:00Z","Action":"output","Package":"example.com/app/fast","Output":"ok  \texample.com/app/fast\t0.050s\n"}
+{"Time":"2026-12-01T10:00:00Z","Action":"pass","Package":"example.com/app/fast","Elapsed":0.05}
+{"Time":"2026-12-01T10:00:00Z","Action":"start","Package":"example.com/app/slow"}
+{"Time":"2026-12-01T10:00:00Z","Action":"run","Package":"example.com/app/slow","Test":"TestBig"}
+{"Time":"2026-12-01T10:00:00Z","Action":"run","Package":"example.com/app/slow","Test":"TestBig/case_1"}
+{"Time":"2026-12-01T10:00:00Z","Action":"run","Package":"example.com/app/slow","Test":"TestBig/case_1/deep"}
+{"Time":"2026-12-01T10:01:00Z","Action":"pass","Package":"example.com/app/slow","Test":"TestBig/case_1/deep","Elapsed":60}
+{"Time":"2026-12-01T10:01:00Z","Action":"pass","Package":"example.com/app/slow","Test":"TestBig/case_1","Elapsed":60}
+{"Time":"2026-12-01T10:01:00Z","Action":"run","Package":"example.com/app/slow","Test":"TestBig/case_2"}
+{"Time":"2026-12-01T10:03:20Z","Action":"output","Package":"example.com/app/slow","Test":"TestBig/case_2","Output":"    slow_test.go:42: want 3, got 4\n"}
+{"Time":"2026-12-01T10:03:20Z","Action":"fail","Package":"example.com/app/slow","Test":"TestBig/case_2","Elapsed":140.5}
+{"Time":"2026-12-01T10:03:20Z","Action":"fail","Package":"example.com/app/slow","Test":"TestBig","Elapsed":200.5}
+not json: interleaved noise from a test binary
+{"Time":"2026-12-01T10:03:20Z","Action":"run","Package":"example.com/app/slow","Test":"TestSkip"}
+{"Time":"2026-12-01T10:03:20Z","Action":"output","Package":"example.com/app/slow","Test":"TestSkip","Output":"--- SKIP: TestSkip (0.00s)\n"}
+{"Time":"2026-12-01T10:03:20Z","Action":"skip","Package":"example.com/app/slow","Test":"TestSkip","Elapsed":0}
+{"Time":"2026-12-01T10:03:20Z","Action":"run","Package":"example.com/app/slow","Test":"TestOther"}
+{"Time":"2026-12-01T10:03:50Z","Action":"pass","Package":"example.com/app/slow","Test":"TestOther","Elapsed":30}
+{"Time":"2026-12-01T10:03:50Z","Action":"run","Package":"example.com/app/slow","Test":"TestPanics"}
+{"Time":"2026-12-01T10:03:50Z","Action":"run","Package":"example.com/app/slow","Test":"TestPanics/a"}
+{"Time":"2026-12-01T10:03:52Z","Action":"pass","Package":"example.com/app/slow","Test":"TestPanics/a","Elapsed":2}
+{"Time":"2026-12-01T10:03:52Z","Action":"run","Package":"example.com/app/slow","Test":"TestPanics/b"}
+{"Time":"2026-12-01T10:03:55Z","Action":"fail","Package":"example.com/app/slow","Test":"TestPanics/b","Elapsed":3}
+{"Time":"2026-12-01T10:03:55Z","Action":"output","Package":"example.com/app/slow","Output":"FAIL\texample.com/app/slow\t231.200s\n"}
+{"Time":"2026-12-01T10:03:55Z","Action":"fail","Package":"example.com/app/slow","Elapsed":231.2}
+{"Time":"2026-12-01T10:03:55Z","Action":"start","Package":"example.com/app/empty"}
+{"Time":"2026-12-01T10:03:55Z","Action":"output","Package":"example.com/app/empty","Output":"?   \texample.com/app/empty\t[no test files]\n"}
+{"Time":"2026-12-01T10:03:55Z","Action":"skip","Package":"example.com/app/empty","Elapsed":0}
+# example.com/app/broken
+{"ImportPath":"example.com/app/broken [example.com/app/broken.test]","Action":"build-output","Output":"# example.com/app/broken [example.com/app/broken.test]\n"}
+{"ImportPath":"example.com/app/broken [example.com/app/broken.test]","Action":"build-output","Output":"broken/x_test.go:3:2: undefined: missing\n"}
+{"ImportPath":"example.com/app/broken [example.com/app/broken.test]","Action":"build-fail"}
+{"Time":"2026-12-01T10:03:56Z","Action":"start","Package":"example.com/app/broken"}
+{"Time":"2026-12-01T10:03:56Z","Action":"output","Package":"example.com/app/broken","Output":"FAIL\texample.com/app/broken [build failed]\n"}
+{"Time":"2026-12-01T10:03:56Z","Action":"fail","Package":"example.com/app/broken","Elapsed":0,"FailedBuild":"example.com/app/broken [example.com/app/broken.test]"}
+{"truncated json line
+FAIL

@@ -1,0 +1,334 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/versatile-sh/gate-engine/core/compare"
+	"github.com/versatile-sh/gate-engine/core/shard"
+	"github.com/versatile-sh/gate-engine/port"
+	"github.com/versatile-sh/gate-engine/schema"
+	"github.com/versatile-sh/gate-engine/store/fs"
+)
+
+func (env Env) times() fs.Times {
+	return fs.Times{Root: filepath.Join(env.Dir, ".gate", "times")}
+}
+
+func (env Env) request(step port.Step, jobs int, warn io.Writer) (port.SplitRequest, error) {
+	times, err := env.times().Load(step.ID, step.Split.By)
+	if errors.Is(err, fs.ErrCorruptTimes) {
+		fmt.Fprintf(warn, "gate: %v; planning %s as if no time were recorded\n", err, step.ID)
+		times, err = nil, nil
+	}
+	if err != nil {
+		return port.SplitRequest{}, err
+	}
+	return port.SplitRequest{Step: step, Root: env.Dir, Times: times, Fallback: jobs}, nil
+}
+
+const estimateNote = "estimate: planned before its needs ran; gate run plans it again once they pass"
+
+type validator interface {
+	Validate(ctx context.Context, req port.SplitRequest) error
+}
+
+func validateSplits(ctx context.Context, env Env, g port.Gate) (map[string][]string, error) {
+	wholes := map[string][]string{}
+	for _, s := range shard.Steps(g) {
+		sp, err := env.Registry.splitter(s.Split.By)
+		if err != nil {
+			return nil, err
+		}
+		if wholes[s.ID], err = sp.Whole(s); err != nil {
+			return nil, err
+		}
+		if v, ok := sp.(validator); ok {
+			if err := v.Validate(ctx, port.SplitRequest{Step: s, Root: env.Dir}); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return wholes, nil
+}
+
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
+func expandGate(ctx context.Context, env Env, g port.Gate, jobs int, lenient, warn io.Writer) (port.Gate, []port.SplitSummary, error) {
+	steps := shard.Steps(g)
+	if len(steps) == 0 {
+		return g, nil, nil
+	}
+	plans := map[string]port.SplitPlan{}
+	for _, s := range steps {
+		sp, err := env.Registry.splitter(s.Split.By)
+		if err != nil {
+			return port.Gate{}, nil, err
+		}
+		whole, err := sp.Whole(s)
+		if err != nil {
+			return port.Gate{}, nil, err
+		}
+		req, err := env.request(s, jobs, warn)
+		if err != nil {
+			return port.Gate{}, nil, err
+		}
+		p, err := sp.Plan(ctx, req)
+		switch {
+		case err == nil:
+			plans[s.ID] = p
+		case lenient == nil || errors.Is(err, port.ErrInvalid):
+			return port.Gate{}, nil, err
+		default:
+			fmt.Fprintf(lenient, "split    %s  cannot be planned, so it runs unsplit as one shard: %v\n", s.ID, err)
+			plans[s.ID] = port.SplitPlan{Shards: []port.Shard{{Run: whole}}, Note: "planning failed: " + err.Error()}
+		}
+		if len(s.Needs) > 0 {
+			p := plans[s.ID]
+			p.Note = appendNote(estimateNote, p.Note)
+			plans[s.ID] = p
+		}
+	}
+	return shard.Expand(g, plans)
+}
+
+func appendNote(a, b string) string {
+	if b == "" {
+		return a
+	}
+	return a + "; " + b
+}
+
+func liveOut(asJSON bool, stdout, stderr io.Writer) io.Writer {
+	if asJSON {
+		return stderr
+	}
+	return stdout
+}
+
+func wholeGate(ctx context.Context, env Env, g port.Gate) (port.Gate, error) {
+	wholes, err := validateSplits(ctx, env, g)
+	if err != nil {
+		return port.Gate{}, err
+	}
+	return shard.Whole(g, wholes), nil
+}
+
+type collector struct {
+	env   Env
+	mu    sync.Mutex
+	times map[string]map[string]time.Duration
+	owner map[string]string
+}
+
+func newCollector(env Env) *collector {
+	return &collector{env: env, times: map[string]map[string]time.Duration{}, owner: map[string]string{}}
+}
+
+func (c *collector) collect(step port.Step, results, logPath string) (port.ShardResults, bool) {
+	sp, ok := c.env.Registry.Splitters[step.Splitter]
+	if !ok {
+		return port.ShardResults{}, false
+	}
+	f, err := os.Open(results)
+	if err != nil {
+		return port.ShardResults{}, false
+	}
+	defer f.Close()
+	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return port.ShardResults{}, false
+	}
+	defer log.Close()
+	fmt.Fprintf(log, "gate: the test output below is the text of %s\n", filepath.Base(results))
+	got, err := sp.Read(f, log)
+	if err != nil {
+		fmt.Fprintf(log, "gate: %v\n", err)
+		return port.ShardResults{}, false
+	}
+	return got, true
+}
+
+func (c *collector) record(step port.Step, got port.ShardResults) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.times[step.SplitOf] == nil {
+		c.times[step.SplitOf] = map[string]time.Duration{}
+	}
+	c.owner[step.SplitOf] = step.Splitter
+	for k, d := range got.Times {
+		c.times[step.SplitOf][k] += d
+	}
+}
+
+func (c *collector) save(live io.Writer, shown func(string) string) {
+	ids := make([]string, 0, len(c.times))
+	for id := range c.times {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		path, err := c.env.times().Merge(id, c.owner[id], c.times[id])
+		if err != nil {
+			fmt.Fprintf(live, "gate: record times of %s: %v\n", id, err)
+			continue
+		}
+		fmt.Fprintf(live, "times    %s  %d units recorded in %s\n", id, len(c.times[id]), shown(path))
+	}
+}
+
+func resultsOf(r schema.Report, dir port.RunDir, reg Registry) (map[string]compare.Group, error) {
+	out := map[string]compare.Group{}
+	for _, s := range r.Steps {
+		if s.Splitter == "" {
+			continue
+		}
+		key := s.SplitOf
+		if key == "" {
+			key = s.ID
+		}
+		g := out[key]
+		tests, err := readResults(reg, s, dir)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			g.Missing = append(g.Missing, s.ID)
+		case err != nil:
+			return nil, err
+		default:
+			g.Tests = append(g.Tests, tests.Tests...)
+			g.Packages = append(g.Packages, tests.Packages...)
+		}
+		out[key] = g
+	}
+	return out, nil
+}
+
+func readResults(reg Registry, s schema.StepRun, dir port.RunDir) (port.ShardResults, error) {
+	sp, err := reg.splitter(s.Splitter)
+	if err != nil {
+		return port.ShardResults{}, err
+	}
+	if s.Results == "" {
+		return port.ShardResults{}, os.ErrNotExist
+	}
+	f, err := os.Open(filepath.Join(dir.Path, s.Results))
+	if err != nil {
+		return port.ShardResults{}, err
+	}
+	defer f.Close()
+	got, err := sp.Read(f, nil)
+	if err != nil {
+		return port.ShardResults{}, fmt.Errorf("%s of run %s: %w", s.Results, dir.Name, err)
+	}
+	return got, nil
+}
+
+func verifyCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) error {
+	fs := newFlags("verify", stderr)
+	jobs := fs.Int("jobs", max(1, env.CPUs/2), "shard count used when no time is recorded")
+	positional, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	name, err := oneOptional(positional, "gate")
+	if err != nil {
+		return err
+	}
+	cfg, err := loadConfig(env)
+	if err != nil {
+		return err
+	}
+	g, err := pickGate(cfg, name)
+	if err != nil {
+		return err
+	}
+	steps := shard.Steps(g)
+	if len(steps) == 0 {
+		fmt.Fprintf(stdout, "gate %s has no split step; nothing to verify\n", g.Name)
+		return nil
+	}
+	failed := 0
+	for _, s := range steps {
+		if err := verifyStep(ctx, env, s, *jobs, stdout); err != nil {
+			failed++
+			fmt.Fprintf(stdout, "FAIL  %s: %v\n", s.ID, err)
+		}
+	}
+	if failed > 0 {
+		fmt.Fprintf(stdout, "FAIL: %d of %d split steps would drop or double work\n", failed, len(steps))
+		return errFailed
+	}
+	fmt.Fprintf(stdout, "OK: every split step runs each unit exactly once\n")
+	return nil
+}
+
+func verifyStep(ctx context.Context, env Env, s port.Step, jobs int, stdout io.Writer) error {
+	sp, err := env.Registry.splitter(s.Split.By)
+	if err != nil {
+		return err
+	}
+	if _, err := sp.Whole(s); err != nil {
+		return err
+	}
+	req, err := env.request(s, jobs, stdout)
+	if err != nil {
+		return err
+	}
+	p, err := sp.Verify(ctx, req)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "ok    %s: %s by %s cover every unit exactly once\n", s.ID, plural(len(p.Shards), "shard"), s.Split.By)
+	if len(s.Needs) > 0 {
+		fmt.Fprintf(stdout, "      %s: %s\n", s.ID, estimateNote)
+	}
+	return nil
+}
+
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+func usesIsolation(g port.Gate) bool {
+	return slices.ContainsFunc(g.Steps, func(s port.Step) bool { return s.Isolate != "" })
+}
+
+func checkIsolation(ctx context.Context, env Env, g port.Gate, allowDirty bool) error {
+	if !usesIsolation(g) {
+		return nil
+	}
+	var ids []string
+	for _, s := range g.Steps {
+		if s.Isolate != "" {
+			ids = append(ids, s.ID)
+		}
+	}
+	git, ok := env.Registry.Repo.Head(ctx, env.Dir)
+	if !ok || git.Head == "" {
+		return badUsage(fmt.Sprintf("isolate: worktree on %s needs a git repository with a commit, and %s is not one (fix: git init and commit, or remove isolate)", strings.Join(ids, ", "), env.Dir))
+	}
+	if git.Dirty && !allowDirty {
+		return badUsage(fmt.Sprintf("isolate: worktree on %s checks out HEAD, but the tree has uncommitted changes those steps would not see (fix: commit or stash them, or pass --allow-dirty to run HEAD anyway)", strings.Join(ids, ", ")))
+	}
+	return nil
+}
