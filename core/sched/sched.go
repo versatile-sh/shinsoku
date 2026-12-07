@@ -196,6 +196,9 @@ func (s Scheduler) finish(st *state, f finished, stopping bool) bool {
 }
 
 func groupStatus(st *state, g *group) schema.Status {
+	if slices.ContainsFunc(g.shards, func(id string) bool { return st.records[st.position[id]].Status == schema.StatusTimedOut }) {
+		return schema.StatusTimedOut
+	}
 	for _, id := range g.shards {
 		if r := st.records[st.position[id]]; r.Status != schema.StatusPassed {
 			if r.Status == schema.StatusSkipped {

@@ -125,7 +125,7 @@ func (g *Go) ListTests(ctx context.Context, dir, pkg string) ([]string, error) {
 }
 
 // Plan packs whole packages by recorded time; with CutTests it also cuts each package over the target by top-level test.
-// A package over the target that stays whole is named in Plan.Unsplit with the reason.
+// A package over the target that stays whole is named in Plan.Unsplit; with no listed package the plan has no shard.
 func (g *Go) Plan(ctx context.Context, opts Options) (Plan, error) {
 	tmpl := opts.Command
 	if tmpl == "" {
@@ -137,6 +137,9 @@ func (g *Go) Plan(ctx context.Context, opts Options) (Plan, error) {
 	pkgs, err := g.ListPackages(ctx, opts.Dir, opts.Patterns)
 	if err != nil {
 		return Plan{}, err
+	}
+	if len(pkgs) == 0 {
+		return Plan{Dir: opts.Dir, Patterns: slices.Clone(opts.Patterns)}, nil
 	}
 	units := make([]balance.Unit, len(pkgs))
 	for i, p := range pkgs {
@@ -405,7 +408,8 @@ func renderRest(tmpl string, s Shard, opts Options) string {
 	}
 	filter := `gate_rest=$gate_list`
 	if len(s.Exclude) > 0 {
-		filter = "gate_rest=$(printf '%s\\n' \"$gate_list\" | grep -vxF -f /dev/fd/3 3<<'" + excludeEnd + "'\n" + strings.Join(s.Exclude, "\n") + "\n" + excludeEnd + "\n)"
+		end := marker(s.Exclude)
+		filter = "gate_rest=$(printf '%s\\n' \"$gate_list\" | grep -vxF -f /dev/fd/3 3<<'" + end + "'\n" + strings.Join(s.Exclude, "\n") + "\n" + end + "\n)"
 	}
 	empty := opts.Empty
 	if empty == "" {
@@ -415,6 +419,14 @@ func renderRest(tmpl string, s Shard, opts Options) string {
 }
 
 const excludeEnd = "GATE_EXCLUDE"
+
+func marker(lines []string) string {
+	end := excludeEnd
+	for slices.Contains(lines, end) {
+		end += "_"
+	}
+	return end
+}
 
 var safeWord = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=,-]+$`)
 

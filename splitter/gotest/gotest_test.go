@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -394,6 +395,16 @@ func TestFlagsASplitCannotHonourAreRefusedInEverySpelling(t *testing.T) {
 		"-o=bin":                 func(s *port.Step) { s.Split.Options["flags"] = []string{"-count=1 -o=bin"} },
 		"-run in the command":    func(s *port.Step) { s.Split.Options["command"] = []string{"go test -run X {flags} {packages}"} },
 		"-run=TestOK in GOFLAGS": func(s *port.Step) { s.Env = map[string]string{"GOFLAGS": "-run=TestOK"} },
+		"-run=TestOK in GOFLAGS between single quotes":    func(s *port.Step) { s.Env = map[string]string{"GOFLAGS": "-mod=mod '-run=TestOK'"} },
+		"-coverprofile=c.out in GOFLAGS in double quotes": func(s *port.Step) { s.Env = map[string]string{"GOFLAGS": `"-coverprofile=c.out"`} },
+		"-args":                   func(s *port.Step) { s.Split.Options["flags"] = []string{"-count=1 -args -test.short"} },
+		"-c":                      func(s *port.Step) { s.Split.Options["flags"] = []string{"-count=1 -c"} },
+		"$COV in flags":           func(s *port.Step) { s.Split.Options["flags"] = []string{"-count=1 $COV"} },
+		"'-run=X' in flags":       func(s *port.Step) { s.Split.Options["flags"] = []string{"-count=1 '-run=X'"} },
+		`\-run=X in flags`:        func(s *port.Step) { s.Split.Options["flags"] = []string{`-count=1 \-run=X`} },
+		"`echo in the command":    func(s *port.Step) { s.Split.Options["command"] = []string{"go test `echo -run=X` {flags} {packages}"} },
+		"${X} in the command":     func(s *port.Step) { s.Split.Options["command"] = []string{"go test ${X} {flags} {packages}"} },
+		`"-run=X" in the command`: func(s *port.Step) { s.Split.Options["command"] = []string{`go test "-run=X" {flags} {packages}`} },
 	}
 	for want, edit := range cases {
 		t.Run(want, func(t *testing.T) {
@@ -418,11 +429,18 @@ func TestFlagsASplitCannotHonourAreRefusedInEverySpelling(t *testing.T) {
 func TestValidateRefusesTheEffectiveGOFLAGS(t *testing.T) {
 	s := step(port.Split{Shards: 2})
 	r := runner()
-	r["/repo/sub|go env GOFLAGS"] = "-mod=mod -test.run=TestOK\n"
+	r["/repo|go env GOFLAGS"] = "-mod=mod -test.run=TestOK\n"
 	err := gotest.Splitter{Runner: r}.Validate(t.Context(), port.SplitRequest{Step: s, Root: "/repo"})
 	if !errors.Is(err, port.ErrInvalid) || !strings.Contains(err.Error(), "-test.run=TestOK in the effective GOFLAGS") {
 		t.Fatalf("err = %v", err)
 	}
+	for _, goflags := range []string{"'-run=TestOK'\n", "-mod=mod \"-coverprofile=c.out\"\n", "'-mod=mod\n"} {
+		r["/repo|go env GOFLAGS"] = goflags
+		if err := (gotest.Splitter{Runner: r}).Validate(t.Context(), port.SplitRequest{Step: s, Root: "/repo"}); !errors.Is(err, port.ErrInvalid) || !strings.Contains(err.Error(), "the effective GOFLAGS") {
+			t.Fatalf("GOFLAGS %q: err = %v", goflags, err)
+		}
+	}
+	r["/repo|go env GOFLAGS"] = "-mod=mod -test.run=TestOK\n"
 	if _, err := (gotest.Splitter{Runner: r}).Plan(t.Context(), port.SplitRequest{Step: s, Root: "/repo"}); !errors.Is(err, port.ErrInvalid) {
 		t.Fatalf("plan err = %v", err)
 	}
@@ -434,10 +452,37 @@ func TestPlanNamesPackagesNeverMeasuredAndPerShardTimeouts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"4 packages never measured, so estimated: m/b, m/c, m/d, m/e", "-timeout and timeout: apply to each shard"} {
-		if !strings.Contains(p.Note, want) {
-			t.Fatalf("note %q, want %q", p.Note, want)
-		}
+	if want := "4 packages never measured, so estimated: m/b, m/c, m/d, m/e"; !strings.Contains(p.Note, want) {
+		t.Fatalf("note %q, want %q", p.Note, want)
+	}
+	if strings.Contains(p.Note, "-timeout") {
+		t.Fatalf("note %q: without a cut package, -timeout is per package binary in both modes", p.Note)
+	}
+	s.Split.Options["tests"] = []string{"true"}
+	cut := fakeRunner{
+		"/repo/sub|go list -race ./...":                          "m/a\nm/b\n",
+		"/repo/sub|go test -race -list ^Test|^Fuzz|^Example m/b": "TestOne\nTestTwo\n",
+	}
+	times := map[string]time.Duration{"m/a": time.Second, "m/b": 3 * time.Minute, "m/b TestOne": 90 * time.Second, "m/b TestTwo": 90 * time.Second}
+	p, err = gotest.Splitter{Runner: cut}.Plan(t.Context(), port.SplitRequest{Step: s, Root: "/repo", Times: times})
+	if err != nil || len(p.Cut) != 1 || !strings.Contains(p.Note, "-timeout applies to each shard of a cut package") {
+		t.Fatalf("plan %+v err %v: a cut package must say its -timeout is per shard", p, err)
+	}
+}
+
+func TestAnEmptyListingRunsTheUnsplitCommand(t *testing.T) {
+	s := step(port.Split{Shards: 2})
+	r := fakeRunner{"/repo/sub|go list -race ./...": ""}
+	p, err := gotest.Splitter{Runner: r}.Verify(t.Context(), port.SplitRequest{Step: s, Root: "/repo", Fallback: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := gotest.Splitter{}.Whole(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := commands(p); !slices.Equal(got, whole) || !strings.Contains(p.Note, "no package listed") {
+		t.Fatalf("plan %+v, want the unsplit command %q as the only shard", p, whole)
 	}
 }
 
@@ -476,5 +521,75 @@ func TestTheRemainderShardFailsWhenItCannotList(t *testing.T) {
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 3 || strings.Contains(string(out), "ran") {
 		t.Fatalf("remainder shard: %v\n%s", err, out)
+	}
+}
+
+func wholeWithFlags(flags, template string) error {
+	s := step(port.Split{Shards: 2})
+	s.Split.Options = map[string][]string{"flags": {flags}, "command": {template}}
+	s.Run = []string{strings.Join(strings.Fields(strings.NewReplacer("{flags}", flags, "{packages}", "./...").Replace(template)), " ")}
+	_, err := gotest.Splitter{}.Whole(s)
+	return err
+}
+
+func TestOnlyFlagsKnownToBeSafeWhenSplitPass(t *testing.T) {
+	for _, flags := range []string{
+		"-count=1 -race -short -v -p 4 -parallel=2 -shuffle=on -cpu 1,2 -timeout 5m -tags=a,b -vet=off",
+		"--count 1 -test.short -mod=mod -trimpath -cover -covermode=atomic -coverpkg=./... -ldflags=-s -gcflags=all=-N",
+	} {
+		if err := wholeWithFlags(flags, gotest.DefaultCommand); err != nil {
+			t.Fatalf("flags %q: %v", flags, err)
+		}
+	}
+	if err := wholeWithFlags("-count=1", ".bin/vxtest --all --seed=3 -x {packages} -- -race {flags}"); err != nil {
+		t.Fatalf("the wrapper's own arguments before the first placeholder must pass verbatim: %v", err)
+	}
+	for field, c := range map[string]struct{ flags, template string }{
+		"-newflag":            {"-count=1 -newflag", gotest.DefaultCommand},
+		"--all":               {"-count=1", ".bin/vxtest {packages} --all -- {flags}"},
+		"-afterflag":          {"-count=1", ".bin/vxtest --all {packages} -- -afterflag {flags}"},
+		"-coverprofile=c.out": {"-count=1", "go test -coverprofile=c.out {flags} {packages}"},
+		"$SEL":                {"-count=1", ".bin/vxtest $SEL {packages} -- {flags}"},
+		"./extra/...":         {"-count=1 ./extra/...", gotest.DefaultCommand},
+		"extra":               {"-count=1", "go test {flags} {packages} extra"},
+		"-gcflags=-N":         {"-count=1 -gcflags=-N", gotest.DefaultCommand},
+		"-p":                  {"-count=1 -p", gotest.DefaultCommand},
+		"&&":                  {"-count=1", "go test {flags} {packages} && true"},
+		"*":                   {"-count=1 -tags *", gotest.DefaultCommand},
+		"~/x":                 {"-count=1 -modfile ~/x", gotest.DefaultCommand},
+		";":                   {"-count=1 ;", gotest.DefaultCommand},
+	} {
+		t.Run(field, func(t *testing.T) {
+			if err := wholeWithFlags(c.flags, c.template); !errors.Is(err, port.ErrInvalid) || !strings.Contains(err.Error(), field) {
+				t.Fatalf("err = %v, want a refusal naming %s", err, field)
+			}
+		})
+	}
+}
+
+var helpFlag = regexp.MustCompile(`(?m)^\t-([A-Za-z][A-Za-z0-9._-]*)`)
+
+func TestEveryDocumentedFlagIsDecided(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Fatalf("this test reads the help of the go tool, which is not on PATH: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, topic := range []string{"testflag", "test", "build"} {
+		out, err := exec.CommandContext(t.Context(), "go", "help", topic).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range helpFlag.FindAllStringSubmatch(string(out), -1) {
+			seen[m[1]] = true
+		}
+	}
+	if len(seen) < 50 {
+		t.Fatalf("read only %d flags from go help: the help format changed", len(seen))
+	}
+	for name := range seen {
+		err := wholeWithFlags("-count=1 -"+name+"=1", gotest.DefaultCommand)
+		if err != nil && strings.Contains(err.Error(), "does not know to be safe") {
+			t.Errorf("-%s is documented by go help but neither safe nor refused: decide it in the flag table", name)
+		}
 	}
 }

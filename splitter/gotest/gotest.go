@@ -25,21 +25,10 @@ const Name = "gotest"
 
 const resultsRedirect = ` > "$GATE_RESULTS"`
 
-var reservedFlags = []string{"run", "skip", "json", "list"}
-
-var refusedFlags = map[string]string{
-	"bench":    "each bucket of a split package would run every benchmark again",
-	"fuzz":     "fuzzing runs one target for a duration, which no shard can share",
-	"failfast": "it stops a package at its first failure, so the shards and the unsplit run would test different sets",
-}
-
-const oneFile = "every shard would write the same file, so the last one to end wins"
-
-var outputFlags = []string{"coverprofile", "cpuprofile", "memprofile", "blockprofile", "mutexprofile", "trace", "outputdir", "o"}
-
 const (
 	cutNote     = "tests of a cut package run in separate processes: they must not depend on one another, on shared process state or on one package timeout"
-	timeoutNote = "-timeout and timeout: apply to each shard, not to the whole step"
+	timeoutNote = "-timeout applies to each shard of a cut package, not to the whole package"
+	emptyNote   = "no package listed, so it runs unsplit, as the serial run does"
 )
 
 const stderrLines = 10
@@ -135,10 +124,10 @@ func parse(step port.Step) (options, error) {
 	if err := checkFlags(step.ID, o); err != nil {
 		return options{}, err
 	}
-	if err := checkFixed(step.ID, "its command", templateText(o.template)); err != nil {
+	if err := checkTemplate(step.ID, templateText(o.template)); err != nil {
 		return options{}, err
 	}
-	if err := checkFixed(step.ID, "GOFLAGS in its env", step.Env["GOFLAGS"]); err != nil {
+	if err := checkGOFLAGS(step.ID, "GOFLAGS in its env", step.Env["GOFLAGS"]); err != nil {
 		return options{}, err
 	}
 	want := command(o.template, o.flags, o.packages)
@@ -148,60 +137,8 @@ func parse(step port.Step) (options, error) {
 	return o, nil
 }
 
-func flagName(f string) (name, value string, hasValue bool) {
-	name, value, hasValue = strings.Cut(strings.TrimLeft(f, "-"), "=")
-	return strings.TrimPrefix(name, "test."), value, hasValue
-}
-
-func refuseFlag(id, where, f string) error {
-	if !strings.HasPrefix(f, "-") {
-		return nil
-	}
-	name, _, _ := flagName(f)
-	switch {
-	case slices.Contains(reservedFlags, name):
-		return invalid(id, fmt.Sprintf("has the flag %s in %s, which gate sets on each shard", f, where), "remove it")
-	case slices.Contains(outputFlags, name):
-		return invalid(id, fmt.Sprintf("has the flag %s in %s, which a split cannot honour: %s", f, where, oneFile), "remove it, or run it in a step without split")
-	}
-	if why, ok := refusedFlags[name]; ok {
-		return invalid(id, fmt.Sprintf("has the flag %s in %s, which a split cannot honour: %s", f, where, why), "remove it, or run it in a step without split")
-	}
-	return nil
-}
-
-func checkFixed(id, where, text string) error {
-	for _, f := range strings.Fields(text) {
-		if err := refuseFlag(id, where, f); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func templateText(template string) string {
-	return strings.NewReplacer("{flags}", " ", "{packages}", " ").Replace(template)
-}
-
-func checkFlags(id string, o options) error {
-	fields := strings.Fields(o.flags)
-	countOne := false
-	for i, f := range fields {
-		if !strings.HasPrefix(f, "-") {
-			continue
-		}
-		if err := refuseFlag(id, "flags", f); err != nil {
-			return err
-		}
-		name, value, hasValue := flagName(f)
-		if name == "count" && ((hasValue && value == "1") || (!hasValue && i+1 < len(fields) && fields[i+1] == "1")) {
-			countOne = true
-		}
-	}
-	if !countOne && !o.allowCached {
-		return invalid(id, "has flags without -count=1, so go test may replay cached results and the shards would prove nothing and record zero times", "add -count=1 to flags and to run, or set allow-cached: true to accept cached results")
-	}
-	return nil
+	return strings.NewReplacer("{flags}", " "+placeholder+" ", "{packages}", " "+placeholder+" ").Replace(template)
 }
 
 func command(template, flags string, packages []string) string {
@@ -220,7 +157,11 @@ func (Splitter) Whole(step port.Step) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []string{command(o.template, strings.TrimSpace("-json "+o.flags), o.packages) + resultsRedirect}, nil
+	return whole(o), nil
+}
+
+func whole(o options) []string {
+	return []string{command(o.template, strings.TrimSpace("-json "+o.flags), o.packages) + resultsRedirect}
 }
 
 // Plan packs the listed packages into shards by recorded time; when no listed package has one it spreads them over Fallback shards.
@@ -293,8 +234,8 @@ func (s Splitter) runner(flags string, env map[string]string) gotest.Runner {
 	return r
 }
 
-// Validate refuses a split step whose effective GOFLAGS, as go env reports it with the step's env, holds a flag
-// a split cannot honour; gate runs it before anything runs, in serial and parallel runs alike.
+// Validate refuses a split step whose effective GOFLAGS, as go env reports it in the project with the step's env and
+// split by go's quoting rules, holds a flag a split cannot honour; gate runs it before anything runs, in both modes.
 func (s Splitter) Validate(ctx context.Context, req port.SplitRequest) error {
 	o, err := parse(req.Step)
 	if err != nil {
@@ -304,11 +245,11 @@ func (s Splitter) Validate(ctx context.Context, req port.SplitRequest) error {
 	if r == nil {
 		return fmt.Errorf("gotest splitter: %w: nil runner", gotest.ErrInvalidInput)
 	}
-	out, err := r.Run(ctx, filepath.Join(req.Root, req.Step.Dir), "go", "env", "GOFLAGS")
+	out, err := r.Run(ctx, req.Root, "go", "env", "GOFLAGS")
 	if err != nil {
 		return fmt.Errorf("step %q: read GOFLAGS: %w", req.Step.ID, err)
 	}
-	return checkFixed(req.Step.ID, "the effective GOFLAGS", string(out))
+	return checkGOFLAGS(req.Step.ID, "the effective GOFLAGS", strings.TrimRight(string(out), "\n"))
 }
 
 func (s Splitter) gotest(flags string, env map[string]string) (*gotest.Go, error) {
@@ -351,6 +292,9 @@ func (s Splitter) plan(ctx context.Context, req port.SplitRequest) (*gotest.Go, 
 	if err != nil {
 		return nil, gotest.Plan{}, port.SplitPlan{}, fmt.Errorf("step %q: %w", req.Step.ID, err)
 	}
+	if len(inner.Shards) == 0 {
+		return g, inner, port.SplitPlan{Shards: []port.Shard{{Run: whole(o)}}, Note: emptyNote}, nil
+	}
 	out := port.SplitPlan{Balanced: balanced, Note: note, Cut: inner.Cut}
 	for _, sh := range inner.Shards {
 		out.Shards = append(out.Shards, port.Shard{Run: []string{sh.Command}, Estimate: sh.Cost})
@@ -364,7 +308,7 @@ func (s Splitter) plan(ctx context.Context, req port.SplitRequest) (*gotest.Go, 
 	if len(inner.Cut) > 0 {
 		out.Note = appendNote(out.Note, cutNote)
 	}
-	if req.Step.Timeout > 0 || hasFlag(o.flags, "timeout") {
+	if len(inner.Cut) > 0 && hasFlag(o.flags, "timeout") {
 		out.Note = appendNote(out.Note, timeoutNote)
 	}
 	return g, inner, out, nil

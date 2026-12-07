@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/versatile-sh/gate-engine/core/sched"
 	"github.com/versatile-sh/gate-engine/core/shard"
@@ -31,7 +32,11 @@ type splitGroup struct {
 	tree     string
 	fallback bool
 	results  map[string]port.ShardResults
+	timeout  time.Duration
+	deadline time.Time
 }
+
+var errGroupTimeout = errors.New("the timeout of the split step expired")
 
 type stepRunner struct {
 	env       Env
@@ -119,6 +124,38 @@ func (r *stepRunner) run(ctx context.Context, step port.Step) port.Outcome {
 	if step.Splitter != "" {
 		inv.Results = r.results(step.ID)
 	}
+	if deadline, timeout, ok := r.deadline(step); ok {
+		if !time.Now().Before(deadline) {
+			reason := groupTimeoutReason(step, timeout)
+			r.note(inv.Log, reason)
+			return port.Outcome{Status: schema.StatusTimedOut, ExitCode: schema.NoExit, Reason: reason}
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadlineCause(ctx, deadline, errGroupTimeout)
+		defer cancel()
+		return r.execute(ctx, step, inv, timeout)
+	}
+	return r.execute(ctx, step, inv, 0)
+}
+
+func groupTimeoutReason(step port.Step, timeout time.Duration) string {
+	return fmt.Sprintf("timed out: the timeout of %s for all shards of %s expired; process group killed", timeout, step.SplitOf)
+}
+
+func (r *stepRunner) deadline(step port.Step) (time.Time, time.Duration, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g, ok := r.groups[step.SplitOf]
+	if !ok || g.timeout <= 0 {
+		return time.Time{}, 0, false
+	}
+	if g.deadline.IsZero() {
+		g.deadline = time.Now().Add(g.timeout)
+	}
+	return g.deadline, g.timeout, true
+}
+
+func (r *stepRunner) execute(ctx context.Context, step port.Step, inv port.Invocation, groupTimeout time.Duration) port.Outcome {
 	var tree string
 	if step.Isolate == port.IsolateWorktree {
 		var err error
@@ -130,6 +167,10 @@ func (r *stepRunner) run(ctx context.Context, step port.Step) port.Outcome {
 		inv.Dir = filepath.Join(r.inTree(tree), step.Dir)
 	}
 	out := r.executor.Execute(ctx, inv)
+	if out.Status == schema.StatusCancelled && errors.Is(context.Cause(ctx), errGroupTimeout) {
+		out.Status, out.ExitCode, out.Reason = schema.StatusTimedOut, schema.NoExit, groupTimeoutReason(step, groupTimeout)
+		r.note(inv.Log, out.Reason)
+	}
 	if tree != "" && out.ExitCode == exitNotFound {
 		hint := "exit 127 (command not found) in an isolated worktree, a clean checkout of HEAD: a file made by a need or an untracked file is not there (fix: commit it, or drop isolate)"
 		out.Reason += "; " + hint
@@ -208,6 +249,10 @@ func (r *stepRunner) Expand(ctx context.Context, step port.Step) ([]port.Step, e
 	}
 	g.req.Cut = p.Cut
 	shards, sum := shard.Of(step, p)
+	g.timeout = step.Timeout
+	for i := range shards {
+		shards[i].Timeout = 0
+	}
 	if err := r.scripts(shards); err != nil {
 		r.drop(ctx, g)
 		return nil, err
@@ -257,49 +302,57 @@ func (r *stepRunner) Check(ctx context.Context, step port.Step, shards []schema.
 		return nil
 	}
 	defer r.drop(context.WithoutCancel(ctx), g)
-	err := r.check(ctx, step, g, shards)
+	passed, err := r.check(ctx, step, g, shards)
 	if err != nil {
 		r.note(r.log(step.ID+sched.CheckSuffix), err.Error())
 		return err
+	}
+	if !passed {
+		return nil
 	}
 	for _, s := range shards {
 		r.mu.Lock()
 		got, ok := g.results[s.ID]
 		r.mu.Unlock()
-		if ok && s.Status == schema.StatusPassed {
+		if ok {
 			r.collect.record(port.Step{ID: s.ID, SplitOf: step.ID, Splitter: step.Split.By}, got)
 		}
 	}
 	return nil
 }
 
-func (r *stepRunner) check(ctx context.Context, step port.Step, g *splitGroup, shards []schema.StepRun) error {
-	if g.fallback {
-		return nil
-	}
+func (r *stepRunner) check(ctx context.Context, step port.Step, g *splitGroup, shards []schema.StepRun) (bool, error) {
 	select {
 	case <-ctx.Done():
-		return nil
+		return false, nil
 	default:
+	}
+	for _, s := range shards {
+		if s.Status != schema.StatusPassed {
+			return false, nil
+		}
+	}
+	if g.fallback {
+		return true, nil
 	}
 	ran := make([]port.ShardResults, 0, len(shards))
 	for _, s := range shards {
-		if s.Status != schema.StatusPassed {
-			return nil
-		}
 		r.mu.Lock()
 		got, ok := g.results[s.ID]
 		r.mu.Unlock()
 		if !ok {
-			return fmt.Errorf("%s wrote no readable results", s.ID)
+			return false, fmt.Errorf("%s wrote no readable results", s.ID)
 		}
 		ran = append(ran, got)
 	}
 	sp, err := r.env.Registry.splitter(step.Split.By)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return sp.Check(ctx, g.req, ran)
+	if err := sp.Check(ctx, g.req, ran); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (r *stepRunner) drop(ctx context.Context, g *splitGroup) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -375,5 +376,63 @@ func TestRunPatternQuotesMetacharacters(t *testing.T) {
 	want := `^(TestA|Test\.B\*|Test\(C\)\|D)$`
 	if got != want {
 		t.Fatalf("pattern = %q, want %q", got, want)
+	}
+}
+
+func restOutput(t *testing.T, planned, listed []string) []string {
+	t.Helper()
+	r := &fakeRunner{outputs: map[string]string{listKey("/repo", "./..."): strings.Join(planned, "\n") + "\n"}}
+	plan, err := newGo(t, r).Plan(t.Context(), gotest.Options{Dir: "/repo", Count: 1, Command: "printf '%s\\n' {flags} {packages}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest := plan.Shards[len(plan.Shards)-1]
+	if !rest.Rest {
+		t.Fatalf("last shard %+v is not the remainder", rest)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "listing"), []byte(strings.Join(listed, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte("#!/bin/sh\ncat \"$(dirname \"$0\")/listing\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "rest.sh")
+	if err := os.WriteFile(script, []byte(rest.Command+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "sh", script)
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("remainder shard: %v", err)
+	}
+	return strings.Fields(string(out))
+}
+
+func TestTheRemainderRunsOnlyWhatThePlanNeverNamed(t *testing.T) {
+	planned := []string{"example.com/a", "GATE_EXCLUDE", "GATE_EXCLUDE_", "example.com/b"}
+	got := restOutput(t, planned, append(slices.Clone(planned), "example.com/late"))
+	if !slices.Equal(got, []string{"example.com/late"}) {
+		t.Fatalf("remainder ran %v, want only example.com/late", got)
+	}
+}
+
+func TestTheRemainderExcludesMorePackagesThanTheArgumentLimitHolds(t *testing.T) {
+	planned := make([]string, 40000)
+	for i := range planned {
+		planned[i] = fmt.Sprintf("example.com/a/very/long/import/path/that/fills/the/argument/list/package%06d", i)
+	}
+	got := restOutput(t, planned, append(slices.Clone(planned), "example.com/late"))
+	if !slices.Equal(got, []string{"example.com/late"}) {
+		t.Fatalf("remainder ran %d packages, want only example.com/late", len(got))
+	}
+}
+
+func TestPlanOfAnEmptyListingHasNoShard(t *testing.T) {
+	r := &fakeRunner{outputs: map[string]string{listKey("/repo", "./..."): ""}}
+	plan, err := newGo(t, r).Plan(t.Context(), gotest.Options{Dir: "/repo", Count: 2})
+	if err != nil || len(plan.Shards) != 0 {
+		t.Fatalf("plan %+v err %v, want no shard", plan, err)
 	}
 }

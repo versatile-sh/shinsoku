@@ -162,7 +162,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	if *serial {
 		mode, *jobs = schema.ModeSerial, 1
 	}
-	report := schema.Report{Schema: schema.Version, Tool: "gate", Version: Version, Gate: g.Name, Label: *label, Mode: mode, Jobs: *jobs, FailFast: *failFast, HostCPUs: env.CPUs}
+	report := schema.Report{Schema: schema.Version, Tool: "gate", Version: Version, Gate: g.Name, Label: *label, Mode: mode, Jobs: *jobs, FailFast: *failFast, HostCPUs: env.CPUs, Inputs: inputsHash(ctx, env, g), Start: env.Now().UTC()}
 	head := "nogit"
 	if git, ok := env.Registry.Repo.Head(ctx, env.Dir); ok {
 		report.Git = &git
@@ -174,6 +174,9 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 		return err
 	}
 	report.Name = dir.Name
+	if err := store.Save(dir, report); err != nil {
+		return err
+	}
 	live := &lockedWriter{w: liveOut(*asJSON, stdout, stderr)}
 	shown := func(path string) string {
 		if rel, err := filepath.Rel(env.Dir, path); err == nil {
@@ -234,7 +237,14 @@ func reportCmd(env Env, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if r.Status == "" {
+		return unfinished(dir.Name)
+	}
 	return env.Registry.reporter(*asJSON).Run(stdout, dir, r)
+}
+
+func unfinished(name string) error {
+	return fmt.Errorf("run %s did not finish: it is still running, or gate was stopped before it wrote the result", name)
 }
 
 func compareCmd(env Env, args []string, stdout, stderr io.Writer) error {

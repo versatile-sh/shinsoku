@@ -46,8 +46,8 @@ func TestAPackageOverTheTargetStaysWholeSoParallelFailsLikeSerial(t *testing.T) 
 			if plan.code != app.ExitOK || !strings.Contains(plan.stdout, "example.com/m/p over target, whole (est 20s)") {
 				t.Fatalf("plan: %d\n%s%s", plan.code, plan.stdout, plan.stderr)
 			}
-			if strings.Contains(c.flags, "timeout") && !strings.Contains(plan.stdout, "-timeout and timeout: apply to each shard") {
-				t.Fatalf("plan must say the timeout is per shard:\n%s", plan.stdout)
+			if strings.Contains(plan.stdout, "to each shard") {
+				t.Fatalf("a package kept whole runs under one -timeout in both modes, so the plan must not say it is per shard:\n%s", plan.stdout)
 			}
 		})
 	}

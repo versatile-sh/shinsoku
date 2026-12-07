@@ -1,6 +1,7 @@
 package compare_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/versatile-sh/gate-engine/core/compare"
@@ -8,7 +9,7 @@ import (
 )
 
 func run(name string, steps ...schema.StepRun) schema.Report {
-	return schema.Report{Name: name, Gate: "check", Status: schema.StatusPassed, Git: &schema.Git{Head: "abc", Tree: "t1"}, Steps: steps}
+	return schema.Report{Name: name, Gate: "check", Status: schema.StatusPassed, Git: &schema.Git{Head: "abc", Tree: "t1"}, Inputs: "i1", Steps: steps}
 }
 
 func passed(id string) schema.StepRun {
@@ -39,5 +40,26 @@ func TestRunsVerdictPerStep(t *testing.T) {
 	}
 	if !compare.Same(compare.Runs(a, a, compare.Tests{})) {
 		t.Fatal("a run differs from itself")
+	}
+}
+
+func TestRunsNeedTheSameInputsAndAFinishedRun(t *testing.T) {
+	other := run("parallel", passed("a"))
+	other.Inputs = "i2"
+	unrecorded := run("parallel", passed("a"))
+	unrecorded.Inputs = ""
+	running := run("parallel", passed("a"))
+	running.Status = ""
+	for want, b := range map[string]schema.Report{
+		"another toolchain or environment": other,
+		"did not record its toolchain":     unrecorded,
+		"run parallel did not finish":      running,
+	} {
+		t.Run(want, func(t *testing.T) {
+			c := compare.Runs(run("serial", passed("a")), b, compare.Tests{})
+			if compare.Same(c) || c.Rows[0].ID != "run" || !strings.Contains(c.Rows[0].Reason, want) {
+				t.Fatalf("rows %+v, want a run DIFF saying %q", c.Rows, want)
+			}
+		})
 	}
 }

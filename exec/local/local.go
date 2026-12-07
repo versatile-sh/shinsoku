@@ -88,6 +88,7 @@ func (e Executor) run(ctx context.Context, dir string, env []string, command str
 	cmd := exec.CommandContext(ctx, shell, "-c", command)
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env, log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	dieWithGate(cmd.SysProcAttr)
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = killGrace
 	err := cmd.Run()

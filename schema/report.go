@@ -37,7 +37,8 @@ type Git struct {
 	Tree  string `json:"tree,omitempty"`
 }
 
-// Report is report.json: one gate run and every step it scheduled.
+// Report is report.json: one gate run and every step it scheduled; Status is empty while the run has not finished.
+// Inputs hashes the go toolchain, the go env keys that change results and the env of every step.
 type Report struct {
 	Schema   int       `json:"schema"`
 	Tool     string    `json:"tool"`
@@ -46,13 +47,14 @@ type Report struct {
 	Gate     string    `json:"gate"`
 	Label    string    `json:"label,omitempty"`
 	Git      *Git      `json:"git"`
+	Inputs   string    `json:"inputs,omitempty"`
 	Mode     Mode      `json:"mode"`
 	Jobs     int       `json:"jobs"`
 	FailFast bool      `json:"fail_fast"`
 	HostCPUs int       `json:"host_cpus"`
 	Start    time.Time `json:"start"`
 	WallMS   int64     `json:"wall_ms"`
-	Status   Status    `json:"status"`
+	Status   Status    `json:"status,omitempty"`
 	Steps    []StepRun `json:"steps"`
 }
 

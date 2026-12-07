@@ -5,6 +5,7 @@ package local_test
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -144,4 +145,34 @@ func TestBackgroundProcessesDieWithTheirStep(t *testing.T) {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 		t.Fatalf("background process %d outlived its passing step", pid)
 	}
+}
+
+func TestAStepDiesWhenGateIsKilled(t *testing.T) {
+	if dir := os.Getenv("GATE_TEST_KILLED_GATE"); dir != "" {
+		inv := port.Invocation{Step: port.Step{ID: "orphan", Run: []string{"echo $$ > child.pid; exec sleep 300"}}, Dir: dir, Log: filepath.Join(dir, "orphan.log"), TmpDir: filepath.Join(dir, "tmp")}
+		local.Executor{Environ: os.Environ()}.Execute(context.Background(), inv)
+		return
+	}
+	dir := t.TempDir()
+	helper := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestAStepDiesWhenGateIsKilled$")
+	helper.Env = append(os.Environ(), "GATE_TEST_KILLED_GATE="+dir)
+	if err := helper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	inv := port.Invocation{Dir: dir}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if raw, err := os.ReadFile(filepath.Join(dir, "child.pid")); err == nil && strings.HasSuffix(string(raw), "\n") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the helper gate never started its step")
+		}
+	}
+	pid := childPID(t, inv)
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	if err := helper.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = helper.Wait()
+	waitDead(t, pid)
 }
