@@ -1,0 +1,210 @@
+// Package port declares what the gate needs from outside: step sources, an executor, reporters, a run store, a clock and the repository state.
+package port
+
+import (
+	"context"
+	"errors"
+	"io"
+	"time"
+
+	"github.com/versatile-sh/gate-engine/schema"
+)
+
+// ErrNotFound is returned when a run, a gate or a task does not exist.
+var ErrNotFound = errors.New("not found")
+
+// ErrInvalid is returned when a configuration or an argument breaks a rule; the message names the fix.
+var ErrInvalid = errors.New("invalid")
+
+// Clock returns the current time; the composition root passes time.Now, tests pass a fake.
+type Clock func() time.Time
+
+// IsolateWorktree runs a step in a fresh detached git worktree of HEAD.
+const IsolateWorktree = "worktree"
+
+// Step is one unit of a gate: commands run in order through sh, in Dir relative to the project root.
+// Split asks a splitter to shard it; SplitOf, Splitter and Estimate are set on the steps a split produced.
+type Step struct {
+	ID       string
+	Run      []string
+	Dir      string
+	Env      map[string]string
+	Needs    []string
+	Locks    []string
+	Timeout  time.Duration
+	Isolate  string
+	Split    *Split
+	SplitOf  string
+	Splitter string
+	Estimate time.Duration
+}
+
+// Split is how a step is sharded: the splitter's name, one of Target or Shards, and the splitter's own options.
+type Split struct {
+	By      string
+	Target  time.Duration
+	Shards  int
+	Options map[string][]string
+}
+
+// SplitRequest is one split step to plan, with the unit times recorded by earlier runs and the fallback shard count;
+// for Check, Cut holds the units its plan cut further.
+type SplitRequest struct {
+	Step     Step
+	Root     string
+	Times    map[string]time.Duration
+	Fallback int
+	Cut      []string
+}
+
+// Shard is one command list of a split plan with its estimated time.
+type Shard struct {
+	Run      []string
+	Estimate time.Duration
+}
+
+// SplitPlan is the shards of a split step; Balanced is false when no recorded time guided it, Note says why, and
+// Cut names the units cut further than whole, to hand back to Check.
+type SplitPlan struct {
+	Shards   []Shard
+	Balanced bool
+	Note     string
+	Cut      []string
+}
+
+// TestResult is one test or package a shard ran and how it ended; Package is the package it belongs to.
+type TestResult struct {
+	Name    string
+	Result  string
+	Package string
+}
+
+// ShardResults is what a shard's results file holds: unit times, test results and package results.
+type ShardResults struct {
+	Times    map[string]time.Duration
+	Tests    []TestResult
+	Packages []TestResult
+}
+
+// Splitter turns a split step into shards that finish together, reads back what each shard ran and checks that
+// every unit ran once; each command it returns writes machine-readable results to $GATE_RESULTS.
+type Splitter interface {
+	Whole(step Step) ([]string, error)
+	Plan(ctx context.Context, req SplitRequest) (SplitPlan, error)
+	Verify(ctx context.Context, req SplitRequest) (SplitPlan, error)
+	Read(results io.Reader, log io.Writer) (ShardResults, error)
+	Check(ctx context.Context, req SplitRequest, ran []ShardResults) error
+}
+
+// SourceOptions names the nested tasks whose commands become steps, and those whose commands do not chain.
+type SourceOptions struct {
+	Expand      []string
+	Independent []string
+}
+
+// Gate is a named list of steps, in file order.
+type Gate struct {
+	Name  string
+	Steps []Step
+}
+
+// Config is a whole gate.yml: its gates in file order.
+type Config struct {
+	Gates []Gate
+}
+
+// StepSource turns a foreign task runner into a gate; arg names what to read, for example a task name.
+type StepSource interface {
+	Gate(ctx context.Context, root, arg string, opts SourceOptions) (Gate, error)
+}
+
+// Invocation is one step to execute, with the absolute paths it runs in and writes to; Results, when set, is $GATE_RESULTS.
+type Invocation struct {
+	Step    Step
+	Dir     string
+	Log     string
+	TmpDir  string
+	Results string
+}
+
+// Outcome is how one execution ended and what the kernel accounted for it.
+type Outcome struct {
+	Status     schema.Status
+	ExitCode   int
+	UserCPU    time.Duration
+	SystemCPU  time.Duration
+	PeakRSSKiB int64
+	Reason     string
+}
+
+// Executor runs one step to its end; ctx cancellation stops it and it reports cancelled.
+type Executor interface {
+	Execute(ctx context.Context, inv Invocation) Outcome
+}
+
+// Wave is a set of steps whose needs are all in earlier waves.
+type Wave struct {
+	Steps []Step
+}
+
+// Row is one line of a comparison of two runs; Detail says what was compared beyond the status.
+type Row struct {
+	ID     string
+	Same   bool
+	Reason string
+	Detail string
+}
+
+// Comparison is the parity verdict of two runs, step by step; Notes say what was accepted or not compared.
+type Comparison struct {
+	A, B  string
+	Rows  []Row
+	Notes []string
+}
+
+// SplitSummary is how one split step was sharded: shard count, slowest and fastest estimate, and balance.
+type SplitSummary struct {
+	ID       string
+	Splitter string
+	Shards   int
+	Max      time.Duration
+	Min      time.Duration
+	Balanced bool
+	Note     string
+}
+
+// PlanView is what gate plan shows: the waves of the expanded gate and how each split step was sharded.
+type PlanView struct {
+	Gate   string
+	Waves  []Wave
+	Splits []SplitSummary
+}
+
+// Reporter renders a run, a plan and a comparison.
+type Reporter interface {
+	Run(w io.Writer, dir RunDir, r schema.Report) error
+	Plan(w io.Writer, p PlanView) error
+	Compare(w io.Writer, c Comparison) error
+}
+
+// Store keeps run records: Create reserves a new run directory that is never reused.
+type Store interface {
+	Create(name string) (RunDir, error)
+	Save(dir RunDir, r schema.Report) error
+	Load(ref string) (schema.Report, RunDir, error)
+	Latest() (schema.Report, RunDir, error)
+}
+
+// RunDir is the directory of one run and the paths of its files.
+type RunDir struct {
+	Name string
+	Path string
+}
+
+// Repo reads the state of the repository a run starts in; ok is false outside a repository.
+type Repo interface {
+	Head(ctx context.Context, dir string) (git schema.Git, ok bool)
+	IsRepo(ctx context.Context, dir string) bool
+	AddWorktree(ctx context.Context, dir, path string) error
+	RemoveWorktree(ctx context.Context, dir, path string) error
+}

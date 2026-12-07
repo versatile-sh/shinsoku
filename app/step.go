@@ -1,0 +1,349 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/versatile-sh/gate-engine/core/sched"
+	"github.com/versatile-sh/gate-engine/core/shard"
+	"github.com/versatile-sh/gate-engine/port"
+	"github.com/versatile-sh/gate-engine/schema"
+)
+
+const exitNotFound = 127
+
+const scriptLimit = 32 << 10
+
+type prefixer interface {
+	Prefix(ctx context.Context, dir string) (string, error)
+}
+
+type splitGroup struct {
+	req      port.SplitRequest
+	tree     string
+	fallback bool
+	results  map[string]port.ShardResults
+}
+
+type stepRunner struct {
+	env       Env
+	executor  port.Executor
+	dir       port.RunDir
+	collect   *collector
+	jobs      int
+	keepTmp   bool
+	live      io.Writer
+	gitMu     sync.Mutex
+	mu        sync.Mutex
+	worktrees map[string]string
+	groups    map[string]*splitGroup
+	wholes    map[string][]string
+	prefix    string
+}
+
+func newStepRunner(env Env, executor port.Executor, dir port.RunDir) *stepRunner {
+	return &stepRunner{env: env, executor: executor, dir: dir, collect: newCollector(env), live: io.Discard, worktrees: map[string]string{}, groups: map[string]*splitGroup{}, wholes: map[string][]string{}}
+}
+
+func (r *stepRunner) log(id string) string {
+	return filepath.Join(r.dir.Path, "steps", id+".log")
+}
+
+func (r *stepRunner) results(id string) string {
+	return filepath.Join(r.dir.Path, "steps", id+".json")
+}
+
+func projectKey(dir string) string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		abs = dir
+	}
+	sum := sha256.Sum256([]byte(abs))
+	return filepath.Base(abs) + "-" + hex.EncodeToString(sum[:6])
+}
+
+func (r *stepRunner) scratch(root, kind, id string) string {
+	return filepath.Join(root, "gate", kind, projectKey(r.env.Dir), r.dir.Name, id)
+}
+
+func (r *stepRunner) tmpDir(id string) string {
+	return r.scratch(r.env.temp(), "tmp", id)
+}
+
+func (r *stepRunner) treePath(id string) string {
+	return r.scratch(r.env.cache(), "worktrees", id)
+}
+
+func (r *stepRunner) addTree(ctx context.Context, id string) (string, error) {
+	tree := r.treePath(id)
+	if err := os.MkdirAll(filepath.Dir(tree), 0o755); err != nil {
+		return "", err
+	}
+	r.gitMu.Lock()
+	defer r.gitMu.Unlock()
+	return tree, r.env.Registry.Repo.AddWorktree(ctx, r.env.Dir, tree)
+}
+
+func (r *stepRunner) inTree(tree string) string {
+	return filepath.Join(tree, r.prefix)
+}
+
+func projectPrefix(ctx context.Context, env Env) string {
+	p, ok := env.Registry.Repo.(prefixer)
+	if !ok {
+		return ""
+	}
+	prefix, err := p.Prefix(ctx, env.Dir)
+	if err != nil {
+		return ""
+	}
+	return prefix
+}
+
+func (r *stepRunner) removeTree(ctx context.Context, tree string) error {
+	r.gitMu.Lock()
+	defer r.gitMu.Unlock()
+	return r.env.Registry.Repo.RemoveWorktree(ctx, r.env.Dir, tree)
+}
+
+func (r *stepRunner) run(ctx context.Context, step port.Step) port.Outcome {
+	inv := port.Invocation{Step: step, Dir: filepath.Join(r.env.Dir, step.Dir), Log: r.log(step.ID), TmpDir: r.tmpDir(step.ID)}
+	if step.Splitter != "" {
+		inv.Results = r.results(step.ID)
+	}
+	var tree string
+	if step.Isolate == port.IsolateWorktree {
+		var err error
+		if tree, err = r.addTree(ctx, step.ID); err != nil {
+			reason := fmt.Sprintf("create worktree: %v", err)
+			r.note(inv.Log, reason)
+			return port.Outcome{Status: schema.StatusFailed, ExitCode: schema.NoExit, Reason: reason}
+		}
+		inv.Dir = filepath.Join(r.inTree(tree), step.Dir)
+	}
+	out := r.executor.Execute(ctx, inv)
+	if tree != "" && out.ExitCode == exitNotFound {
+		hint := "exit 127 (command not found) in an isolated worktree, a clean checkout of HEAD: a file made by a need or an untracked file is not there (fix: commit it, or drop isolate)"
+		out.Reason += "; " + hint
+		r.note(inv.Log, hint)
+	}
+	if inv.Results != "" {
+		if got, ok := r.collect.collect(step, inv.Results, inv.Log); ok {
+			r.keepResults(step, got, out.Status == schema.StatusPassed)
+		}
+	}
+	if !r.keepTmp {
+		_ = os.RemoveAll(inv.TmpDir)
+	}
+	if tree != "" {
+		r.release(context.WithoutCancel(ctx), step.ID, tree, out.Status, inv.Log)
+	}
+	return out
+}
+
+func (r *stepRunner) keepResults(step port.Step, got port.ShardResults, passed bool) {
+	r.mu.Lock()
+	g, grouped := r.groups[step.SplitOf]
+	if grouped {
+		g.results[step.ID] = got
+	}
+	r.mu.Unlock()
+	if !grouped && passed {
+		r.collect.record(step, got)
+	}
+}
+
+func (r *stepRunner) release(ctx context.Context, id, tree string, status schema.Status, log string) {
+	if status == schema.StatusFailed || status == schema.StatusTimedOut {
+		r.mu.Lock()
+		r.worktrees[id] = tree
+		r.mu.Unlock()
+		r.note(log, "worktree kept for inspection at "+tree+" (remove it with git worktree remove)")
+		return
+	}
+	if err := r.removeTree(ctx, tree); err != nil {
+		r.note(log, fmt.Sprintf("remove worktree: %v", err))
+	}
+}
+
+func (r *stepRunner) Expand(ctx context.Context, step port.Step) ([]port.Step, error) {
+	sp, err := r.env.Registry.splitter(step.Split.By)
+	if err != nil {
+		return nil, err
+	}
+	whole, err := sp.Whole(step)
+	if err != nil {
+		return nil, err
+	}
+	g := &splitGroup{results: map[string]port.ShardResults{}}
+	root := r.env.Dir
+	if step.Isolate == port.IsolateWorktree {
+		if g.tree, err = r.addTree(ctx, step.ID+"#plan"); err != nil {
+			return nil, fmt.Errorf("create the planning worktree: %w", err)
+		}
+		root = r.inTree(g.tree)
+	}
+	if g.req, err = r.env.request(step, r.jobs, r.live); err != nil {
+		r.drop(ctx, g)
+		return nil, err
+	}
+	g.req.Root = root
+	p, err := sp.Plan(ctx, g.req)
+	switch {
+	case err == nil:
+	case errors.Is(err, port.ErrInvalid) || ctx.Err() != nil:
+		r.drop(ctx, g)
+		return nil, err
+	default:
+		fmt.Fprintf(r.live, "split    %s  cannot be planned, so it runs unsplit as one shard: %v\n", step.ID, err)
+		p, g.fallback = port.SplitPlan{Shards: []port.Shard{{Run: whole}}, Note: "planning failed: " + err.Error()}, true
+	}
+	g.req.Cut = p.Cut
+	shards, sum := shard.Of(step, p)
+	if err := r.scripts(shards); err != nil {
+		r.drop(ctx, g)
+		return nil, err
+	}
+	r.mu.Lock()
+	r.groups[step.ID] = g
+	r.mu.Unlock()
+	fmt.Fprintf(r.live, "split    %s  %s\n", step.ID, splitLine(sum))
+	return shards, nil
+}
+
+func splitLine(sum port.SplitSummary) string {
+	line := fmt.Sprintf("%s by %s", plural(sum.Shards, "shard"), sum.Splitter)
+	if !sum.Balanced {
+		line += ", unbalanced"
+	}
+	if sum.Note != "" {
+		line += ": " + sum.Note
+	}
+	return line
+}
+
+func (r *stepRunner) scripts(shards []port.Step) error {
+	for i := range shards {
+		for j, command := range shards[i].Run {
+			if len(command) <= scriptLimit {
+				continue
+			}
+			path := filepath.Join(r.dir.Path, "steps", fmt.Sprintf("%s.%d.sh", shards[i].ID, j+1))
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(path, []byte(command+"\n"), 0o644); err != nil {
+				return err
+			}
+			shards[i].Run[j] = "sh '" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+		}
+	}
+	return nil
+}
+
+func (r *stepRunner) Check(ctx context.Context, step port.Step, shards []schema.StepRun) error {
+	r.mu.Lock()
+	g := r.groups[step.ID]
+	r.mu.Unlock()
+	if g == nil {
+		return nil
+	}
+	defer r.drop(context.WithoutCancel(ctx), g)
+	err := r.check(ctx, step, g, shards)
+	if err != nil {
+		r.note(r.log(step.ID+sched.CheckSuffix), err.Error())
+		return err
+	}
+	for _, s := range shards {
+		r.mu.Lock()
+		got, ok := g.results[s.ID]
+		r.mu.Unlock()
+		if ok && s.Status == schema.StatusPassed {
+			r.collect.record(port.Step{ID: s.ID, SplitOf: step.ID, Splitter: step.Split.By}, got)
+		}
+	}
+	return nil
+}
+
+func (r *stepRunner) check(ctx context.Context, step port.Step, g *splitGroup, shards []schema.StepRun) error {
+	if g.fallback {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return nil
+	default:
+	}
+	ran := make([]port.ShardResults, 0, len(shards))
+	for _, s := range shards {
+		if s.Status != schema.StatusPassed {
+			return nil
+		}
+		r.mu.Lock()
+		got, ok := g.results[s.ID]
+		r.mu.Unlock()
+		if !ok {
+			return fmt.Errorf("%s wrote no readable results", s.ID)
+		}
+		ran = append(ran, got)
+	}
+	sp, err := r.env.Registry.splitter(step.Split.By)
+	if err != nil {
+		return err
+	}
+	return sp.Check(ctx, g.req, ran)
+}
+
+func (r *stepRunner) drop(ctx context.Context, g *splitGroup) {
+	if g.tree == "" {
+		return
+	}
+	if err := r.removeTree(ctx, g.tree); err != nil {
+		fmt.Fprintf(r.live, "gate: remove the planning worktree %s: %v\n", g.tree, err)
+	}
+	g.tree = ""
+}
+
+func (r *stepRunner) note(log, msg string) {
+	f, err := os.OpenFile(log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "gate: %s\n", msg)
+}
+
+func (r *stepRunner) finish(steps []schema.StepRun) {
+	for _, kind := range []string{"tmp", "worktrees"} {
+		root := r.env.temp()
+		if kind == "worktrees" {
+			root = r.env.cache()
+		}
+		run := filepath.Dir(r.scratch(root, kind, "x"))
+		_ = os.Remove(run)
+		_ = os.Remove(filepath.Dir(run))
+	}
+	for i := range steps {
+		id := steps[i].ID
+		if _, err := os.Stat(r.log(id)); err == nil {
+			steps[i].Log = filepath.ToSlash(filepath.Join("steps", id+".log"))
+		}
+		if _, err := os.Stat(r.results(id)); err == nil && steps[i].Splitter != "" {
+			steps[i].Results = filepath.ToSlash(filepath.Join("steps", id+".json"))
+		}
+		if tree, ok := r.worktrees[id]; ok {
+			steps[i].Worktree = tree
+		}
+		if w, ok := r.wholes[steps[i].SplitOf]; ok {
+			steps[i].Whole = w
+		}
+	}
+}
