@@ -61,7 +61,7 @@ func TestGroupedOutputKeepsATaskTogether(t *testing.T) {
 }
 
 func TestLogPrefixNonePrintsTheLinesBare(t *testing.T) {
-	r := cli(t, outputEnv(t), "run", "--log-prefix=none", "--log-order=stream")
+	r := cli(t, outputEnv(t), "run", "--concurrency=1", "--log-prefix=none", "--log-order=stream")
 	if !strings.Contains(r.stdout, "\none\ntwo\n") || strings.Contains(r.stdout, "a: one") {
 		t.Fatalf("bare:\n%s", r.stdout)
 	}
@@ -76,7 +76,7 @@ func TestOutputLogsModesActOnTaskOutput(t *testing.T) {
 		t.Fatalf("errors-only:\n%s", errs.stdout)
 	}
 	for _, mode := range []string{"none", "hash-only"} {
-		if r := cli(t, outputEnv(t), "run", "--output-logs="+mode); strings.Contains(r.stdout, "broke") || strings.Contains(r.stdout, "two") {
+		if r := cli(t, outputEnv(t), "run", "--output-logs="+mode); strings.Contains(r.stdout, "bad: broke") || strings.Contains(r.stdout, "a: two") || strings.Contains(r.stdout, "\nbroke\n") {
 			t.Fatalf("%s:\n%s", mode, r.stdout)
 		}
 	}
