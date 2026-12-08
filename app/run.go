@@ -158,6 +158,9 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	if err != nil {
 		return err
 	}
+	for _, n := range cfg.Notices {
+		fmt.Fprintf(stderr, "shinsoku: %s\n", n)
+	}
 	g, err := pickGate(cfg, o.gate)
 	if err != nil {
 		return err

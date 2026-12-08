@@ -20,7 +20,7 @@ import (
 	"github.com/versatile-sh/shinsoku/workspace"
 )
 
-// Registry holds the adapters by name.
+// Registry holds the adapters by name; Fallbacks are the config formats read only when no Formats file exists.
 // Commands runs the go listings and tool commands a cache key reads.
 type Registry struct {
 	Sources   map[string]port.StepSource
@@ -28,6 +28,7 @@ type Registry struct {
 	Reporters map[string]port.Reporter
 	Repo      port.Repo
 	Formats   []port.ConfigFormat
+	Fallbacks []port.ConfigFormat
 	Caches    map[string]func(root string) port.Cache
 	Commands  golist.Runner
 	Workspace port.WorkspaceReader
@@ -41,6 +42,7 @@ func DefaultRegistry(environ []string) Registry {
 		Reporters: map[string]port.Reporter{"text": textreport.Reporter{Tail: fs.Tail, Lines: 20}, "json": jsonreport.Reporter{}},
 		Repo:      gitrepo.Repo{},
 		Formats:   []port.ConfigFormat{yamlfile.Format{}, jsonfile.Format{}},
+		Fallbacks: []port.ConfigFormat{jsonfile.Turbo{Name: "turbo.json"}, jsonfile.Turbo{Name: "turbo.jsonc"}},
 		Caches:    map[string]func(root string) port.Cache{cachefs.Name: func(root string) port.Cache { return cachefs.Cache{Root: root} }},
 		Commands:  golist.CLI{Environ: environ},
 		Workspace: workspace.Reader{},

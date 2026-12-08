@@ -1,0 +1,179 @@
+package jsonfile_test
+
+import (
+	"errors"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/versatile-sh/shinsoku/config/jsonfile"
+	"github.com/versatile-sh/shinsoku/port"
+)
+
+const realTurbo = `{
+  // the diamond
+  "$schema": "https://turborepo.dev/schema.json",
+  "ui": "stream", /* trailing comma follows */
+  "tags": ["a"],
+  "remoteCache": {"enabled": false},
+  "tasks": {
+    "build": {"dependsOn": ["^build"], "outputs": ["dist/**"], "description": "compile",},
+    "lint": {},
+    "test": {"dependsOn": ["^lint", "lint"], "env": ["CI"],},
+  },
+}
+`
+
+func TestARealTurboJSONLoadsAndNamesTheKeysItIgnores(t *testing.T) {
+	cfg, err := jsonfile.Parse("turbo.json", []byte(realTurbo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := cfg.Gates[0]
+	if len(g.Steps) != 3 || !g.Steps[0].Script || !reflect.DeepEqual(g.Steps[0].Outputs, []string{"dist/**"}) || !reflect.DeepEqual(g.Steps[2].Declared, []string{"CI"}) {
+		t.Fatalf("steps %+v", g.Steps)
+	}
+	want := []string{"turbo.json: key tags", "turbo.json: key remoteCache", `turbo.json: task "build" key description`}
+	for _, w := range want {
+		if !slices.ContainsFunc(cfg.Notices, func(n string) bool { return strings.HasPrefix(n, w) && strings.Contains(n, "is ignored: ") }) {
+			t.Errorf("no notice starting %q in %q", w, cfg.Notices)
+		}
+	}
+	if len(cfg.Notices) != len(want) {
+		t.Errorf("notices %q", cfg.Notices)
+	}
+}
+
+func TestKeysThatChangeBehaviourAreErrorsNotWarnings(t *testing.T) {
+	cases := map[string]struct{ file, want string }{
+		"pipeline":     {`{"pipeline": {"build": {}}}`, `renamed tasks in Turborepo 2 (fix: rename the key to "tasks")`},
+		"futureFlags":  {`{"futureFlags": {"affectedUsingTaskInputs": true}, "tasks": {"b": {}}}`, "futureFlags affectedUsingTaskInputs change how Turborepo resolves tasks"},
+		"envMode":      {`{"envMode": "paranoid", "tasks": {"b": {}}}`, `envMode "paranoid" is not loose or strict`},
+		"unknown":      {`{"banana": 1, "tasks": {"b": {}}}`, `unknown key "banana"`},
+		"task extends": {`{"tasks": {"b": {"extends": false}}}`, `unknown key "extends" in task "b"`},
+	}
+	for name, c := range cases {
+		_, err := jsonfile.Parse("turbo.json", []byte(c.file))
+		if !errors.Is(err, port.ErrInvalid) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+}
+
+func TestAnEmptyFutureFlagsObjectIsAccepted(t *testing.T) {
+	if _, err := jsonfile.Parse("turbo.json", []byte(`{"futureFlags": {}, "tasks": {"b": {}}}`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCommentsInStringsSurviveAndCommentsElsewhereGo(t *testing.T) {
+	file := "{\n  \"tasks\": {\n    \"a\": {\"command\": \"echo // not a comment, /* nor this */\"}, // gone\n    /* gone\n    too */ \"b\": {\"command\": \"x\", \"dependsOn\": [\"a\",],},\n  },\n}\n"
+	cfg, err := jsonfile.Parse(jsonfile.Name, []byte(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Gates[0].Steps[0].Run[0]; got != "echo // not a comment, /* nor this */" {
+		t.Errorf("command %q", got)
+	}
+	if !reflect.DeepEqual(cfg.Gates[0].Steps[1].Needs, []string{"a"}) {
+		t.Errorf("needs %v", cfg.Gates[0].Steps[1].Needs)
+	}
+}
+
+func TestAnUnclosedCommentAndABOM(t *testing.T) {
+	if _, err := jsonfile.Parse(jsonfile.Name, []byte(`{"tasks": {"a": {"command": "x"}}} /* open`)); err == nil || !strings.Contains(err.Error(), "never closed") {
+		t.Errorf("error %v", err)
+	}
+	if _, err := jsonfile.Parse(jsonfile.Name, []byte("\xEF\xBB\xBF"+`{"tasks": {"a": {"command": "x"}}}`)); err != nil {
+		t.Errorf("a byte order mark: %v", err)
+	}
+}
+
+func TestATurboFileIsReadAndNeverWritten(t *testing.T) {
+	f := jsonfile.Turbo{Name: "turbo.jsonc"}
+	if f.File() != "turbo.jsonc" {
+		t.Fatal(f.File())
+	}
+	if _, err := f.Encode(port.Config{}); !errors.Is(err, port.ErrInvalid) {
+		t.Fatal(err)
+	}
+}
+
+const root = `{"tasks": {
+  "build": {"dependsOn": ["^build"], "outputs": ["dist/**"], "cache": true},
+  "lint": {"dependsOn": ["build"], "inputs": ["src/**"]},
+  "test": {"dependsOn": ["^lint", "lint"]}
+}}`
+
+func packageOf(t *testing.T, file string) jsonfile.PackageConfig {
+	t.Helper()
+	pc, err := jsonfile.PackageTasks([]byte(root), "apps/web/turbo.json", []byte(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pc
+}
+
+func TestAPackageAppendsWithTheExtendsTokenAndReplacesWithout(t *testing.T) {
+	pc := packageOf(t, `{
+  // web
+  "extends": ["//"],
+  "tasks": {
+    "build": {"outputs": ["$TURBO_EXTENDS$", ".next/**"], "dependsOn": ["$TURBO_EXTENDS$", "a#lint"]},
+    "lint": {"cache": false, "inputs": ["lib/**"]},
+  },
+}`)
+	b, l := pc.Tasks["build"], pc.Tasks["lint"]
+	if !reflect.DeepEqual(b.Outputs, []string{"dist/**", ".next/**"}) || !reflect.DeepEqual(b.Needs, []string{"^build", "a#lint"}) || b.NoCache {
+		t.Errorf("build %+v", b)
+	}
+	if !l.NoCache || !reflect.DeepEqual(l.Inputs, []string{"lib/**"}) || !reflect.DeepEqual(l.Needs, []string{"build"}) {
+		t.Errorf("lint replaces its inputs and inherits its needs: %+v", l)
+	}
+	if _, ok := pc.Tasks["test"]; ok || len(pc.Without) != 0 {
+		t.Errorf("an untouched task is not in the package: %v %v", pc.Tasks, pc.Without)
+	}
+}
+
+func TestAPackageMayExcludeDefineANewTaskAndStartOver(t *testing.T) {
+	pc := packageOf(t, `{"extends": ["//"], "tasks": {
+  "test": {"extends": false},
+  "dev": {"persistent": true, "cache": false},
+  "lint": {"extends": false, "command": "eslint ."}
+}}`)
+	if !reflect.DeepEqual(pc.Without, []string{"test"}) {
+		t.Errorf("without %v", pc.Without)
+	}
+	if dev := pc.Tasks["dev"]; !dev.Persistent || !dev.Script {
+		t.Errorf("dev %+v", dev)
+	}
+	if lint := pc.Tasks["lint"]; len(lint.Needs) != 0 || len(lint.Inputs) != 0 || !reflect.DeepEqual(lint.Run, []string{"eslint ."}) {
+		t.Errorf("a task that does not inherit starts empty: %+v", lint)
+	}
+}
+
+func TestAPackageFileRulesFailWithTheFix(t *testing.T) {
+	cases := map[string]struct{ file, want string }{
+		"no extends":        {`{"tasks": {}}`, `add "extends": ["//"]`},
+		"other extends":     {`{"extends": ["//", "ui"]}`, `extends only the root`},
+		"root key":          {`{"extends": ["//"], "globalEnv": ["A"]}`, `unknown key "globalEnv"`},
+		"package#task":      {`{"extends": ["//"], "tasks": {"ui#build": {}}}`, `fix: write "build"`},
+		"token not first":   {`{"extends": ["//"], "tasks": {"build": {"outputs": [".next/**", "$TURBO_EXTENDS$"]}}}`, "must be the first entry"},
+		"token in a scalar": {`{"extends": ["//"], "tasks": {"build": {"cache": ["$TURBO_EXTENDS$"]}}}`, "must be the first entry"},
+		"bad extends flag":  {`{"extends": ["//"], "tasks": {"build": {"extends": "no"}}}`, "extends must be true or false"},
+	}
+	for name, c := range cases {
+		_, err := jsonfile.PackageTasks([]byte(root), "apps/web/turbo.json", []byte(c.file))
+		if err == nil || !strings.Contains(err.Error(), c.want) || !strings.HasPrefix(err.Error(), "apps/web/turbo.json: ") {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+}
+
+func TestAPackageTagsAreIgnoredWithANotice(t *testing.T) {
+	pc := packageOf(t, `{"extends": ["//"], "tags": ["ui"]}`)
+	if len(pc.Notices) != 1 || !strings.HasPrefix(pc.Notices[0], "apps/web/turbo.json: key tags is ignored") {
+		t.Errorf("notices %q", pc.Notices)
+	}
+}

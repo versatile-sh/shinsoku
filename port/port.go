@@ -85,14 +85,16 @@ type Gate struct {
 	EnvMode string
 }
 
-// Package is one package of a JS workspace: its name, its directory relative to the project root, its scripts
-// and the workspace packages it depends on directly, sorted.
+// Package is one package of a JS workspace: name, directory, scripts and the workspace packages it depends on, sorted.
+// Tasks holds the definitions its turbo.json sets, resolved against the root; Without the tasks that file excludes.
 type Package struct {
 	Name    string
 	Dir     string
 	Version string
 	Scripts map[string]string
 	Deps    []string
+	Tasks   map[string]Step
+	Without []string
 }
 
 // Workspace is a JS workspace: the package manager that runs its scripts and its packages, sorted by name.
@@ -106,10 +108,12 @@ type WorkspaceReader interface {
 	Workspace(root string) (w Workspace, ok bool, err error)
 }
 
-// Config is a whole configuration file, whatever its format: its gates in file order and the run view (UI) it asks for.
+// Config is a whole configuration file, whatever its format: its gates in file order, the run view (UI) it asks for and
+// Notices, one line for each key it holds that shinsoku ignores.
 type Config struct {
-	Gates []Gate
-	UI    string
+	Gates   []Gate
+	UI      string
+	Notices []string
 }
 
 // ConfigFormat reads and writes one configuration file format into Config; File is the name it has at the project root.
