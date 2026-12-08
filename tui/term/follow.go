@@ -54,6 +54,12 @@ func (f *Follower) Finish(id, path string) {
 	}
 }
 
+// Following reports whether id is still followed: added, and not yet read to its end after Finish.
+func (f *Follower) Following(id string) bool {
+	_, ok := f.files[id]
+	return ok
+}
+
 // Close closes every open log.
 func (f *Follower) Close() {
 	for _, t := range f.files {
