@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -51,18 +52,56 @@ type Ingredients struct {
 func Key(in Ingredients) string {
 	c := in
 	c.Command = slices.Clone(in.Command)
-	c.Inherited = slices.Sorted(slices.Values(in.Inherited))
-	c.Modules = slices.Sorted(slices.Values(in.Modules))
-	c.Units = slices.Sorted(slices.Values(in.Units))
+	c.Inherited = sortedStrings(in.Inherited)
+	c.Modules = sortedStrings(in.Modules)
+	c.Units = sortedStrings(in.Units)
 	c.Inputs = sortedFiles(in.Inputs)
 	c.Always = sortedFiles(in.Always)
 	c.Tools = slices.SortedFunc(slices.Values(in.Tools), func(a, b Tool) int { return strings.Compare(a.Command, b.Command) })
 	c.Needs = slices.SortedFunc(slices.Values(in.Needs), func(a, b Need) int { return strings.Compare(a.ID, b.ID) })
-	data, err := json.Marshal(c)
-	if err != nil {
+	h := sha256.New()
+	enc := json.NewEncoder(&untrailed{w: h})
+	if err := enc.Encode(c); err != nil {
 		return ""
 	}
-	return Digest(data)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+type untrailed struct {
+	w       io.Writer
+	pending bool
+}
+
+func (u *untrailed) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if u.pending {
+		if _, err := u.w.Write([]byte{'\n'}); err != nil {
+			return 0, err
+		}
+	}
+	body, last := p[:len(p)-1], p[len(p)-1]
+	if _, err := u.w.Write(body); err != nil {
+		return 0, err
+	}
+	if last == '\n' {
+		u.pending = true
+		return len(p), nil
+	}
+	u.pending = false
+	_, err := u.w.Write([]byte{last})
+	return len(p), err
+}
+
+func sortedStrings(list []string) []string {
+	if len(list) == 0 {
+		return nil
+	}
+	if slices.IsSorted(list) {
+		return list
+	}
+	return slices.Sorted(slices.Values(list))
 }
 
 // Digest is the hex SHA-256 of data.
@@ -72,6 +111,12 @@ func Digest(data []byte) string {
 }
 
 func sortedFiles(files []File) []File {
+	if len(files) == 0 {
+		return nil
+	}
+	if slices.IsSortedFunc(files, func(a, b File) int { return strings.Compare(a.Path, b.Path) }) {
+		return files
+	}
 	return slices.SortedFunc(slices.Values(files), func(a, b File) int { return strings.Compare(a.Path, b.Path) })
 }
 

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/versatile-sh/shinsoku/core/affect"
@@ -241,6 +242,70 @@ func Restore(root string, globs []string, files []port.OutputFile, open func(i i
 		staged[i] = ""
 	}
 	return nil
+}
+
+// Matches reports whether every stored file reads back through open with its digest and the output set globs select exactly those
+// files on disk with their stored modes and digests, so a restore would change nothing. Any doubt is false.
+func Matches(root string, globs []string, files []port.OutputFile, open func(i int) (io.ReadCloser, error)) bool {
+	if validate(globs, files) != nil {
+		return false
+	}
+	for i, f := range files {
+		if !storedIntact(open, i, f.Digest) {
+			return false
+		}
+	}
+	current, err := Find(root, globs)
+	if err != nil || len(current) != len(files) {
+		return false
+	}
+	byPath := make(map[string]Found, len(current))
+	for _, c := range current {
+		byPath[c.Path] = c
+	}
+	for _, f := range files {
+		c, ok := byPath[f.Path]
+		if !ok || c.Mode != f.Mode || !sameDigest(c.Abs, f.Digest) {
+			return false
+		}
+	}
+	return true
+}
+
+func storedIntact(open func(i int) (io.ReadCloser, error), i int, want string) bool {
+	in, err := open(i)
+	if err != nil {
+		return false
+	}
+	defer in.Close()
+	got, err := hashOf(in)
+	return err == nil && got == want
+}
+
+func sameDigest(abs, want string) bool {
+	got, err := digestOf(abs)
+	return err == nil && got == want
+}
+
+func digestOf(abs string) (string, error) {
+	in, err := os.Open(filepath.Clean(abs))
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	return hashOf(in)
+}
+
+var copyBuffers = sync.Pool{New: func() any { b := make([]byte, 32<<10); return &b }}
+
+func hashOf(in io.Reader) (string, error) {
+	h := sha256.New()
+	buf := copyBuffers.Get().(*[]byte)
+	defer copyBuffers.Put(buf)
+	if _, err := io.CopyBuffer(h, struct{ io.Reader }{in}, *buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func stage(dst string, f port.OutputFile, open func(i int) (io.ReadCloser, error), i int) (string, error) {

@@ -1,6 +1,9 @@
 package cache_test
 
 import (
+	"encoding/json"
+	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -62,5 +65,47 @@ func TestDescribeNamesVariablesButNeverTheirValues(t *testing.T) {
 	text := strings.Join(cache.Describe(in), "\n")
 	if strings.Contains(text, "s3cr3t") || strings.Contains(text, "hunter2") || !strings.Contains(text, "TOKEN") || !strings.Contains(text, "inherited env: 1 variables") {
 		t.Fatalf("describe:\n%s", text)
+	}
+}
+
+func TestKeyOfSortedInputsMakesNoSortedCopyOfThem(t *testing.T) {
+	files := make([]cache.File, 300)
+	for i := range files {
+		files[i] = cache.File{Path: fmt.Sprintf("src/f%04d.go", i), Digest: "d"}
+	}
+	in := cache.Ingredients{Command: []string{"go build"}, Inputs: files, Always: files[:5]}
+	want := cache.Key(in)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range 50 {
+		_ = cache.Key(in)
+	}
+	runtime.ReadMemStats(&after)
+	if got := (after.TotalAlloc - before.TotalAlloc) / 50; got > 20_000 {
+		t.Fatalf("Key allocated %d bytes", got)
+	}
+	shuffled := slices.Clone(files)
+	slices.Reverse(shuffled)
+	in.Inputs = shuffled
+	if cache.Key(in) != want {
+		t.Fatal("the key depends on the order of the inputs")
+	}
+}
+
+func TestKeyIsTheDigestOfTheCanonicalJSON(t *testing.T) {
+	in := base()
+	in.Always = []cache.File{}
+	in.Modules = []string{}
+	in.Inherited = []string{"B=1", "A=2"}
+	want := in
+	want.Always = nil
+	want.Modules = nil
+	slices.Sort(want.Inherited)
+	data, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cache.Key(in); got != cache.Digest(data) {
+		t.Fatalf("key %s, digest of the canonical form %s", got, cache.Digest(data))
 	}
 }
