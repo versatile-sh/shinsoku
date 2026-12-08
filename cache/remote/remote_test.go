@@ -412,7 +412,7 @@ func TestARemoteEntryThatIsNotAPlainPassingResultIsAMiss(t *testing.T) {
 func TestARemoteEntryIsKeptLocallyWithItsOriginAndWithoutTheRemoteTree(t *testing.T) {
 	sum := sha256.Sum256([]byte("x"))
 	c, _ := newPair(t, "", nil)
-	putEntry(t, c, map[string]any{"key": key, "step": "build", "status": "passed", "tree": "forged", "commit": "forged", "run": "forged", "run_dir": "/forged", "signed": true,
+	putEntry(t, c, map[string]any{"key": key, "step": "build", "status": "passed", "tree": "forged", "commit": "forged", "run": "forged", "run_dir": "/forged", "signed": true, "signed_by": "forged",
 		"files": []map[string]any{{"path": "dist/a.js", "digest": hex.EncodeToString(sum[:]), "mode": 0o644}}})
 	f := newTier(t, c, true, false)
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -423,7 +423,7 @@ func TestARemoteEntryIsKeptLocallyWithItsOriginAndWithoutTheRemoteTree(t *testin
 	}
 	kept, _, _ := f.local.Get(key)
 	for _, e := range []port.CacheEntry{got, kept} {
-		if !e.Remote || e.Signed || e.Tree != "" || e.Commit != "" || e.RunDir != "" || e.Run == "forged" || !e.Time.Equal(now) {
+		if !e.Remote || e.SignedBy != "" || e.Tree != "" || e.Commit != "" || e.RunDir != "" || e.Run == "forged" || !e.Time.Equal(now) {
 			t.Fatalf("the remote entry kept fields it may not set: %+v", e)
 		}
 	}
