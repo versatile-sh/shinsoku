@@ -28,24 +28,27 @@ type GoTask struct {
 	Flags    string
 }
 
-// Step is one unit of a gate, run through sh in Dir; Script marks a task of every workspace package and Package names the package of one.
-// Outputs (when OutputsSet) are the globs of the files it makes for others, NoCache keeps it out of the cache, and Go names a Go task.
+// Step is one unit of a gate, run through sh in Dir; Script marks a task of every workspace package, Package names the package of one, and Outputs are the files it makes.
+// Declared patterns select the variables a key hashes, PassThrough ones reach the step but not the key, and EnvStrict hides the rest.
 type Step struct {
-	ID         string
-	Script     bool
-	Package    string
-	Run        []string
-	Dir        string
-	Env        map[string]string
-	Needs      []string
-	Locks      []string
-	Timeout    time.Duration
-	Isolate    string
-	Inputs     []string
-	Outputs    []string
-	OutputsSet bool
-	NoCache    bool
-	Go         *GoTask
+	ID          string
+	Script      bool
+	Package     string
+	Run         []string
+	Dir         string
+	Env         map[string]string
+	Declared    []string
+	PassThrough []string
+	EnvStrict   bool
+	Needs       []string
+	Locks       []string
+	Timeout     time.Duration
+	Isolate     string
+	Inputs      []string
+	Outputs     []string
+	OutputsSet  bool
+	NoCache     bool
+	Go          *GoTask
 }
 
 // SourceOptions names the nested tasks whose commands become steps, and those whose commands do not chain.
@@ -55,14 +58,15 @@ type SourceOptions struct {
 }
 
 // Gate is a named list of steps in file order.
-// Always reaches every step, Cache turns the cache on, Tools join every key; Tasks maps a workspace task to the steps it runs.
+// Always reaches every step, Cache turns the cache on, Tools join every key; Tasks maps a workspace task to the steps it runs; EnvMode is loose or strict.
 type Gate struct {
-	Name   string
-	Steps  []Step
-	Always []string
-	Cache  *CacheConfig
-	Tools  []string
-	Tasks  map[string][]string
+	Name    string
+	Steps   []Step
+	Always  []string
+	Cache   *CacheConfig
+	Tools   []string
+	Tasks   map[string][]string
+	EnvMode string
 }
 
 // Package is one package of a JS workspace: its name, its directory relative to the project root, its scripts

@@ -37,9 +37,9 @@ func (Format) Encode(cfg port.Config) ([]byte, error) { return Encode(cfg) }
 // Starter implements port.ConfigFormat.
 func (Format) Starter() []byte { return Starter() }
 
-var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "cache", "tools", "ui"}
+var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "globalPassThroughEnv", "envMode", "cache", "tools", "ui"}
 
-var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "env", "dir", "locks", "isolate", "timeout", "go"}
+var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "env", "passThroughEnv", "dir", "locks", "isolate", "timeout", "go"}
 
 // Parse reads shinsoku.json content; path is only used in messages. Any broken rule fails the whole file.
 func Parse(path string, data []byte) (port.Config, error) {
@@ -51,7 +51,7 @@ func Parse(path string, data []byte) (port.Config, error) {
 }
 
 func parse(data []byte) (port.Gate, string, error) {
-	top, _, err := object(data, "the file", topKeys, "the file takes $schema, tasks, globalDependencies, globalEnv (or env), cache, tools and ui")
+	top, _, err := object(data, "the file", topKeys, "the file takes $schema, tasks, globalDependencies, globalEnv (or env), globalPassThroughEnv, envMode, cache, tools and ui")
 	if err != nil {
 		return port.Gate{}, "", err
 	}
@@ -66,9 +66,19 @@ func parse(data []byte) (port.Gate, string, error) {
 	if err := decode(top["globalDependencies"], &g.Always, "globalDependencies", "a list of globs"); err != nil {
 		return port.Gate{}, "", err
 	}
-	env, err := gateEnv(top)
+	env, declared, err := gateEnv(top)
 	if err != nil {
 		return port.Gate{}, "", err
+	}
+	var passed []string
+	if err := decode(top["globalPassThroughEnv"], &passed, "globalPassThroughEnv", "a list of variable names"); err != nil {
+		return port.Gate{}, "", err
+	}
+	if err := decode(top["envMode"], &g.EnvMode, "envMode", "loose or strict"); err != nil {
+		return port.Gate{}, "", err
+	}
+	if g.EnvMode != "" && g.EnvMode != "loose" && g.EnvMode != "strict" {
+		return port.Gate{}, "", fmt.Errorf("envMode %q is not loose or strict", g.EnvMode)
 	}
 	if top["cache"] != nil {
 		if g.Cache, err = cacheConfig(top["cache"]); err != nil {
@@ -91,6 +101,8 @@ func parse(data []byte) (port.Gate, string, error) {
 			return port.Gate{}, "", err
 		}
 		s.Env = plan.MergeEnv(env, s.Env)
+		s.Declared = slices.Concat(declared, s.Declared)
+		s.PassThrough = slices.Concat(passed, s.PassThrough)
 		g.Steps = append(g.Steps, s)
 	}
 	if err := plan.ValidateFile(g); err != nil {
@@ -99,15 +111,15 @@ func parse(data []byte) (port.Gate, string, error) {
 	return g, ui, nil
 }
 
-func gateEnv(top map[string]json.RawMessage) (map[string]string, error) {
+func gateEnv(top map[string]json.RawMessage) (map[string]string, []string, error) {
 	if top["globalEnv"] != nil && top["env"] != nil {
-		return nil, errors.New("both globalEnv and env are set (fix: keep one; they mean the same: variables every task gets)")
+		return nil, nil, errors.New("both globalEnv and env are set (fix: keep one; they mean the same: variables every task gets)")
 	}
 	key := "globalEnv"
 	if top["env"] != nil {
 		key = "env"
 	}
-	return envMap(top[key], key)
+	return envFields(top[key], key)
 }
 
 func cacheConfig(raw json.RawMessage) (*port.CacheConfig, error) {
@@ -129,7 +141,7 @@ func cacheConfig(raw json.RawMessage) (*port.CacheConfig, error) {
 
 func task(id string, raw json.RawMessage) (port.Step, error) {
 	where := fmt.Sprintf("task %q", id)
-	fields, _, err := object(raw, where, taskKeys, "a task takes command, dependsOn, inputs, outputs, cache, env, dir, locks, isolate, timeout and go")
+	fields, _, err := object(raw, where, taskKeys, "a task takes command, dependsOn, inputs, outputs, cache, env, passThroughEnv, dir, locks, isolate, timeout and go")
 	if err != nil {
 		return port.Step{}, err
 	}
@@ -158,7 +170,10 @@ func task(id string, raw json.RawMessage) (port.Step, error) {
 		return port.Step{}, err
 	}
 	s.NoCache = !cache
-	if s.Env, err = envMap(fields["env"], where+" env"); err != nil {
+	if s.Env, s.Declared, err = envFields(fields["env"], where+" env"); err != nil {
+		return port.Step{}, err
+	}
+	if err := decode(fields["passThroughEnv"], &s.PassThrough, where+" passThroughEnv", "a list of variable names"); err != nil {
 		return port.Step{}, err
 	}
 	if err := decode(fields["dir"], &s.Dir, where+" dir", "a directory relative to the project root"); err != nil {
@@ -213,19 +228,19 @@ func strings1(raw json.RawMessage, where, want string) ([]string, error) {
 	return list, nil
 }
 
-func envMap(raw json.RawMessage, where string) (map[string]string, error) {
+func envFields(raw json.RawMessage, where string) (map[string]string, []string, error) {
 	if raw == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var names []string
 	if json.Unmarshal(raw, &names) == nil {
-		return nil, fmt.Errorf(`%s is a list of names, as in turbo.json; here it holds the values a step gets (fix: {"NAME": "value"}; a variable already in the environment needs no entry)`, where)
+		return nil, names, nil
 	}
 	var m map[string]string
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, fmt.Errorf(`%s must map names to string values, for example {"CGO_ENABLED": "0"}`, where)
+		return nil, nil, fmt.Errorf(`%s must be a list of names, for example ["NODE_ENV", "NEXT_PUBLIC_*", "!SECRET"], or map names to string values, for example {"CGO_ENABLED": "0"}`, where)
 	}
-	return m, nil
+	return m, nil, nil
 }
 
 func duration(raw json.RawMessage, where string) (time.Duration, error) {
@@ -340,7 +355,15 @@ func Encode(cfg port.Config) ([]byte, error) {
 		return nil, fmt.Errorf("%s holds exactly one gate, and %d were given (fix: write shinsoku.yml, which holds several): %w", Name, len(cfg.Gates), port.ErrInvalid)
 	}
 	g := cfg.Gates[0]
+	for _, s := range g.Steps {
+		if len(s.Env) > 0 && len(s.Declared) > 0 {
+			return nil, fmt.Errorf("task %q sets values and declares names, and one env holds only one of them (fix: keep the values in env and drop the declared names, or the reverse): %w", s.ID, port.ErrInvalid)
+		}
+	}
 	var doc ordered
+	if g.EnvMode != "" {
+		doc = append(doc, pair{"envMode", g.EnvMode})
+	}
 	if cfg.UI != "" {
 		doc = append(doc, pair{"ui", cfg.UI})
 	}
@@ -398,6 +421,12 @@ func taskOf(s port.Step) ordered {
 			env = append(env, pair{k, s.Env[k]})
 		}
 		t = append(t, pair{"env", env})
+	}
+	if len(s.Declared) > 0 {
+		t = append(t, pair{"env", s.Declared})
+	}
+	if len(s.PassThrough) > 0 {
+		t = append(t, pair{"passThroughEnv", s.PassThrough})
 	}
 	if len(s.Locks) > 0 {
 		t = append(t, pair{"locks", s.Locks})
