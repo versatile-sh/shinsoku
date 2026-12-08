@@ -2,6 +2,7 @@ package gitrepo_test
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -94,5 +95,25 @@ func TestChangedShallowCloneReportsErrShallow(t *testing.T) {
 	_, err := gitrepo.Repo{}.Changed(t.Context(), clone, first, "")
 	if !errors.Is(err, port.ErrShallow) {
 		t.Fatalf("err %v, want ErrShallow", err)
+	}
+}
+
+func TestFilesAtReadsACommitRelativeToTheDirectory(t *testing.T) {
+	dir := changedRepo(t)
+	repo := gitrepo.Repo{}
+	base, err := repo.MergeBase(t.Context(), dir, "HEAD~1", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, map[string]string{"packages/b/y.txt": "worktree"})
+	fsys := repo.FilesAt(t.Context(), filepath.Join(dir, "packages"), base)
+	if data, err := fs.ReadFile(fsys, "b/y.txt"); err != nil || string(data) != "1" {
+		t.Errorf("b/y.txt at base: %q, %v", data, err)
+	}
+	if info, err := fs.Stat(fsys, "a/x.txt"); err != nil || info.Size() != 1 || info.IsDir() {
+		t.Errorf("stat a/x.txt: %v, %v", info, err)
+	}
+	if _, err := fs.ReadFile(fsys, "new/missing.txt"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("missing file: %v, want fs.ErrNotExist", err)
 	}
 }

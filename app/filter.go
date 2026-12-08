@@ -18,6 +18,8 @@ import (
 
 var filterOption = option{[]string{"filter"}, "<selector>", "select workspace packages: name or glob (web, @acme/*), ./dir/* or {./dir}, ...name (dependents),\nname... (dependencies), ^ to leave the package itself out, [from...to] or [ref] for changed packages, ! to exclude;\nrepeat the flag to union selectors"}
 
+const rootManifest = "package.json"
+
 type filterValue struct{ list *[]string }
 
 func (f filterValue) String() string {
@@ -74,18 +76,18 @@ func selectPackages(ctx context.Context, env Env, g port.Gate, raw []string, aff
 	if err != nil {
 		return selection{}, err
 	}
-	always := slices.Concat(affect.DefaultAlways, g.Always)
+	always := slices.Concat(affect.DefaultAlways, formatFiles(env), []string{rootManifest}, g.Always)
 	changes := repoChanges(ctx, env)
 	var names, notes []string
 	if len(sels) > 0 || !affected {
-		if names, notes, err = filter.Select(w, always, sels, changes); err != nil {
+		if names, notes, err = filter.Select(w, always, sels, changes, lockedPackages(ctx, env, w)); err != nil {
 			return selection{}, filterError(err)
 		}
 	}
 	out := selection{w: w}
 	if affected {
 		var also []string
-		if out.why, also, err = affectedPackages(w, always, env, changes); err != nil {
+		if out.why, also, err = affectedPackages(ctx, w, always, env, changes); err != nil {
 			return selection{}, filterError(err)
 		}
 		notes = append(notes, also...)
