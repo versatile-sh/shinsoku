@@ -1,0 +1,24 @@
+{
+  "suites": [
+    {
+      "title": "a.spec.ts",
+      "file": "a.spec.ts",
+      "specs": [
+        {
+          "title": "adds",
+          "file": "a.spec.ts",
+          "line": 2,
+          "tests": [
+            {
+              "projectName": "alpha",
+              "results": [
+                {"duration": 9, "retry": 1},
+                {"duration": 5, "retry": 0}
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

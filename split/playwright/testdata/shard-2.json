@@ -1,0 +1,55 @@
+{
+  "suites": [
+    {
+      "title": "a.spec.ts",
+      "file": "a.spec.ts",
+      "specs": [
+        {
+          "title": "adds",
+          "file": "a.spec.ts",
+          "line": 2,
+          "tests": [
+            {"projectName": "beta", "results": [{"duration": 10, "retry": 0}]}
+          ]
+        }
+      ],
+      "suites": [
+        {
+          "title": "math",
+          "specs": [
+            {
+              "title": "multiplies",
+              "file": "a.spec.ts",
+              "line": 6,
+              "tests": [
+                {"projectName": "beta", "results": [{"duration": 30, "retry": 0}]}
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "b.spec.ts",
+      "file": "b.spec.ts",
+      "specs": [
+        {
+          "title": "holds",
+          "file": "b.spec.ts",
+          "line": 2,
+          "tests": [
+            {"projectName": "alpha", "results": [{"duration": 50, "retry": 0}]}
+          ]
+        },
+        {
+          "title": "holds",
+          "file": "b.spec.ts",
+          "line": 4,
+          "tests": [
+            {"projectName": "beta", "results": [{"duration": 4.5, "retry": 0}]}
+          ]
+        }
+      ]
+    }
+  ]
+}
