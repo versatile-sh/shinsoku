@@ -20,6 +20,7 @@ import (
 
 	"github.com/versatile-sh/shinsoku/core/affect"
 	"github.com/versatile-sh/shinsoku/core/cache"
+	"github.com/versatile-sh/shinsoku/gitrepo"
 	"github.com/versatile-sh/shinsoku/golist"
 	"github.com/versatile-sh/shinsoku/port"
 )
@@ -114,7 +115,7 @@ func (m *Memo) noteEntry(parent, abs string, d iofs.DirEntry, walked bool) {
 			m.lists[abs] = map[string]iofs.FileMode{}
 		}
 		if info != nil {
-			m.folders[abs] = info
+			m.folders[abs] = pinIdentity(info)
 		}
 	}
 }
@@ -153,6 +154,11 @@ func (m *Memo) Unchanged() bool {
 }
 
 const racyMargin = 2 * time.Second
+
+func pinIdentity(info iofs.FileInfo) iofs.FileInfo {
+	os.SameFile(info, info)
+	return info
+}
 
 func (m *Memo) sameEntries(dir string, info iofs.FileInfo) bool {
 	want, listed := m.lists[dir]
@@ -432,8 +438,12 @@ func (t Tree) readFile(rel string) (cache.File, error) {
 	if err != nil {
 		return cache.File{}, fmt.Errorf("%w: %w", ErrUnhashable, err)
 	}
-	if f, ok := t.head(rel); ok && info.Mode()&iofs.ModeSymlink == 0 {
+	if f, ok := t.head(rel); ok {
 		return f, nil
+	}
+	headLink := strings.HasPrefix(t.Tracked[rel], "120000 ")
+	if headLink && info.Mode()&iofs.ModeSymlink == 0 {
+		return cache.File{}, fmt.Errorf("%w: %s is a symlink in HEAD but not on disk, so the isolated worktree would not run what is here", ErrUnhashable, rel)
 	}
 	prefix := ""
 	if info.Mode()&iofs.ModeSymlink != 0 {
@@ -448,6 +458,9 @@ func (t Tree) readFile(rel string) (cache.File, error) {
 		}
 		if !t.inside(real) {
 			return cache.File{}, fmt.Errorf("%w: %s links outside the project, to %s", ErrUnhashable, rel, link)
+		}
+		if headLink && !sameLink(t.Tracked[rel], link) {
+			return cache.File{}, fmt.Errorf("%w: %s links to %s, which is not its link in HEAD, so the isolated worktree would not run it", ErrUnhashable, rel, link)
 		}
 		if st, err := os.Stat(real); err == nil && st.IsDir() {
 			return cache.File{Path: rel, Digest: cache.Digest([]byte("symlink:" + link))}, nil
@@ -467,6 +480,15 @@ func (t Tree) readFile(rel string) (cache.File, error) {
 		return cache.File{}, err
 	}
 	return cache.File{Path: rel, Digest: d}, nil
+}
+
+func sameLink(meta, link string) bool {
+	fields := strings.Fields(meta)
+	if len(fields) != 3 {
+		return false
+	}
+	id, ok := gitrepo.LinkObject(link, len(fields[2]))
+	return ok && id == fields[2]
 }
 
 func (t Tree) inside(p string) bool {

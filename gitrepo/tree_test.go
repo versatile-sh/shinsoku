@@ -323,3 +323,17 @@ func TestATreeThatCannotBeHashedSaysWhy(t *testing.T) {
 		t.Fatalf("Head = %+v, %v: a tree that cannot be hashed must leave Tree empty and say why in TreeError", g, ok)
 	}
 }
+
+func TestALinkObjectIsTheBlobIdGitGivesTheLinkTextInEachObjectFormat(t *testing.T) {
+	for digits, want := range map[int]string{
+		40: "f2ba8f84ab5c1bce84a7b441cb1959cfc7093b7f",
+		64: "c1cf6e465077930e88dc5136641d402f72a229ddd996f627d60e9639eaba35a6",
+	} {
+		if got, ok := gitrepo.LinkObject("abc", digits); !ok || got != want {
+			t.Fatalf("%d digits: %q %v, want %q", digits, got, ok, want)
+		}
+	}
+	if got, ok := gitrepo.LinkObject("abc", 12); ok {
+		t.Fatalf("an id of no object format gave %q", got)
+	}
+}

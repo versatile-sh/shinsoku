@@ -13,6 +13,7 @@ import (
 
 	"github.com/versatile-sh/shinsoku/core/cache"
 	"github.com/versatile-sh/shinsoku/fingerprint"
+	"github.com/versatile-sh/shinsoku/gitrepo"
 	"github.com/versatile-sh/shinsoku/golist"
 	"github.com/versatile-sh/shinsoku/port"
 )
@@ -139,11 +140,30 @@ func TestAnIsolatedStepKeysASymlinkByItsTextAndTheHeadObjectOfItsTarget(t *testi
 		}
 		return got[0].Digest, nil
 	}
-	head := map[string]string{"a/data.json": "120000 blob 5555", "b/cfg.json": "120000 blob 6666", "fixtures/data.json": "100644 blob 1111"}
+	linkID, _ := gitrepo.LinkObject("../fixtures/data.json", 40)
+	head := map[string]string{"a/data.json": "120000 blob " + linkID, "b/cfg.json": "120000 blob 6666", "fixtures/data.json": "100644 blob 1111"}
 	before, err := key(head, "a/**")
 	if err != nil {
 		t.Fatal(err)
 	}
+	head["a/data.json"] = "120000 blob 5555"
+	if _, err := key(head, "a/**"); !errors.Is(err, fingerprint.ErrUnhashable) || !strings.Contains(err.Error(), "not its link in HEAD") {
+		t.Fatalf("a symlink whose link differs from HEAD: %v", err)
+	}
+	head["a/data.json"] = "120000 blob " + linkID
+	head["fixtures/data.json"] = "120000 blob " + linkID
+	if _, err := key(head, "fixtures/**"); !errors.Is(err, fingerprint.ErrUnhashable) || !strings.Contains(err.Error(), "not on disk") {
+		t.Fatalf("a symlink in HEAD that is a plain file on disk: %v", err)
+	}
+	head["fixtures/data.json"] = "100644 blob 1111"
+	head["a/data.json"] = "100644 blob 3333"
+	plain := t.TempDir()
+	write(t, plain, map[string]string{"a/data.json": "other"})
+	want, err := fingerprint.Tree{Root: plain, Tracked: map[string]string{"a/data.json": "100644 blob 3333"}}.Files([]string{"a/**"})
+	if got, gerr := key(head, "a/**"); err != nil || gerr != nil || len(want) != 1 || got != want[0].Digest {
+		t.Fatalf("a regular file in HEAD that is a symlink on disk keyed %s, want the HEAD key %v: %v %v", got, want, err, gerr)
+	}
+	head["a/data.json"] = "120000 blob " + linkID
 	head["fixtures/data.json"] = "100644 blob 2222"
 	if after, err := key(head, "a/**"); err != nil || after == before {
 		t.Fatalf("a committed edit of a symlink's target kept the key of an isolated step: %s %v", after, err)
