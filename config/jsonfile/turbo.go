@@ -12,7 +12,7 @@ import (
 	"github.com/versatile-sh/shinsoku/port"
 )
 
-const topFix = "$schema, tasks, globalDependencies, globalEnv (or env), globalPassThroughEnv, envMode, cache, cacheDir, cacheMaxAge, cacheMaxSize, tools and ui; the keys of the turbo.json table in the README are accepted and ignored or refused by name"
+const topFix = "$schema, tasks, globalDependencies, globalEnv (or env), globalPassThroughEnv, envMode, cache, cacheDir, cacheMaxAge, cacheMaxSize, tools, ui and boundaries; the keys of the turbo.json table in the README are accepted and ignored or refused by name"
 
 const taskFix = "command, dependsOn, inputs, outputs, outputLogs, cache, env, passThroughEnv, dir, locks, isolate, timeout, go, persistent, interactive, interruptible and with; description and tags are accepted and ignored"
 
@@ -20,8 +20,7 @@ type reason struct{ key, why string }
 
 var ignoredTopTable = []reason{
 	{"extends", "only a package turbo.json extends, and Turborepo ignores it in the root too"},
-	{"tags", "they label packages for turbo boundaries, which shinsoku does not run"},
-	{"boundaries", "turbo boundaries is not a shinsoku command"},
+	{"tags", "in the root file they label the root package, which shinsoku boundaries does not check"},
 	{"remoteCache", "shinsoku has no remote cache; results are cached on this machine"},
 	{"daemon", "Turborepo no longer uses it"},
 	{"concurrency", "pass --concurrency to shinsoku run"},
@@ -31,7 +30,7 @@ var ignoredTopTable = []reason{
 
 var ignoredTaskTable = []reason{
 	{"description", "it only documents the task"},
-	{"tags", "they label tasks for turbo boundaries, which shinsoku does not run"},
+	{"tags", "task tags only label the task"},
 }
 
 var semanticFlags = []string{"affectedUsingTaskInputs", "filterUsingTasks", "globalConfiguration"}
@@ -157,8 +156,9 @@ func packageTasks(root, pkg []byte) (PackageConfig, error) {
 		return PackageConfig{}, fmt.Errorf("extends is %q, and shinsoku extends only the root (fix: write \"extends\": [\"//\"])", extends)
 	}
 	cfg := PackageConfig{Tasks: map[string]port.Step{}}
-	if top["tags"] != nil {
-		cfg.Notices = append(cfg.Notices, "key tags is ignored: they label packages for turbo boundaries, which shinsoku does not run")
+	var tags []string
+	if err := decode(top["tags"], &tags, "tags", "a list of strings"); err != nil {
+		return PackageConfig{}, err
 	}
 	if top["tasks"] == nil {
 		return cfg, nil

@@ -98,6 +98,8 @@ func Run(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) 
 		err = runCmd(ctx, env, args[1:], stdout, stderr)
 	case "ls":
 		err = lsCmd(ctx, env, args[1:], stdout, stderr)
+	case "boundaries":
+		err = boundariesCmd(ctx, env, args[1:], stdout, stderr)
 	case "graph":
 		err = graphCmd(ctx, env, args[1:], stdout, stderr)
 	case "watch":

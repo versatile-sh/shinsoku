@@ -39,7 +39,7 @@ func (Format) Encode(cfg port.Config) ([]byte, error) { return Encode(cfg) }
 // Starter implements port.ConfigFormat.
 func (Format) Starter() []byte { return Starter() }
 
-var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "globalPassThroughEnv", "envMode", "cache", "cacheDir", "cacheMaxAge", "cacheMaxSize", "tools", "ui"}
+var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "globalPassThroughEnv", "envMode", "cache", "cacheDir", "cacheMaxAge", "cacheMaxSize", "tools", "ui", "boundaries"}
 
 var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "outputLogs", "env", "passThroughEnv", "dir", "locks", "isolate", "timeout", "go", "persistent", "interactive", "interruptible", "with"}
 
@@ -95,6 +95,9 @@ func read(data []byte) (document, error) {
 	}
 	d := document{gate: port.Gate{Name: Gate}}
 	if d.notices, err = ignoredKeys(top); err != nil {
+		return document{}, err
+	}
+	if _, err := boundariesOf(top["boundaries"]); err != nil {
 		return document{}, err
 	}
 	if err := decode(top["ui"], &d.ui, "ui", "stream or tui"); err != nil {
