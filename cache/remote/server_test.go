@@ -93,7 +93,8 @@ func TestTheServerRefusesAnUploadOverItsLimitAndAStorePastItsBound(t *testing.T)
 }
 
 func TestAnUploadInFlightHoldsItsRoomInTheStore(t *testing.T) {
-	srv := httptest.NewServer(remote.Server{Dir: t.TempDir(), MaxStore: 24 << 10})
+	dir := t.TempDir()
+	srv := httptest.NewServer(remote.Server{Dir: dir, MaxStore: 24 << 10})
 	t.Cleanup(srv.Close)
 	pr, pw := io.Pipe()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, srv.URL+"/v8/artifacts/slow", pr)
@@ -114,6 +115,7 @@ func TestAnUploadInFlightHoldsItsRoomInTheStore(t *testing.T) {
 	if _, err := pw.Write(make([]byte, 1<<10)); err != nil {
 		t.Fatal(err)
 	}
+	waitForFile(t, filepath.Join(dir, "slow.*.tmp"))
 	c := &remote.Client{API: srv.URL, Timeout: 5 * time.Second}
 	if err := c.Put(t.Context(), "other", make([]byte, 8<<10), 1); err == nil || !strings.Contains(err.Error(), "507") {
 		t.Fatalf("the room of the upload in flight was given away: %v", err)
@@ -256,5 +258,19 @@ func TestConcurrentUploadsOfOneHashCreditTheOldArtifactOnce(t *testing.T) {
 	}
 	if second != http.StatusInsufficientStorage {
 		t.Fatalf("both uploads of one hash were credited the old artifact, so the store passed its bound: %d", second)
+	}
+}
+
+func waitForFile(t *testing.T, glob string) {
+	t.Helper()
+	stop := time.Now().Add(30 * time.Second)
+	for {
+		if found, _ := filepath.Glob(glob); len(found) > 0 {
+			return
+		}
+		if time.Now().After(stop) {
+			t.Fatalf("no file matched %s: the upload never started", glob)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
