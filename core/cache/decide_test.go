@@ -60,9 +60,38 @@ func TestUseServesOnlyAtTheThreshold(t *testing.T) {
 		{true, 3, m, schema.CacheServed},
 		{true, 9, cache.Mode{Agreements: 3}, schema.CacheWriteOnly},
 	} {
-		if got := cache.Use(c.hit, c.streak, c.mode); got != c.want {
+		if got, _ := cache.Use(cache.Keyed{Hit: c.hit, Streak: c.streak}, c.mode); got != c.want {
 			t.Errorf("hit %v streak %d %+v: %s, want %s", c.hit, c.streak, c.mode, got, c.want)
 		}
+	}
+}
+
+func TestATrustedHitOfAStepWithoutInputsIsServedOnlyOnTheTreeOfItsEntry(t *testing.T) {
+	m := cache.Mode{Read: true, Agreements: 1, Tree: "t2"}
+	for _, c := range []struct {
+		name string
+		k    cache.Keyed
+		mode cache.Mode
+		want string
+	}{
+		{"same tree", cache.Keyed{Hit: true, Streak: 1, Undeclared: true, EntryTree: "t2"}, m, schema.CacheServed},
+		{"other tree", cache.Keyed{Hit: true, Streak: 1, Undeclared: true, EntryTree: "t1"}, m, schema.CacheShadow},
+		{"entry without a tree", cache.Keyed{Hit: true, Streak: 1, Undeclared: true}, m, schema.CacheShadow},
+		{"run without a tree", cache.Keyed{Hit: true, Streak: 1, Undeclared: true}, cache.Mode{Read: true, Agreements: 1}, schema.CacheShadow},
+		{"declared inputs, other tree", cache.Keyed{Hit: true, Streak: 1, EntryTree: "t1"}, m, schema.CacheServed},
+		{"untrusted, same tree", cache.Keyed{Hit: true, Undeclared: true, EntryTree: "t2"}, m, schema.CacheShadow},
+	} {
+		got, why := cache.Use(c.k, c.mode)
+		if got != c.want {
+			t.Errorf("%s: %s (%s), want %s", c.name, got, why, c.want)
+		}
+		if c.k.Undeclared && c.k.Streak >= c.mode.Agreements && got == schema.CacheShadow && why != cache.UndeclaredTree {
+			t.Errorf("%s: reason %q", c.name, why)
+		}
+	}
+	d := cache.Decide(port.Gate{Steps: []port.Step{{ID: "test"}}}, map[string]cache.Keyed{"test": {Key: "k", Hit: true, Streak: 1, Undeclared: true, EntryTree: "t1"}}, m)
+	if d[0].Decision != schema.CacheShadow || d[0].Reason != cache.UndeclaredTree {
+		t.Fatalf("decide: %+v", d[0])
 	}
 }
 

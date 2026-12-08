@@ -9,20 +9,24 @@ import (
 	"github.com/versatile-sh/shinsoku/schema"
 )
 
-// Mode is how a run uses the cache: Read uses and checks entries, and Agreements is the streak a hit needs before it is used.
+// Mode is how a run uses the cache: Read uses and checks entries, Agreements is the streak a hit needs before it is used,
+// and Tree is the content hash of the tree the run starts on ("" when it has none).
 type Mode struct {
 	Read       bool
 	Agreements int
+	Tree       string
 }
 
-// Keyed is one step before the run: its key, or why it has none, whether the store holds an entry for it, and its streak.
-// Deferred marks a split step whose shards are keyed and decided when the run plans them.
+// Keyed is one step before the run: its key or why it has none, its entry (Hit, from EntryTree), its streak, and whether
+// it declares no inputs (Undeclared); Deferred marks a split step whose shards are keyed when the run plans them.
 type Keyed struct {
-	Key      string
-	Reason   string
-	Hit      bool
-	Streak   int
-	Deferred bool
+	Key        string
+	Reason     string
+	Hit        bool
+	EntryTree  string
+	Streak     int
+	Undeclared bool
+	Deferred   bool
 }
 
 // Uncacheable returns why step can have no key in g, empty when it can: nothing sourced says what its result depends on,
@@ -55,19 +59,26 @@ func Uncacheable(g port.Gate, step port.Step, sourced bool, keyed map[string]Key
 	return ""
 }
 
-// Use is the decision for one keyed step or shard: write only, no entry, an entry to check, or an entry trusted enough to use.
-func Use(hit bool, streak int, m Mode) string {
+// Use is the decision for one keyed step or shard and why. A trusted hit of a step that declares no inputs is used only on
+// the tree its entry was stored from, since the step may read any file of it; on any other tree it runs and is checked.
+func Use(k Keyed, m Mode) (decision, why string) {
 	switch {
 	case !m.Read:
-		return schema.CacheWriteOnly
-	case !hit:
-		return schema.CacheAbsent
-	case streak >= m.Agreements:
-		return schema.CacheServed
+		decision = schema.CacheWriteOnly
+	case !k.Hit:
+		decision = schema.CacheAbsent
+	case k.Streak < m.Agreements:
+		decision = schema.CacheShadow
+	case k.Undeclared && (m.Tree == "" || k.EntryTree != m.Tree):
+		return schema.CacheShadow, UndeclaredTree
 	default:
-		return schema.CacheShadow
+		decision = schema.CacheServed
 	}
+	return decision, reason(decision, k.Streak, m)
 }
+
+// UndeclaredTree is why a trusted hit of a step that declares no inputs runs: the tree differs from its entry's.
+const UndeclaredTree = "trusted hit, but the step declares no inputs and the tree differs from its entry's, so it runs and is checked (fix: declare inputs:)"
 
 // Decide gives the decision of every step of run, the steps that will run: a step served from the cache whose listed outputs
 // a running step needs runs too (producer), and so, in turn, do the producers it needs.
@@ -84,8 +95,7 @@ func Decide(run port.Gate, keyed map[string]Keyed, m Mode) []schema.CacheStep {
 		case k.Deferred:
 			d.Decision, d.Reason = schema.CacheShards, "each shard is keyed and decided when the run plans it"
 		default:
-			d.Decision = Use(k.Hit, k.Streak, m)
-			d.Reason = reason(d.Decision, k.Streak, m)
+			d.Decision, d.Reason = Use(k, m)
 		}
 		index[s.ID] = len(out)
 		out = append(out, d)

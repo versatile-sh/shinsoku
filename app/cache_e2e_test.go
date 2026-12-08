@@ -52,7 +52,7 @@ func cacheDecisions(r runJSON) map[string]string {
 	return out
 }
 
-func TestRealGoModuleCacheEarnsTrustThenServesOnlyWhatNothingChanged(t *testing.T) {
+func TestRealGoModuleCacheEarnsTrustThenServesOnlyWhatNothingItReadsChanged(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Fatalf("this test runs the go tool, which is not on PATH: %v", err)
 	}
@@ -95,21 +95,28 @@ func TestRealGoModuleCacheEarnsTrustThenServesOnlyWhatNothingChanged(t *testing.
 
 	writeFiles(t, dir, map[string]string{"shinsoku.yml": strings.Replace(cacheGateYML, "%s", "1", 1)})
 	commitChange(t, dir, "trust the cache after one agreement")
-	third := cli(t, env, "run")
-	if third.code != app.ExitOK || !strings.Contains(third.stdout, "ALL CACHED") || !strings.Contains(third.stdout, "(0 ran, 3 cached, 0 unaffected)") {
-		t.Fatalf("third run: %d\n%s%s", third.code, third.stdout, third.stderr)
+	third := cli(t, env, "run", "--json")
+	three := runReport(t, third)
+	got := cacheDecisions(three)
+	if third.code != app.ExitOK || got["vet"] != "served/cached" || got["test-b"] != "shadow/passed" || got["test-c"] != "shadow/passed" {
+		t.Fatalf("third run: the tree changed, so only vet, which declares inputs, may be served: %d %v\n%s", third.code, got, third.stderr)
+	}
+
+	again := cli(t, env, "run")
+	if again.code != app.ExitOK || !strings.Contains(again.stdout, "ALL CACHED") || !strings.Contains(again.stdout, "(0 ran, 3 cached, 0 unaffected)") {
+		t.Fatalf("unchanged rerun: %d\n%s%s", again.code, again.stdout, again.stderr)
 	}
 	latest := runReport(t, cli(t, env, "report", "--json"))
-	if latest.Status != schema.StatusCached || cacheDecisions(latest)["vet"] != "served/cached" {
-		t.Fatalf("third run report %s %v", latest.Status, cacheDecisions(latest))
+	if latest.Status != schema.StatusCached || cacheDecisions(latest)["test-b"] != "served/cached" {
+		t.Fatalf("unchanged rerun report %s %v", latest.Status, cacheDecisions(latest))
 	}
 
 	writeFiles(t, dir, map[string]string{"a/a.go": "package a\n\nfunc A() int { return 2 - 1 }\n"})
 	commitChange(t, dir, "edit the leaf")
 	fourth := cli(t, env, "run", "--json")
 	four := runReport(t, fourth)
-	got := cacheDecisions(four)
-	if fourth.code != app.ExitOK || got["test-c"] != "served/cached" || got["test-b"] != "absent/passed" || got["vet"] != "absent/passed" || four.Status != schema.StatusPassed {
+	got = cacheDecisions(four)
+	if fourth.code != app.ExitOK || got["test-c"] != "shadow/passed" || got["test-b"] != "absent/passed" || got["vet"] != "absent/passed" || four.Status != schema.StatusPassed {
 		t.Fatalf("fourth run: %d %s %v\n%s", fourth.code, four.Status, got, fourth.stderr)
 	}
 }

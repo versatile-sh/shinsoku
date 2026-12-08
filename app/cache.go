@@ -254,7 +254,7 @@ func prepare(ctx context.Context, k *keyer, store port.Cache, run port.Gate, ser
 	}
 	for _, s := range order {
 		def := k.original(s.ID)
-		kd := cache.Keyed{Streak: p.streaks[s.ID], Reason: cache.Uncacheable(k.spec.full, def, sourced(def), p.keyed)}
+		kd := cache.Keyed{Streak: p.streaks[s.ID], Undeclared: len(def.Inputs) == 0, Reason: cache.Uncacheable(k.spec.full, def, sourced(def), p.keyed)}
 		if kd.Reason == "" {
 			in, err := k.ingredients(ctx, def, s.Run, nil, needKeys(def, p.keyed))
 			switch {
@@ -275,7 +275,7 @@ func prepare(ctx context.Context, k *keyer, store port.Cache, run port.Gate, ser
 				_, _ = store.Delete(kd.Key)
 			}
 			if hit {
-				kd.Hit, p.entries[s.ID] = true, e
+				kd.Hit, kd.EntryTree, p.entries[s.ID] = true, e.Tree, e
 			}
 		}
 		p.keyed[s.ID] = kd
@@ -332,6 +332,9 @@ func openCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, rep
 	store, err := env.cacheStore(spec.cfg)
 	if err != nil {
 		return nil, err
+	}
+	if git != nil {
+		spec.mode.Tree = git.Tree
 	}
 	k := &keyer{env: env, spec: spec, dirty: git != nil && git.Dirty, tools: map[string]cache.Tool{}, lists: map[string]gotest.Closure{}}
 	pre, err := prepare(ctx, k, store, run, serial, live)
@@ -390,7 +393,7 @@ func (rc *resultCache) decide(ctx context.Context, step port.Step) *part {
 		if rc.spec.mode.Read {
 			rc.lookup(step.ID, pt)
 		}
-		pt.decision = cache.Use(pt.hit, pt.streak, rc.spec.mode)
+		pt.decision, pt.reason = cache.Use(cache.Keyed{Hit: pt.hit, EntryTree: pt.entry.Tree, Streak: pt.streak, Undeclared: len(def.Inputs) == 0}, rc.spec.mode)
 		return pt
 	}
 	d := rc.pre.decisions[logicalID]
@@ -748,7 +751,7 @@ func planCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, ser
 	}
 	k := &keyer{env: env, spec: spec, tools: map[string]cache.Tool{}, lists: map[string]gotest.Closure{}}
 	if git, ok := env.Registry.Repo.Head(ctx, env.Dir); ok {
-		k.dirty = git.Dirty
+		k.dirty, spec.mode.Tree = git.Dirty, git.Tree
 	}
 	pre, err := prepare(ctx, k, store, run, serial, warn)
 	if err != nil {
