@@ -45,6 +45,7 @@ func TestEveryIngredientChangesTheKey(t *testing.T) {
 		"tool":      func(i *cache.Ingredients) { i.Tools = []cache.Tool{{Command: "go version", Digest: "g2"}} },
 		"need":      func(i *cache.Ingredients) { i.Needs = []cache.Need{{ID: "build", Key: "k2"}} },
 		"units":     func(i *cache.Ingredients) { i.Units = []string{"m/b"} },
+		"external":  func(i *cache.Ingredients) { i.External = "abc" },
 	} {
 		in := base()
 		change(&in)

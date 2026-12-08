@@ -20,6 +20,7 @@ import (
 	"github.com/versatile-sh/shinsoku/fingerprint"
 	"github.com/versatile-sh/shinsoku/gitrepo"
 	"github.com/versatile-sh/shinsoku/golist"
+	"github.com/versatile-sh/shinsoku/lockfile"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/schema"
 	"github.com/versatile-sh/shinsoku/store/fs"
@@ -69,6 +70,9 @@ type keyer struct {
 	tracked    map[string]bool
 	tools      map[string]cache.Tool
 	lists      map[string]golist.Closure
+	closures   map[string]string
+	closureErr error
+	closed     bool
 	memo       *fingerprint.Memo
 	kept       func() []string
 	listed     []string
@@ -152,7 +156,42 @@ func (k *keyer) ingredients(ctx context.Context, def port.Step, command, units [
 		in.Tools = append(in.Tools, tool)
 	}
 	in.Inherited = fingerprint.Unset(k.keptEnv(), def.Env)
+	ext, err := k.externalDigest(def)
+	if err != nil {
+		return in, err
+	}
+	in.External = ext
 	return in, nil
+}
+
+func (k *keyer) externalDigest(def port.Step) (string, error) {
+	if def.Package == "" {
+		return "", nil
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if !k.closed {
+		k.closures, k.closureErr = k.loadClosures()
+		k.closed = true
+	}
+	if k.closureErr != nil {
+		return "", k.closureErr
+	}
+	return k.closures[def.Package], nil
+}
+
+func (k *keyer) loadClosures() (map[string]string, error) {
+	if k.env.Registry.Workspace == nil {
+		return nil, errors.New("the step names a workspace package and no workspace reader is configured")
+	}
+	w, ok, err := k.env.Registry.Workspace.Workspace(k.env.Dir)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errors.New("the step names a workspace package and the project is not a JS workspace (fix: run from the workspace root)")
+	}
+	return lockfile.Closures(k.env.Dir, w.Manager, w)
 }
 
 func (k *keyer) keptEnv() []string {
@@ -316,11 +355,22 @@ func (k *keyer) inputFiles(ctx context.Context, tree fingerprint.Tree, def port.
 		}
 		add(files)
 	}
+	if def.Package != "" {
+		acc = slices.DeleteFunc(acc, func(f cache.File) bool { return rootLockfile(f.Path) })
+	}
 	if len(acc) == 0 {
 		return nil, nil
 	}
 	slices.SortFunc(acc, func(a, b cache.File) int { return strings.Compare(a.Path, b.Path) })
 	return acc, nil
+}
+
+func rootLockfile(p string) bool {
+	switch p {
+	case "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb":
+		return true
+	}
+	return false
 }
 
 func resolvesDefaults(def port.Step) bool {

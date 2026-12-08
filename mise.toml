@@ -24,7 +24,7 @@ run = "go test -race -count=1 ./..."
 
 [tasks.turbo-diff]
 description = "Differential tests against a real turbo (SHINSOKU_TURBO names its binary, else npx turbo@2.11.14); needs npm"
-run = "go test -tags turbodiff -count=1 -run Turborepo ./workspace/ ./app/"
+run = "go test -tags turbodiff -count=1 -run Turborepo ./workspace/ ./app/ ./lockfile/"
 
 [tasks.semgrep]
 description = "Semgrep on the new findings since the merge base; dangerous-exec-command is excluded because running the commands of shinsoku.yml is the purpose of shinsoku run (see SECURITY.md)"
