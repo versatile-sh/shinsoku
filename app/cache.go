@@ -16,6 +16,7 @@ import (
 
 	"github.com/versatile-sh/shinsoku/core/affect"
 	"github.com/versatile-sh/shinsoku/core/cache"
+	"github.com/versatile-sh/shinsoku/core/envpat"
 	"github.com/versatile-sh/shinsoku/core/plan"
 	"github.com/versatile-sh/shinsoku/fingerprint"
 	"github.com/versatile-sh/shinsoku/gitrepo"
@@ -151,8 +152,15 @@ func (k *keyer) ingredients(ctx context.Context, def port.Step, command, units [
 		}
 		in.Tools = append(in.Tools, tool)
 	}
-	in.Inherited = fingerprint.Unset(k.keptEnv(), def.Env)
+	in.Inherited = k.inherited(def)
 	return in, nil
+}
+
+func (k *keyer) inherited(def port.Step) []string {
+	if def.EnvStrict {
+		return fingerprint.Unset(envpat.Select(k.env.Environ, def.Declared), def.Env)
+	}
+	return envpat.Without(fingerprint.Unset(k.keptEnv(), def.Env), def.PassThrough)
 }
 
 func (k *keyer) keptEnv() []string {

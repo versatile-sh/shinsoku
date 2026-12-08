@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/versatile-sh/shinsoku/core/envpat"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/schema"
 )
@@ -112,6 +113,9 @@ func (e Executor) run(ctx context.Context, dir string, env []string, command str
 
 func (e Executor) env(inv port.Invocation) []string {
 	env := slices.Clone(e.Environ)
+	if inv.Step.EnvStrict {
+		env = envpat.Strict(env, inv.Step.Declared, inv.Step.PassThrough)
+	}
 	env = setEnv(env, "TMPDIR", inv.TmpDir)
 	for k, v := range inv.Step.Env {
 		env = setEnv(env, k, v)

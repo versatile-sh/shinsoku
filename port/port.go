@@ -38,7 +38,7 @@ const TurboDefault = "$TURBO_DEFAULT$"
 const TurboRoot = "$TURBO_ROOT$/"
 
 // Step is one unit of a gate, run through sh in Dir; Script marks a task of every workspace package and Package names the package of one.
-// Outputs (when OutputsSet) are files it makes for others, NoCache skips the cache, Go names a Go task, and DefaultInputs keys the package's default files.
+// Declared, PassThrough and EnvStrict shape the environment; Outputs, NoCache, Go and DefaultInputs shape its result and its key.
 type Step struct {
 	ID            string
 	Script        bool
@@ -46,6 +46,9 @@ type Step struct {
 	Run           []string
 	Dir           string
 	Env           map[string]string
+	Declared      []string
+	PassThrough   []string
+	EnvStrict     bool
 	Needs         []string
 	Locks         []string
 	Timeout       time.Duration
@@ -65,14 +68,15 @@ type SourceOptions struct {
 }
 
 // Gate is a named list of steps in file order.
-// Always reaches every step, Cache turns the cache on, Tools join every key; Tasks maps a workspace task to the steps it runs.
+// Always reaches every step, Cache turns the cache on, Tools join every key; Tasks maps a workspace task to the steps it runs; EnvMode is loose or strict.
 type Gate struct {
-	Name   string
-	Steps  []Step
-	Always []string
-	Cache  *CacheConfig
-	Tools  []string
-	Tasks  map[string][]string
+	Name    string
+	Steps   []Step
+	Always  []string
+	Cache   *CacheConfig
+	Tools   []string
+	Tasks   map[string][]string
+	EnvMode string
 }
 
 // Package is one package of a JS workspace: its name, its directory relative to the project root, its scripts

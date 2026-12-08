@@ -585,6 +585,9 @@ type definition struct {
 	Run      []string          `json:"run"`
 	Dir      string            `json:"dir"`
 	Env      map[string]string `json:"env"`
+	Declared []string          `json:"declared,omitempty"`
+	Relayed  []string          `json:"relayed,omitempty"`
+	Strict   bool              `json:"strict,omitempty"`
 	Needs    []string          `json:"needs"`
 	Locks    []string          `json:"locks"`
 	Timeout  int64             `json:"timeout_ns"`
@@ -601,7 +604,7 @@ type definition struct {
 // Definition is the digest of a step as the configuration defines it, before it is split or narrowed.
 func Definition(s port.Step) string {
 	data, err := json.Marshal(definition{
-		ID: s.ID, Run: s.Run, Dir: s.Dir, Env: s.Env, Needs: s.Needs, Locks: s.Locks, Timeout: int64(s.Timeout),
+		ID: s.ID, Run: s.Run, Dir: s.Dir, Env: s.Env, Declared: s.Declared, Relayed: s.PassThrough, Strict: s.EnvStrict, Needs: s.Needs, Locks: s.Locks, Timeout: int64(s.Timeout),
 		Isolate: s.Isolate, Inputs: s.Inputs, Outputs: s.Outputs, Known: s.OutputsSet, Packages: goPackages(s), Flags: goFlags(s), Go: s.Go != nil, Defaults: s.DefaultInputs,
 	})
 	if err != nil {
