@@ -27,7 +27,7 @@ func TestAMemoIsUnchangedOnlyWhileNothingItReadIsNewerThanTheRacyMargin(t *testi
 	}
 	time.Sleep(2100 * time.Millisecond)
 	for name, change := range changes {
-		memo := fingerprint.NewMemo(time.Now())
+		memo := fingerprint.NewMemo(time.Now(), nil)
 		if _, err := (fingerprint.Tree{Root: roots[name], Memo: memo}).Files([]string{"src/**", "missing/**"}); err != nil {
 			t.Fatal(err)
 		}
@@ -42,7 +42,7 @@ func TestAMemoIsUnchangedOnlyWhileNothingItReadIsNewerThanTheRacyMargin(t *testi
 func TestAMemoOfFilesChangedWithinTheRacyMarginIsNeverTrusted(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, map[string]string{"src/a.go": "a"})
-	memo := fingerprint.NewMemo(time.Now())
+	memo := fingerprint.NewMemo(time.Now(), nil)
 	if _, err := (fingerprint.Tree{Root: root, Memo: memo}).Files([]string{"src/**"}); err != nil {
 		t.Fatal(err)
 	}

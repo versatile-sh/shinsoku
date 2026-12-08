@@ -40,18 +40,21 @@ type Tree struct {
 }
 
 // Memo remembers the file lists and digests one run has already read, and every file and folder they came from; it is
-// valid for one run only.
+// valid for one run only, and takes from disk, then gives back to it, the digests of files whose stat is unchanged.
 type Memo struct {
 	mu      sync.Mutex
 	start   time.Time
+	disk    *Digests
+	hashed  int
 	walks   map[string][]string
 	digests map[string]string
 	read    map[string]bool
+	reals   map[string]string
 }
 
-// NewMemo returns an empty Memo whose reads all start at start.
-func NewMemo(start time.Time) *Memo {
-	return &Memo{start: start, walks: map[string][]string{}, digests: map[string]string{}, read: map[string]bool{}}
+// NewMemo returns an empty Memo whose reads all start at start, backed by the digests of earlier runs in disk (nil for none).
+func NewMemo(start time.Time, disk *Digests) *Memo {
+	return &Memo{start: start, disk: disk, walks: map[string][]string{}, digests: map[string]string{}, read: map[string]bool{}, reals: map[string]string{}}
 }
 
 func (m *Memo) note(abs string) {
@@ -85,8 +88,8 @@ func (m *Memo) Unchanged() bool {
 	defer m.mu.Unlock()
 	limit := m.start.Add(-racyMargin)
 	for p := range m.read {
-		for _, stat := range []func(string) (iofs.FileInfo, error){os.Lstat, os.Stat} {
-			info, err := stat(p)
+		info, err := os.Lstat(p)
+		for range 2 {
 			if err != nil {
 				return false
 			}
@@ -94,12 +97,37 @@ func (m *Memo) Unchanged() bool {
 			if !ok || !changed.Before(limit) {
 				return false
 			}
+			if info.Mode()&iofs.ModeSymlink == 0 {
+				break
+			}
+			info, err = os.Stat(p)
 		}
 	}
 	return true
 }
 
 const racyMargin = 2 * time.Second
+
+func (m *Memo) real(p string) string {
+	if m != nil {
+		m.mu.Lock()
+		r, ok := m.reals[p]
+		m.mu.Unlock()
+		if ok {
+			return r
+		}
+	}
+	r, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		r = p
+	}
+	if m != nil {
+		m.mu.Lock()
+		m.reals[p] = r
+		m.mu.Unlock()
+	}
+	return r
+}
 
 func (m *Memo) walked(start string) ([]string, bool) {
 	if m == nil {
@@ -120,7 +148,7 @@ func (m *Memo) keepWalk(start string, l []string) {
 	m.mu.Unlock()
 }
 
-func (m *Memo) digest(abs, prefix string) (string, error) {
+func (m *Memo) digest(abs, prefix string, info iofs.FileInfo) (string, error) {
 	key := prefix + "\x00" + abs
 	m.note(abs)
 	if m != nil {
@@ -131,16 +159,47 @@ func (m *Memo) digest(abs, prefix string) (string, error) {
 			return d, nil
 		}
 	}
+	at, stamped := m.stamp(abs, info)
+	if stamped {
+		if d, ok := m.disk.lookup(key, at); ok {
+			m.remember(key, d, false)
+			return d, nil
+		}
+	}
 	d, err := digestFile(abs, prefix)
 	if err != nil {
 		return "", err
 	}
-	if m != nil {
-		m.mu.Lock()
-		m.digests[key] = d
-		m.mu.Unlock()
+	if stamped {
+		m.disk.keep(key, at, d, m.start)
 	}
+	m.remember(key, d, true)
 	return d, nil
+}
+
+func (m *Memo) stamp(abs string, info iofs.FileInfo) (stamp, bool) {
+	if m == nil || m.disk == nil {
+		return stamp{}, false
+	}
+	if info == nil || !info.Mode().IsRegular() {
+		var err error
+		if info, err = os.Stat(abs); err != nil {
+			return stamp{}, false
+		}
+	}
+	return stampOf(info)
+}
+
+func (m *Memo) remember(key, digest string, hashed bool) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.digests[key] = digest
+	if hashed {
+		m.hashed++
+	}
+	m.mu.Unlock()
 }
 
 // Files returns the files under the root that globs select (only tracked ones when Tracked is set), with their digests, by path.
@@ -207,6 +266,7 @@ func (t Tree) walk(rel string, visit func(rel string) error) error {
 	}
 	if _, err := os.Lstat(start); errors.Is(err, iofs.ErrNotExist) {
 		t.Memo.noteAbsent(start)
+		t.Memo.keepWalk(start, []string{})
 		return nil
 	}
 	var files []string
@@ -258,7 +318,7 @@ func (t Tree) file(rel string) (cache.File, error) {
 		if err != nil {
 			return cache.File{}, fmt.Errorf("%w: %w", ErrUnhashable, err)
 		}
-		if !inside(t.Root, real) {
+		if !t.inside(real) {
 			return cache.File{}, fmt.Errorf("%w: %s links outside the project, to %s", ErrUnhashable, rel, link)
 		}
 		if st, err := os.Stat(real); err == nil && st.IsDir() {
@@ -266,19 +326,15 @@ func (t Tree) file(rel string) (cache.File, error) {
 		}
 		prefix = "symlink:" + link + "\n"
 	}
-	d, err := t.Memo.digest(abs, prefix)
+	d, err := t.Memo.digest(abs, prefix, info)
 	if err != nil {
 		return cache.File{}, err
 	}
 	return cache.File{Path: rel, Digest: d}, nil
 }
 
-func inside(root, p string) bool {
-	realRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		realRoot = root
-	}
-	rel, err := filepath.Rel(realRoot, p)
+func (t Tree) inside(p string) bool {
+	rel, err := filepath.Rel(t.Memo.real(t.Root), p)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
@@ -339,7 +395,7 @@ func (t Tree) Go(dir string, pkgs []golist.Package) ([]cache.File, []string, err
 		if t.Tracked != nil && !t.Tracked[rel] {
 			return fmt.Errorf("%w: %s is not in HEAD, so the isolated worktree would not have it", ErrUnhashable, rel)
 		}
-		d, err := t.Memo.digest(abs, "")
+		d, err := t.Memo.digest(abs, "", nil)
 		if err != nil {
 			return err
 		}
@@ -399,7 +455,7 @@ func (t Tree) Go(dir string, pkgs []golist.Package) ([]cache.File, []string, err
 				}
 			}
 		}
-		if !inside(t.Root, d) || d == filepath.Clean(t.Root) || d == filepath.Dir(d) {
+		if !t.inside(d) || d == filepath.Clean(t.Root) || d == filepath.Dir(d) {
 			break
 		}
 	}
@@ -409,13 +465,12 @@ func (t Tree) Go(dir string, pkgs []golist.Package) ([]cache.File, []string, err
 }
 
 func (t Tree) name(abs string) string {
-	realRoot, err := filepath.EvalSymlinks(t.Root)
-	if err != nil {
-		realRoot = t.Root
-	}
-	real, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		real = abs
+	realRoot := t.Memo.real(t.Root)
+	real := abs
+	if info, err := os.Lstat(abs); err == nil && info.Mode()&iofs.ModeSymlink != 0 {
+		real = t.Memo.real(abs)
+	} else if err == nil {
+		real = filepath.Join(t.Memo.real(filepath.Dir(abs)), filepath.Base(abs))
 	}
 	for _, root := range []string{realRoot, t.Root} {
 		for _, p := range []string{real, abs} {
