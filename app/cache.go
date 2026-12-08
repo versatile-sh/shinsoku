@@ -115,7 +115,7 @@ type keyer struct {
 	spec       *cacheSpec
 	dirty      bool
 	mu         sync.Mutex
-	tracked    map[string]bool
+	tracked    map[string]string
 	tools      map[string]cache.Tool
 	lists      map[string]golist.Closure
 	closures   map[string]string
@@ -339,20 +339,20 @@ func (k *keyer) tool(ctx context.Context, def port.Step, command string) (cache.
 	return t, nil
 }
 
-func (k *keyer) trackedFiles(ctx context.Context) (map[string]bool, error) {
+func (k *keyer) trackedFiles(ctx context.Context) (map[string]string, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.tracked != nil {
 		return k.tracked, nil
 	}
-	out, err := k.env.Registry.Commands.Run(ctx, k.env.Dir, "git", "ls-files", "-z")
+	out, err := k.env.Registry.Commands.Run(ctx, k.env.Dir, "git", "ls-tree", "-r", "-z", "HEAD")
 	if err != nil {
 		return nil, fmt.Errorf("list the files of HEAD: %w", err)
 	}
-	k.tracked = map[string]bool{}
-	for _, p := range strings.Split(string(out), "\x00") {
-		if p != "" {
-			k.tracked[p] = true
+	k.tracked = map[string]string{}
+	for line := range strings.SplitSeq(string(out), "\x00") {
+		if meta, p, ok := strings.Cut(line, "\t"); ok && p != "" {
+			k.tracked[p] = meta
 		}
 	}
 	return k.tracked, nil

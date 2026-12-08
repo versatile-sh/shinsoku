@@ -437,9 +437,6 @@ func TestAnEditThatKeepsTheSizeAndTheModifiedTimeChangesTheTree(t *testing.T) {
 	if after.Tree == "" || after.Tree == before.Tree {
 		t.Fatalf("an edited input kept the tree %q (error %q): a stale result could be served", after.Tree, after.TreeError)
 	}
-	if runtime.GOOS == "windows" {
-		return
-	}
 	if !after.Dirty {
 		t.Fatal("git status missed an edit that kept the size and the modified time")
 	}

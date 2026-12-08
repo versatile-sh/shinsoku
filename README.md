@@ -459,7 +459,7 @@ A comment holding `@boundaries-ignore` that ends on the line before an import, o
   <img src="docs/assets/section-isolation-light.svg" alt="Isolation" width="100%">
 </picture>
 
-`isolate: worktree` checks out `HEAD` into a temporary git worktree and runs the task there. The project needs a commit. A dirty tree is refused unless `--allow-dirty`. The worktree is removed when the task ends, unless the task failed and you kept it to inspect.
+`isolate: worktree` checks out `HEAD` into a temporary git worktree and runs the task there. The project needs a commit. A dirty tree is refused unless `--allow-dirty`. The worktree is removed when the task ends, unless the task failed and you kept it to inspect. Its key hashes the mode and object id each input has in `HEAD`, not the bytes on disk, so an edit `git status` does not report can never store the pass of `HEAD` under the edited content.
 
 ### Windows
 

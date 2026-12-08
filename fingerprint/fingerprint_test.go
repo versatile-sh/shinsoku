@@ -85,13 +85,34 @@ func TestFilesRefuseWhatLeavesTheProject(t *testing.T) {
 func TestAnIsolatedStepSeesOnlyTrackedFiles(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, map[string]string{"src/a.go": "a", "src/gen.go": "generated, ignored"})
-	got, err := fingerprint.Tree{Root: root, Tracked: map[string]bool{"src/a.go": true}}.Files([]string{"src/**"})
+	got, err := fingerprint.Tree{Root: root, Tracked: map[string]string{"src/a.go": "100644 blob 1111"}}.Files([]string{"src/**"})
 	if err != nil || !slices.Equal(paths(got), []string{"src/a.go"}) {
 		t.Fatalf("%v %v", paths(got), err)
 	}
 	pkgs := []golist.Package{{ImportPath: "m/src", Dir: filepath.Join(root, "src"), GoFiles: []string{"a.go", "gen.go"}, Module: &golist.Module{Main: true}}}
-	if _, _, err := (fingerprint.Tree{Root: root, Tracked: map[string]bool{"src/a.go": true}}).Go("", pkgs); !errors.Is(err, fingerprint.ErrUnhashable) {
+	if _, _, err := (fingerprint.Tree{Root: root, Tracked: map[string]string{"src/a.go": "100644 blob 1111"}}).Go("", pkgs); !errors.Is(err, fingerprint.ErrUnhashable) {
 		t.Fatalf("an untracked Go file of an isolated step: %v", err)
+	}
+}
+
+func TestAnIsolatedStepKeysATrackedFileByItsHeadObjectNotItsBytes(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{"src/a.go": "a"})
+	digest := func(id string) string {
+		t.Helper()
+		got, err := fingerprint.Tree{Root: root, Tracked: map[string]string{"src/a.go": id}}.Files([]string{"src/**"})
+		if err != nil || len(got) != 1 {
+			t.Fatalf("%v %v", got, err)
+		}
+		return got[0].Digest
+	}
+	before := digest("100644 blob 1111")
+	write(t, root, map[string]string{"src/a.go": "b"})
+	if after := digest("100644 blob 1111"); after != before {
+		t.Fatal("an edit git did not see changed the key of an isolated step, which runs HEAD")
+	}
+	if digest("100644 blob 2222") == before || digest("100755 blob 1111") == before {
+		t.Fatal("a new HEAD object or mode kept the key of an isolated step")
 	}
 }
 

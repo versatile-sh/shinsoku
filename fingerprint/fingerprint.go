@@ -31,12 +31,21 @@ var ErrUnhashable = errors.New("cannot be hashed")
 // ModuleFiles are the files of a Go module or workspace that can change every package.
 var ModuleFiles = []string{"go.mod", "go.sum", "go.work", "go.work.sum"}
 
-// Tree is the project root and, for a step isolated in a worktree of HEAD, the tracked files it will see; nil means all.
-// With Memo set, a folder walked and a file digested for one step are not walked or read again for the next.
+// Tree is the project root and, for a step isolated in a worktree of HEAD, the files of HEAD it will see, each digested
+// by its HEAD mode and object id rather than the bytes on disk (nil means all). With Memo set, a folder walked and a
+// file digested for one step are not walked or read again for the next.
 type Tree struct {
 	Root    string
-	Tracked map[string]bool
+	Tracked map[string]string
 	Memo    *Memo
+}
+
+func (t Tree) head(rel string) (cache.File, bool) {
+	id := t.Tracked[rel]
+	if id == "" {
+		return cache.File{}, false
+	}
+	return cache.File{Path: rel, Digest: cache.Digest([]byte("head:" + id))}, true
 }
 
 // Memo remembers the file lists and digests one run has already read, and every file and folder they came from; it is
@@ -236,7 +245,7 @@ func (t Tree) Files(globs []string) ([]cache.File, error) {
 				return nil
 			}
 			seen[rel] = true
-			if ok, _ := p.Match(rel); !ok || (t.Tracked != nil && !t.Tracked[rel]) {
+			if ok, _ := p.Match(rel); !ok || (t.Tracked != nil && t.Tracked[rel] == "") {
 				return nil
 			}
 			f, err := t.file(rel)
@@ -265,7 +274,7 @@ func (t Tree) Paths(rels []string) ([]cache.File, error) {
 			continue
 		}
 		seen[rel] = true
-		if t.Tracked != nil && !t.Tracked[rel] {
+		if t.Tracked != nil && t.Tracked[rel] == "" {
 			continue
 		}
 		abs := filepath.Join(t.Root, filepath.FromSlash(rel))
@@ -342,6 +351,9 @@ func (t Tree) file(rel string) (cache.File, error) {
 	info, err := os.Lstat(abs)
 	if err != nil {
 		return cache.File{}, fmt.Errorf("%w: %w", ErrUnhashable, err)
+	}
+	if f, ok := t.head(rel); ok {
+		return f, nil
 	}
 	prefix := ""
 	if info.Mode()&iofs.ModeSymlink != 0 {
@@ -432,8 +444,13 @@ func (t Tree) Go(dir string, pkgs []golist.Package) ([]cache.File, []string, err
 			return nil
 		}
 		seen[rel] = true
-		if t.Tracked != nil && !t.Tracked[rel] {
-			return fmt.Errorf("%w: %s is not in HEAD, so the isolated worktree would not have it", ErrUnhashable, rel)
+		if t.Tracked != nil {
+			f, ok := t.head(rel)
+			if !ok {
+				return fmt.Errorf("%w: %s is not in HEAD, so the isolated worktree would not have it", ErrUnhashable, rel)
+			}
+			files = append(files, f)
+			return nil
 		}
 		d, err := t.Memo.digest(abs, "", nil)
 		if err != nil {
