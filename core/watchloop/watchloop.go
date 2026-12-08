@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/versatile-sh/shinsoku/port"
 )
 
 // DefaultDebounce is how long the tree must stay quiet before a batch runs; DefaultMaxWait caps the wait under a constant stream of changes.
@@ -20,16 +22,17 @@ const (
 // ModuleFiles are the files whose change reaches every task: they can change any package.
 var ModuleFiles = []string{"go.mod", "go.sum", "go.work", "go.work.sum"}
 
-// Config is one watch session: Select maps changed paths to step ids, Ignored returns the git-ignored paths, Output reports a
-// declared output and Restartable says whether a running task may restart (nil: always); one that may not keeps running.
+// Config is one watch session: Select maps changed paths to tasks and the steps each reruns (nil: all); Ignored, Unchanged
+// and Output drop ignored, same-content and output paths; Restartable says whether a running task may restart (nil: always).
 type Config struct {
 	Tasks       []string
 	Debounce    time.Duration
 	MaxWait     time.Duration
 	StateDir    string
 	ConfigFiles []string
-	Select      func(paths []string) []string
+	Select      func(paths []string) map[string][]string
 	Ignored     func(paths []string) []string
+	Unchanged   func(paths []string) []string
 	Output      func(path string) bool
 	Restartable func(task string) bool
 }
@@ -70,11 +73,12 @@ func (Interrupt) event() {}
 // Action is what the loop tells the driver to do, in order.
 type Action interface{ action() }
 
-// Start runs Task as run number Run; the driver reports its end with Finished.
+// Start runs Task as run number Run, only Steps and what they need when Steps is not nil; the driver reports its end with Finished.
 type Start struct {
 	Task   string
 	Run    int
 	Reason string
+	Steps  []string
 }
 
 // Cancel stops run Run of Task; the driver still reports Finished once it has ended.
@@ -109,7 +113,9 @@ type Loop struct {
 	first     time.Time
 	last      time.Time
 	running   map[string]int
+	steps     map[string][]string
 	restart   map[string]string
+	again     map[string][]string
 	runs      int
 	stopping  bool
 	reloading bool
@@ -121,7 +127,7 @@ func New(cfg Config) (*Loop, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Loop{cfg: cfg, pending: map[string]bool{}, running: map[string]int{}, restart: map[string]string{}}, nil
+	return &Loop{cfg: cfg, pending: map[string]bool{}, running: map[string]int{}, steps: map[string][]string{}, restart: map[string]string{}, again: map[string][]string{}}, nil
 }
 
 func normalize(cfg Config) (Config, error) {
@@ -145,7 +151,7 @@ func normalize(cfg Config) (Config, error) {
 func (l *Loop) Begin() []Action {
 	var out []Action
 	for _, t := range l.cfg.Tasks {
-		out = append(out, l.start(t, "first run"))
+		out = append(out, l.start(t, "first run", nil))
 	}
 	return out
 }
@@ -172,13 +178,24 @@ func (l *Loop) Running() map[string]int {
 	return maps.Clone(l.running)
 }
 
-func (l *Loop) start(task, reason string) Action {
+func (l *Loop) start(task, reason string, steps []string) Action {
 	l.runs++
 	l.running[task] = l.runs
-	return Start{Task: task, Run: l.runs, Reason: reason}
+	l.steps[task] = steps
+	return Start{Task: task, Run: l.runs, Reason: reason, Steps: steps}
+}
+
+func union(a, b []string) []string {
+	if a == nil || b == nil {
+		return nil
+	}
+	return slices.Compact(slices.Sorted(slices.Values(slices.Concat(a, b))))
 }
 
 func (l *Loop) watched(p string) bool {
+	if p == port.Lost {
+		return true
+	}
 	if p == "" || p == ".git" || strings.HasPrefix(p, ".git/") || strings.Contains(p, "/.git/") {
 		return false
 	}
@@ -225,9 +242,15 @@ func (l *Loop) tick(at time.Time) []Action {
 	}
 	paths := slices.Sorted(maps.Keys(l.pending))
 	clear(l.pending)
-	if l.cfg.Ignored != nil {
-		ignored := l.cfg.Ignored(paths)
-		paths = slices.DeleteFunc(paths, func(p string) bool { return slices.Contains(ignored, p) })
+	if slices.Contains(paths, port.Lost) {
+		return l.reload("the watcher may have missed a change")
+	}
+	for _, drop := range []func([]string) []string{l.cfg.Ignored, l.cfg.Unchanged} {
+		if drop == nil || len(paths) == 0 {
+			continue
+		}
+		gone := drop(paths)
+		paths = slices.DeleteFunc(paths, func(p string) bool { return slices.Contains(gone, p) })
 	}
 	if len(paths) == 0 {
 		return nil
@@ -235,53 +258,55 @@ func (l *Loop) tick(at time.Time) []Action {
 	if i := slices.IndexFunc(paths, func(p string) bool { return slices.Contains(l.cfg.ConfigFiles, p) }); i >= 0 {
 		return l.reload(paths[i] + " changed")
 	}
-	reason, tasks := l.selectTasks(paths)
+	reason, picked := l.selectTasks(paths)
 	var out []Action
-	for _, t := range tasks {
-		out = append(out, l.rerun(t, reason)...)
+	for _, t := range l.cfg.Tasks {
+		if steps, ok := picked[t]; ok {
+			out = append(out, l.rerun(t, reason, steps)...)
+		}
 	}
 	return out
 }
 
-func (l *Loop) selectTasks(paths []string) (string, []string) {
+func (l *Loop) selectTasks(paths []string) (string, map[string][]string) {
 	for _, p := range paths {
 		if slices.Contains(ModuleFiles, path.Base(p)) {
-			return p + " changed, which reaches every task", l.cfg.Tasks
-		}
-	}
-	picked := l.cfg.Select(paths)
-	var out []string
-	for _, t := range l.cfg.Tasks {
-		if slices.Contains(picked, t) {
-			out = append(out, t)
+			every := map[string][]string{}
+			for _, t := range l.cfg.Tasks {
+				every[t] = nil
+			}
+			return p + " changed, which reaches every task", every
 		}
 	}
 	reason := paths[0] + " changed"
 	if len(paths) > 1 {
 		reason = fmt.Sprintf("%s and %d more changed", paths[0], len(paths)-1)
 	}
-	return reason, out
+	return reason, l.cfg.Select(paths)
 }
 
-func (l *Loop) rerun(task, reason string) []Action {
+func (l *Loop) rerun(task, reason string, steps []string) []Action {
 	run, busy := l.running[task]
 	if !busy {
-		return []Action{l.start(task, reason)}
+		return []Action{l.start(task, reason, steps)}
 	}
 	if l.cfg.Restartable != nil && !l.cfg.Restartable(task) {
 		return []Action{Note{Text: task + " keeps running: it holds a persistent task that is not interruptible (" + reason + ")"}}
 	}
 	if _, queued := l.restart[task]; queued {
 		l.restart[task] = reason
+		l.again[task] = union(l.again[task], steps)
 		return nil
 	}
 	l.restart[task] = reason
+	l.again[task] = union(l.steps[task], steps)
 	return []Action{Cancel{Task: task, Run: run}}
 }
 
 func (l *Loop) reload(reason string) []Action {
 	l.reloading = true
 	clear(l.restart)
+	clear(l.again)
 	out := []Action{Note{Text: reason + ": reloading the config"}}
 	for _, t := range slices.Sorted(maps.Keys(l.running)) {
 		out = append(out, Cancel{Task: t, Run: l.running[t]})
@@ -305,9 +330,10 @@ func (l *Loop) reloaded(e Reloaded) []Action {
 	for _, t := range l.cfg.Tasks {
 		if _, busy := l.running[t]; busy {
 			l.restart[t] = "config reloaded"
+			l.again[t] = nil
 			continue
 		}
-		out = append(out, l.start(t, "config reloaded"))
+		out = append(out, l.start(t, "config reloaded", nil))
 	}
 	return out
 }
@@ -317,6 +343,7 @@ func (l *Loop) finished(e Finished) []Action {
 		return nil
 	}
 	delete(l.running, e.Task)
+	delete(l.steps, e.Task)
 	if l.stopping {
 		return l.stopIfIdle()
 	}
@@ -324,8 +351,10 @@ func (l *Loop) finished(e Finished) []Action {
 	if !again || l.reloading {
 		return nil
 	}
+	steps := l.again[e.Task]
 	delete(l.restart, e.Task)
-	return []Action{l.start(e.Task, reason)}
+	delete(l.again, e.Task)
+	return []Action{l.start(e.Task, reason, steps)}
 }
 
 func (l *Loop) interrupt() []Action {
@@ -335,6 +364,7 @@ func (l *Loop) interrupt() []Action {
 	l.stopping = true
 	clear(l.pending)
 	clear(l.restart)
+	clear(l.again)
 	var out []Action
 	for _, t := range slices.Sorted(maps.Keys(l.running)) {
 		out = append(out, Cancel{Task: t, Run: l.running[t]})
