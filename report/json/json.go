@@ -1,4 +1,4 @@
-// Package json renders runs, plans and comparisons as JSON for scripts and CI.
+// Package json renders runs and plans as JSON for scripts and CI.
 package json
 
 import (
@@ -13,46 +13,24 @@ import (
 type Reporter struct{}
 
 type planStep struct {
-	ID         string   `json:"id"`
-	Run        []string `json:"run"`
-	Needs      []string `json:"needs,omitempty"`
-	Locks      []string `json:"locks,omitempty"`
-	Isolate    string   `json:"isolate,omitempty"`
-	SplitOf    string   `json:"split_of,omitempty"`
-	EstimateMS int64    `json:"estimate_ms,omitempty"`
-}
+	ID      string   `json:"id"`
+	Run     []string `json:"run"`
+	Needs   []string `json:"needs,omitempty"`
+	Locks   []string `json:"locks,omitempty"`
+	Isolate string   `json:"isolate,omitempty"`
 
-type planSplit struct {
-	ID       string `json:"id"`
-	Splitter string `json:"splitter"`
-	Shards   int    `json:"shards"`
-	MaxMS    int64  `json:"max_ms"`
-	MinMS    int64  `json:"min_ms"`
-	Balanced bool   `json:"balanced"`
-	Note     string `json:"note,omitempty"`
+	Inputs     []string `json:"inputs,omitempty"`
+	Outputs    []string `json:"outputs,omitempty"`
+	Env        []string `json:"env,omitempty"`
+	With       []string `json:"with,omitempty"`
+	NoCache    bool     `json:"noCache,omitempty"`
+	Persistent bool     `json:"persistent,omitempty"`
 }
 
 type plan struct {
-	Gate      string            `json:"gate"`
-	Waves     [][]planStep      `json:"waves"`
-	Splits    []planSplit       `json:"splits"`
-	Selection *schema.Selection `json:"selection,omitempty"`
-	Cache     *schema.CachePlan `json:"cache,omitempty"`
-}
-
-type row struct {
-	ID      string `json:"id"`
-	Verdict string `json:"verdict"`
-	Reason  string `json:"reason,omitempty"`
-	Detail  string `json:"detail,omitempty"`
-}
-
-type comparison struct {
-	A       string   `json:"a"`
-	B       string   `json:"b"`
-	Verdict string   `json:"verdict"`
-	Steps   []row    `json:"steps"`
-	Notes   []string `json:"notes,omitempty"`
+	Gate  string            `json:"gate"`
+	Waves [][]planStep      `json:"waves"`
+	Cache *schema.CachePlan `json:"cache,omitempty"`
 }
 
 type run struct {
@@ -65,33 +43,16 @@ func (Reporter) Run(w io.Writer, dir port.RunDir, r schema.Report) error {
 	return write(w, run{Dir: dir.Path, Report: r})
 }
 
-// Plan writes the waves of a gate, the balance of each split step and, with --since, the selection.
+// Plan writes the waves of a gate and, when a cache is configured, the cache.
 func (Reporter) Plan(w io.Writer, v port.PlanView) error {
-	p := plan{Gate: v.Gate, Waves: make([][]planStep, len(v.Waves)), Splits: []planSplit{}, Selection: v.Selection, Cache: v.Cache}
+	p := plan{Gate: v.Gate, Waves: make([][]planStep, len(v.Waves)), Cache: v.Cache}
 	for i, wave := range v.Waves {
 		p.Waves[i] = []planStep{}
 		for _, s := range wave.Steps {
-			p.Waves[i] = append(p.Waves[i], planStep{ID: s.ID, Run: s.Run, Needs: s.Needs, Locks: s.Locks, Isolate: s.Isolate, SplitOf: s.SplitOf, EstimateMS: s.Estimate.Milliseconds()})
+			p.Waves[i] = append(p.Waves[i], planStep{ID: s.ID, Run: s.Run, Needs: s.Needs, Locks: s.Locks, Isolate: s.Isolate, Inputs: s.Inputs, Outputs: s.Outputs, Env: s.Declared, With: s.With, NoCache: s.NoCache, Persistent: s.Persistent})
 		}
-	}
-	for _, s := range v.Splits {
-		p.Splits = append(p.Splits, planSplit{ID: s.ID, Splitter: s.Splitter, Shards: s.Shards, MaxMS: s.Max.Milliseconds(), MinMS: s.Min.Milliseconds(), Balanced: s.Balanced, Note: s.Note})
 	}
 	return write(w, p)
-}
-
-// Compare writes the verdict of each step and of the whole comparison.
-func (Reporter) Compare(w io.Writer, c port.Comparison) error {
-	out := comparison{A: c.A, B: c.B, Verdict: "SAME", Steps: []row{}, Notes: c.Notes}
-	for _, r := range c.Rows {
-		v := "SAME"
-		if !r.Same {
-			v = "DIFF"
-			out.Verdict = "DIFF"
-		}
-		out.Steps = append(out.Steps, row{ID: r.ID, Verdict: v, Reason: r.Reason, Detail: r.Detail})
-	}
-	return write(w, out)
 }
 
 func write(w io.Writer, v any) error {

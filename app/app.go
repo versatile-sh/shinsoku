@@ -13,13 +13,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/versatile-sh/shinsoku/daemon"
 	"github.com/versatile-sh/shinsoku/gitrepo"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/tui/term"
+	"github.com/versatile-sh/shinsoku/version"
 )
 
 // Version is the shinsoku version written into every report.
-const Version = "0.1.0"
+const Version = version.Number
 
 // Exit codes: every step passed or runs agree; a step failed or runs differ; a usage or configuration error.
 const (
@@ -39,6 +41,7 @@ type Env struct {
 	Temp     string
 	Cache    string
 	Terminal *os.File
+	Session  *daemon.Session
 }
 
 func (env Env) temp() string {
@@ -60,6 +63,11 @@ func (env Env) cache() string {
 
 // Main runs shinsoku with the real process environment and returns the exit code.
 func Main(args []string, stdout, stderr io.Writer) int {
+	return MainWith(args, stdout, stderr, nil)
+}
+
+// MainWith is Main for a run that already asked the daemon for its token; session may be nil.
+func MainWith(args []string, stdout, stderr io.Writer, session *daemon.Session) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	dir, err := os.Getwd()
@@ -67,12 +75,12 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "shinsoku:", err)
 		return ExitUsage
 	}
-	env := Env{Now: time.Now, Dir: dir, Environ: os.Environ(), CPUs: runtime.NumCPU()}
+	env := Env{Now: time.Now, Dir: dir, Environ: os.Environ(), CPUs: runtime.NumCPU(), Session: session}
 	if term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
 		env.Terminal = os.Stdin
 	}
 	env.Registry = DefaultRegistry(env.Environ)
-	env.Registry.Repo = gitrepo.Repo{Now: env.Now}
+	env.Registry.Repo = gitrepo.Repo{Now: env.Now, Environ: env.Environ}
 	return Run(ctx, env, args, stdout, stderr)
 }
 
@@ -88,26 +96,28 @@ func Run(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) 
 		err = initCmd(ctx, env, args[1:], stdout, stderr)
 	case "run":
 		err = runCmd(ctx, env, args[1:], stdout, stderr)
-	case "plan":
-		err = planCmd(ctx, env, args[1:], stdout, stderr)
 	case "ls":
 		err = lsCmd(ctx, env, args[1:], stdout, stderr)
-	case "verify":
-		err = verifyCmd(ctx, env, args[1:], stdout, stderr)
+	case "query":
+		err = queryCmd(ctx, env, args[1:], stdout, stderr)
+	case "boundaries":
+		err = boundariesCmd(ctx, env, args[1:], stdout, stderr)
 	case "graph":
 		err = graphCmd(ctx, env, args[1:], stdout, stderr)
 	case "watch":
 		err = watchCmd(ctx, env, args[1:], stdout, stderr)
 	case "prune":
 		err = pruneCmd(ctx, env, args[1:], stdout, stderr)
-	case "shadow":
-		err = shadowCmd(ctx, env, args[1:], stdout, stderr)
 	case "cache":
-		err = cacheCmd(env, args[1:], stdout, stderr)
+		err = cacheCmd(ctx, env, args[1:], stdout, stderr)
+	case "gen":
+		err = genCmd(ctx, env, args[1:], stdout, stderr)
+	case "microfrontends":
+		err = microfrontendsCmd(env, args[1:], stdout, stderr)
+	case "daemon":
+		err = daemonCmd(ctx, env, args[1:], stdout, stderr)
 	case "report":
 		err = reportCmd(env, args[1:], stdout, stderr)
-	case "compare":
-		err = compareCmd(env, args[1:], stdout, stderr)
 	case "version", "--version", "-v":
 		fmt.Fprintln(stdout, "shinsoku", Version)
 	case "help", "-h", "--help":

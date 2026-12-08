@@ -1,0 +1,11 @@
+{
+  "name": "web",
+  "version": "1.0.0",
+  "scripts": {
+    "build": "node index.js"
+  },
+  "dependencies": {
+    "a": "workspace:*",
+    "debug": "4.3.4"
+  }
+}

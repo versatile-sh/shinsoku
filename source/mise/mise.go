@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/versatile-sh/shinsoku/port"
 )
@@ -255,27 +256,27 @@ var multiTool = []string{"go", "npm", "pnpm", "yarn", "npx", "cargo", "mise", "m
 
 var notTool = []string{"cd", "test", "export", "env", "set", "exec", "sh", "bash", "if", "for", "while", "true", "false", "echo", "printf"}
 
-var plainWord = regexp.MustCompile(`^[a-z][a-z0-9_.-]*$`)
+var plainWord = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[a-z][a-z0-9_.-]*$`) })
 
 func leafID(task string, i int, origin, command string) string {
 	if origin != task {
 		return idSafe(task + "-" + origin)
 	}
 	words := strings.Fields(command)
-	if len(words) == 0 || !plainWord.MatchString(words[0]) || slices.Contains(notTool, words[0]) {
+	if len(words) == 0 || !plainWord().MatchString(words[0]) || slices.Contains(notTool, words[0]) {
 		return idSafe(fmt.Sprintf("%s-%02d", task, i+1))
 	}
 	id := task + "-" + words[0]
-	if slices.Contains(multiTool, words[0]) && len(words) > 1 && plainWord.MatchString(words[1]) {
+	if slices.Contains(multiTool, words[0]) && len(words) > 1 && plainWord().MatchString(words[1]) {
 		id += "-" + words[1]
 	}
 	return idSafe(id)
 }
 
-var nonID = regexp.MustCompile(`[^A-Za-z0-9:._-]+`)
+var nonID = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`[^A-Za-z0-9:._-]+`) })
 
 func idSafe(s string) string {
-	return strings.Trim(nonID.ReplaceAllString(s, "-"), "-")
+	return strings.Trim(nonID().ReplaceAllString(s, "-"), "-")
 }
 
 type leaves struct {
@@ -335,7 +336,7 @@ func prefix(l *leaves, dir string, env map[string]string, command string) string
 		if err != nil {
 			rel = dir
 		}
-		parts = append(parts, "cd "+quote(rel))
+		parts = append(parts, "cd "+quote(filepath.ToSlash(rel)))
 	}
 	for _, k := range sortedKeys(env) {
 		if v, ok := l.env[k]; !ok || v != env[k] {
@@ -527,10 +528,10 @@ func (e *expander) uniqueID(base string) string {
 	return id
 }
 
-var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
+var nonSlug = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`[^a-z0-9]+`) })
 
 func slug(command string) string {
-	s := strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(command), "-"), "-")
+	s := strings.Trim(nonSlug().ReplaceAllString(strings.ToLower(command), "-"), "-")
 	if len(s) > 32 {
 		s = strings.TrimRight(s[:32], "-")
 	}

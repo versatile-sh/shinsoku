@@ -1,3 +1,5 @@
+//go:build unix
+
 package watch_test
 
 import (
@@ -56,9 +58,9 @@ func TestChangeRestartsARunningProcessAndInterruptLeavesNoOrphan(t *testing.T) {
 	s := watch.Session{
 		Watcher: w,
 		Load: func(context.Context) (watchloop.Config, error) {
-			return watchloop.Config{Tasks: []string{"api"}, Select: func([]string) []string { return []string{"api"} }}, nil
+			return watchloop.Config{Tasks: []string{"api"}, Select: func([]string) map[string][]string { return map[string][]string{"api": nil} }}, nil
 		},
-		Run: func(ctx context.Context, task string) error {
+		Run: func(ctx context.Context, task string, _ []string) error {
 			cmd := exec.CommandContext(ctx, "sleep", "30")
 			if err := cmd.Start(); err != nil {
 				return err
@@ -107,9 +109,9 @@ func TestAWatcherFailureEndsTheSession(t *testing.T) {
 	s := watch.Session{
 		Watcher: failing{},
 		Load: func(context.Context) (watchloop.Config, error) {
-			return watchloop.Config{Tasks: []string{"api"}, Select: func([]string) []string { return nil }}, nil
+			return watchloop.Config{Tasks: []string{"api"}, Select: func([]string) map[string][]string { return nil }}, nil
 		},
-		Run: func(ctx context.Context, _ string) error { <-ctx.Done(); return ctx.Err() },
+		Run: func(ctx context.Context, _ string, _ []string) error { <-ctx.Done(); return ctx.Err() },
 		Now: now, After: immediately, Out: &syncBuffer{},
 	}
 	if err := s.Watch(t.Context()); err == nil || !strings.Contains(err.Error(), "disk gone") {

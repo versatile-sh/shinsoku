@@ -22,7 +22,7 @@ var update = flag.Bool("update", false, "rewrite the golden files")
 func twoPackageModule(extra map[string]string) map[string]string {
 	files := map[string]string{
 		"go.mod":       "module example.com/two\n\ngo 1.21\n",
-		"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: build\n        run: go build ./...\n      - id: test\n        run: go test -count=1 ./...\n        needs: [build]\n        split: {by: gotest, target: 200ms, flags: \"-count=1\"}\n",
+		"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: build\n        run: go build ./...\n      - id: test\n        run: go test -count=1 ./...\n        needs: [build]\n        go: {packages: [./...]}\n",
 		".gitignore":   ".shinsoku/\nout/\n",
 		"a/a.go":       "package a\n\nfunc A() int { return 1 }\n",
 		"a/a_test.go":  "package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {}\n",
@@ -177,7 +177,7 @@ func TestWatchRerunsATaskAChangeReachesAndStopsCleanly(t *testing.T) {
 	counter := filepath.Join(t.TempDir(), "runs.txt")
 	writeFiles(t, dir, map[string]string{
 		"go.mod":       "module example.com/w\n\ngo 1.21\n",
-		"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: build\n        run: echo x >> " + counter + "\n        inputs: [\"**/*.go\"]\n",
+		"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: build\n        run: echo x >> " + filepath.ToSlash(counter) + "\n        inputs: [\"**/*.go\"]\n",
 		".gitignore":   ".shinsoku/\n",
 		"a/a.go":       "package a\n",
 	})
@@ -193,9 +193,9 @@ func TestWatchRerunsATaskAChangeReachesAndStopsCleanly(t *testing.T) {
 		data, _ := os.ReadFile(counter)
 		return strings.Count(string(data), "x")
 	}
-	waitFor(t, "the first run", func() bool { return runs() == 1 })
+	waitFor(t, "the first run", func() bool { return runs() == 1 && strings.Count(out.String(), "ok       build") >= 1 })
 	writeFiles(t, dir, map[string]string{"a/a.go": "package a\n\nconst X = 1\n"})
-	waitFor(t, "the rerun", func() bool { return runs() == 2 })
+	waitFor(t, "the rerun", func() bool { return runs() == 2 && strings.Count(out.String(), "ok       build") >= 2 })
 	writeFiles(t, dir, map[string]string{"notes.txt": "not a Go file\n"})
 	time.Sleep(300 * time.Millisecond)
 	if n := runs(); n != 2 {

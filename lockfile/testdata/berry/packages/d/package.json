@@ -1,0 +1,10 @@
+{
+  "name": "d",
+  "version": "1.0.0",
+  "devDependencies": {
+    "semver": "7.6.3"
+  },
+  "scripts": {
+    "build": "echo d"
+  }
+}

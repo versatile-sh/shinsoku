@@ -7,14 +7,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/versatile-sh/shinsoku/core/graph"
 	"github.com/versatile-sh/shinsoku/golist"
 	"github.com/versatile-sh/shinsoku/port"
 	graphreport "github.com/versatile-sh/shinsoku/report/graph"
-	gotestsplit "github.com/versatile-sh/shinsoku/splitter/gotest"
 )
 
 var graphCommand = command{
@@ -25,6 +23,7 @@ var graphCommand = command{
 	options: []option{
 		{[]string{"packages"}, "", "add the Go packages each task covers and the imports between them"},
 		{[]string{"format"}, "<dot|mermaid|json>", "the output format (default dot)"},
+		filterOption,
 		gateOption,
 		cwdOption,
 	},
@@ -62,6 +61,8 @@ func graphCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	format := fs.String("format", graphreport.FormatDOT, "")
 	name := fs.String("gate", "", "")
 	cwd := fs.String("cwd", "", "")
+	var filters []string
+	fs.Var(filterValue{list: &filters}, "filter", "")
 	tasks, err := parseArgs(graphCommand, fs, args)
 	if err != nil {
 		return err
@@ -77,7 +78,7 @@ func graphCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	if err != nil {
 		return err
 	}
-	if g, err = scope(g, cfg, runOptions{tasks: tasks}); err != nil {
+	if g, _, err = scopeFiltered(ctx, env, g, cfg, runOptions{tasks: tasks, filters: filters}, stderr); err != nil {
 		return err
 	}
 	return printGraph(ctx, env, g, *withPackages, *format, stdout)
@@ -98,8 +99,7 @@ func buildGraph(ctx context.Context, env Env, g port.Gate, withPackages bool) (g
 	if !withPackages {
 		return graph.Build(g, nil)
 	}
-	level := &graph.GoLevel{Covers: map[string][]string{}}
-	var all []string
+	level := &graph.GoLevel{Covers: map[string][]string{}, Imports: map[string][]string{}}
 	for _, s := range g.Steps {
 		l, ok := env.lister(s)
 		if !ok {
@@ -110,15 +110,42 @@ func buildGraph(ctx context.Context, env Env, g port.Gate, withPackages bool) (g
 			return graph.Graph{}, fmt.Errorf("task %s: %w", s.ID, err)
 		}
 		level.Covers[s.ID] = pkgs
-		all = append(all, pkgs...)
-	}
-	if len(all) > 0 {
-		var err error
-		if _, level.Imports, err = golist.Imports(ctx, gotestsplit.CLI{Environ: env.Environ}, env.Dir, slices.Compact(slices.Sorted(slices.Values(all)))); err != nil {
+		_, edges, err := golist.Imports(ctx, golist.WithBuildFlags(golist.CLI{Environ: env.Environ}, golist.BuildFlags(s.Go.Flags)), filepath.Join(env.Dir, s.Dir), listPatterns(s))
+		if err != nil {
 			return graph.Graph{}, err
+		}
+		for path, im := range edges {
+			level.Imports[path] = im
 		}
 	}
 	return graph.Build(g, level)
+}
+
+type packageLister interface {
+	Packages(ctx context.Context, step port.Step, root string, patterns []string) ([]string, error)
+}
+
+func (env Env) lister(s port.Step) (packageLister, bool) {
+	if s.Go == nil {
+		return nil, false
+	}
+	return goTaskLister{env: env}, true
+}
+
+type goTaskLister struct{ env Env }
+
+func (l goTaskLister) Packages(ctx context.Context, step port.Step, root string, _ []string) ([]string, error) {
+	dir := filepath.Join(root, step.Dir)
+	runner := golist.WithBuildFlags(golist.CLI{Environ: l.env.Environ}, golist.BuildFlags(step.Go.Flags))
+	roots, _, err := golist.Imports(ctx, runner, dir, listPatterns(step))
+	return roots, err
+}
+
+func listPatterns(s port.Step) []string {
+	if s.Go == nil || len(s.Go.Packages) == 0 {
+		return []string{".", "./..."}
+	}
+	return s.Go.Packages
 }
 
 func graphRun(ctx context.Context, env Env, g port.Gate, target string, stdout io.Writer) error {

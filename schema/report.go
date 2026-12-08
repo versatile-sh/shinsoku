@@ -32,8 +32,8 @@ const (
 // NoExit is the exit code of a step that never started or was ended by a signal.
 const NoExit = -1
 
-// Git is the state of the repository a run started in; Tree hashes every tracked and untracked, not ignored file and
-// every ignored Go file, and EndTree hashes the same set again when the steps have ended; TreeError says why a hash could not be made.
+// Git is the repository state a run started in: Tree hashes its tracked, untracked and ignored Go files, EndTree the same
+// set after the steps ended, and TreeError says why a hash could not be made.
 type Git struct {
 	Head      string `json:"head"`
 	Dirty     bool   `json:"dirty"`
@@ -46,56 +46,47 @@ type Git struct {
 const Unhashable = "unhashable: "
 
 // Report is report.json: one shinsoku run and every step it scheduled; Status is empty while the run has not finished.
-// Inputs hashes the go toolchain, the go env keys that change results and the env of every step.
 type Report struct {
-	Schema    int        `json:"schema"`
-	Tool      string     `json:"tool"`
-	Version   string     `json:"version"`
-	Name      string     `json:"name"`
-	Gate      string     `json:"gate"`
-	Label     string     `json:"label,omitempty"`
-	Git       *Git       `json:"git"`
-	Inputs    string     `json:"inputs,omitempty"`
-	Mode      Mode       `json:"mode"`
-	Jobs      int        `json:"jobs"`
-	FailFast  bool       `json:"fail_fast"`
-	HostCPUs  int        `json:"host_cpus"`
-	Start     time.Time  `json:"start"`
-	WallMS    int64      `json:"wall_ms"`
-	Status    Status     `json:"status,omitempty"`
-	Selection *Selection `json:"selection,omitempty"`
-	Cache     *RunCache  `json:"cache,omitempty"`
-	Steps     []StepRun  `json:"steps"`
+	Schema   int       `json:"schema"`
+	Tool     string    `json:"tool"`
+	Version  string    `json:"version"`
+	Name     string    `json:"name"`
+	Gate     string    `json:"gate"`
+	Label    string    `json:"label,omitempty"`
+	Git      *Git      `json:"git"`
+	Mode     Mode      `json:"mode"`
+	Jobs     int       `json:"jobs"`
+	FailFast bool      `json:"fail_fast"`
+	HostCPUs int       `json:"host_cpus"`
+	Start    time.Time `json:"start"`
+	WallMS   int64     `json:"wall_ms"`
+	Status   Status    `json:"status,omitempty"`
+	Cache    *RunCache `json:"cache,omitempty"`
+	Steps    []StepRun `json:"steps"`
 }
 
 // StepRun is the record of one step: what ran, how it ended and what the kernel accounted for it.
-// Stopped marks a step skipped because the run stopped; Whole is the unsplit command of a split step's part.
+// Stopped marks a step skipped because the run stopped.
 type StepRun struct {
-	ID            string   `json:"id"`
-	Run           []string `json:"run"`
-	Dir           string   `json:"dir,omitempty"`
-	Needs         []string `json:"needs,omitempty"`
-	Locks         []string `json:"locks,omitempty"`
-	Status        Status   `json:"status"`
-	Reason        string   `json:"reason,omitempty"`
-	ExitCode      int      `json:"exit_code"`
-	StartOffsetMS int64    `json:"start_offset_ms"`
-	WallMS        int64    `json:"wall_ms"`
-	UserCPUMS     int64    `json:"user_cpu_ms"`
-	SystemCPUMS   int64    `json:"system_cpu_ms"`
-	PeakRSSKiB    int64    `json:"peak_rss_kib"`
-	Log           string   `json:"log,omitempty"`
-	Isolate       string   `json:"isolate,omitempty"`
-	Worktree      string   `json:"worktree,omitempty"`
-	SplitOf       string   `json:"split_of,omitempty"`
-	Splitter      string   `json:"splitter,omitempty"`
-	EstimateMS    int64    `json:"estimate_ms,omitempty"`
-	Results       string   `json:"results,omitempty"`
-	Stopped       bool     `json:"stopped,omitempty"`
-	Whole         []string `json:"whole,omitempty"`
-	ReusedFrom    string   `json:"reused_from,omitempty"`
-
-	Cache *StepCache `json:"cache,omitempty"`
+	ID            string     `json:"id"`
+	Run           []string   `json:"run"`
+	Dir           string     `json:"dir,omitempty"`
+	Needs         []string   `json:"needs,omitempty"`
+	Locks         []string   `json:"locks,omitempty"`
+	Status        Status     `json:"status"`
+	Reason        string     `json:"reason,omitempty"`
+	Affected      string     `json:"affected,omitempty"`
+	ExitCode      int        `json:"exit_code"`
+	StartOffsetMS int64      `json:"start_offset_ms"`
+	WallMS        int64      `json:"wall_ms"`
+	UserCPUMS     int64      `json:"user_cpu_ms"`
+	SystemCPUMS   int64      `json:"system_cpu_ms"`
+	PeakRSSKiB    int64      `json:"peak_rss_kib"`
+	Log           string     `json:"log,omitempty"`
+	Isolate       string     `json:"isolate,omitempty"`
+	Worktree      string     `json:"worktree,omitempty"`
+	Stopped       bool       `json:"stopped,omitempty"`
+	Cache         *StepCache `json:"cache,omitempty"`
 }
 
 // Passed reports whether every step of the run passed.

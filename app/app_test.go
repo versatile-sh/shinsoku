@@ -80,72 +80,6 @@ func runReport(t *testing.T, r result) runJSON {
 	return rep
 }
 
-func TestSerialAndParallelRunsCompareSame(t *testing.T) {
-	dir := setup(t)
-	commitAll(t, dir, "out/\n")
-	env := newEnv(t, dir)
-	serial := cli(t, env, "run", "--serial", "--label", "Reference Run", "--json")
-	if serial.code != app.ExitOK {
-		t.Fatalf("serial: %d\n%s%s", serial.code, serial.stdout, serial.stderr)
-	}
-	ref := runReport(t, serial)
-	if !strings.HasSuffix(ref.Name, "-serial-reference-run") || ref.Mode != schema.ModeSerial || ref.Jobs != 1 {
-		t.Fatalf("serial report %+v", ref.Report)
-	}
-	parallel := cli(t, env, "run", "--gate", "check", "--jobs", "3", "--json")
-	if parallel.code != app.ExitOK {
-		t.Fatalf("parallel: %d\n%s%s", parallel.code, parallel.stdout, parallel.stderr)
-	}
-	par := runReport(t, parallel)
-	if par.Mode != schema.ModeParallel || par.Jobs != 3 || par.Schema != schema.Version || par.Version != app.Version || par.HostCPUs != 4 {
-		t.Fatalf("parallel report %+v", par.Report)
-	}
-	for _, s := range par.Steps {
-		if s.Status != schema.StatusPassed || s.ExitCode != 0 || s.Log != "steps/"+s.ID+".log" {
-			t.Errorf("step %+v", s)
-		}
-		if _, err := os.Stat(filepath.Join(par.Dir, s.Log)); err != nil {
-			t.Errorf("log of %s: %v", s.ID, err)
-		}
-	}
-	if !strings.Contains(parallel.stderr, "ok       docs") || !strings.Contains(parallel.stderr, "start    build") {
-		t.Errorf("live lines:\n%s", parallel.stderr)
-	}
-	docsLog, err := os.ReadFile(filepath.Join(par.Dir, "steps", "docs.log"))
-	if err != nil || !strings.Contains(string(docsLog), "strict") {
-		t.Errorf("docs log %q %v", docsLog, err)
-	}
-	cmp := cli(t, env, "compare", ref.Name, par.Name)
-	if cmp.code != app.ExitOK || !strings.Contains(cmp.stdout, "SAME: 4 steps agree") {
-		t.Fatalf("compare: %d\n%s%s", cmp.code, cmp.stdout, cmp.stderr)
-	}
-}
-
-func TestInjectedFailureComparesDiff(t *testing.T) {
-	dir := setup(t)
-	commitAll(t, dir, "out/\n")
-	ref := cli(t, newEnv(t, dir), "run", "--serial", "--json")
-	if ref.code != app.ExitOK {
-		t.Fatalf("reference: %s%s", ref.stdout, ref.stderr)
-	}
-	broken := cli(t, newEnv(t, dir, "INJECT_FAIL=1"), "run", "--json")
-	if broken.code != app.ExitFail {
-		t.Fatalf("broken run exit %d", broken.code)
-	}
-	rep := runReport(t, broken)
-	if rep.Status != schema.StatusFailed {
-		t.Fatalf("status %s", rep.Status)
-	}
-	cmp := cli(t, newEnv(t, dir), "compare", runReport(t, ref).Name, rep.Name)
-	if cmp.code != app.ExitFail || !strings.Contains(cmp.stdout, "DIFF  lint: status passed vs failed") || !strings.Contains(cmp.stdout, "DIFF: 1 of 4 steps differ") {
-		t.Fatalf("compare: %d\n%s", cmp.code, cmp.stdout)
-	}
-	report := cli(t, newEnv(t, dir), "report")
-	if report.code != app.ExitOK || !strings.Contains(report.stdout, "FAILED lint") || !strings.Contains(report.stdout, "| $ test -z \"$INJECT_FAIL\"") || !strings.Contains(report.stdout, "sum of step walls") {
-		t.Fatalf("report:\n%s%s", report.stdout, report.stderr)
-	}
-}
-
 func TestFailedNeedIsSkippedAndExitIsOne(t *testing.T) {
 	dir := t.TempDir()
 	yml := "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: exit 4\n      - id: b\n        run: echo b\n        needs: [a]\n"
@@ -169,7 +103,7 @@ func TestOnlyRunsTheNamedStepsAndTheirNeeds(t *testing.T) {
 
 func TestPlanPrintsWaves(t *testing.T) {
 	dir := setup(t)
-	r := cli(t, newEnv(t, dir), "plan", "--json")
+	r := cli(t, newEnv(t, dir), "run", "--dry=json")
 	var p struct {
 		Gate  string `json:"gate"`
 		Waves [][]struct {
@@ -180,11 +114,11 @@ func TestPlanPrintsWaves(t *testing.T) {
 		t.Fatal(err)
 	}
 	if p.Gate != "check" || len(p.Waves) != 2 || len(p.Waves[0]) != 3 || p.Waves[1][0].ID != "unit" {
-		t.Fatalf("plan %+v", p)
+		t.Fatalf("dry %+v", p)
 	}
-	text := cli(t, newEnv(t, dir), "plan")
+	text := cli(t, newEnv(t, dir), "run", "--dry")
 	if !strings.Contains(text.stdout, "check: 4 steps in 2 waves") || !strings.Contains(text.stdout, "needs build  locks cache") {
-		t.Fatalf("plan:\n%s", text.stdout)
+		t.Fatalf("dry:\n%s", text.stdout)
 	}
 }
 
@@ -200,7 +134,7 @@ func TestConfigErrorsExitTwoNamingTheFile(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, ".shinsoku")); !os.IsNotExist(err) {
 		t.Fatal("a run folder was created for an invalid file")
 	}
-	for _, args := range [][]string{{"nope"}, {"compare", "one"}, {"run", "--jobs", "0"}} {
+	for _, args := range [][]string{{"nope"}, {"run", "--jobs", "0"}} {
 		if r := cli(t, newEnv(t, dir), args...); r.code != app.ExitUsage {
 			t.Errorf("%v: exit %d", args, r.code)
 		}
@@ -253,7 +187,7 @@ func TestReportsAreKeptPerRun(t *testing.T) {
 	dir := setup(t)
 	env := newEnv(t, dir)
 	for range 2 {
-		if r := cli(t, env, "run", "--serial", "--label", "same"); r.code != app.ExitOK {
+		if r := cli(t, env, "run", "--label", "same"); r.code != app.ExitOK {
 			t.Fatalf("%s%s", r.stdout, r.stderr)
 		}
 	}
@@ -264,6 +198,32 @@ func TestReportsAreKeptPerRun(t *testing.T) {
 	for _, e := range entries {
 		if _, err := os.Stat(filepath.Join(dir, ".shinsoku", "runs", e.Name(), "report.json")); err != nil {
 			t.Errorf("%s: %v", e.Name(), err)
+		}
+	}
+}
+
+func TestInitHintNamesOnlyCommandsAndFlagsThatExist(t *testing.T) {
+	dir := t.TempDir()
+	env := newEnv(t, dir)
+	env.Registry.Sources["fake"] = fakeSource{}
+	r := cli(t, env, "init", "--from", "fake:ci")
+	_, hint, ok := strings.Cut(r.stdout, "next: ")
+	if !ok {
+		t.Fatalf("init printed no next: hint\n%s", r.stdout)
+	}
+	for _, step := range strings.Split(strings.TrimSpace(hint), ", then ") {
+		words := strings.Fields(step)
+		if len(words) < 2 || words[0] != "shinsoku" {
+			t.Fatalf("hint step %q does not start with shinsoku <command>", step)
+		}
+		help := cli(t, env, words[1], "--help")
+		if help.code != app.ExitOK {
+			t.Fatalf("hint names %q, which is not a command: %d %s", words[1], help.code, help.stderr)
+		}
+		for _, w := range words[2:] {
+			if strings.HasPrefix(w, "--") && !strings.Contains(help.stdout, w) {
+				t.Fatalf("hint names the flag %s, which %s does not have", w, words[1])
+			}
 		}
 	}
 }

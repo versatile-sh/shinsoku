@@ -3,7 +3,6 @@ package term
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -112,6 +111,9 @@ func TestChoose(t *testing.T) {
 		{"CI", Request{UI: "tui", StdinTTY: true, StdoutTTY: true, Term: "xterm", CI: true}, UIStream, "CI is set"},
 		{"json", Request{UI: "tui", StdinTTY: true, StdoutTTY: true, Term: "xterm", JSON: true}, UIStream, "--json"},
 	} {
+		if !Available {
+			continue
+		}
 		ui, notice, err := Choose(c.req)
 		if err != nil || ui != c.ui || !strings.Contains(notice, c.notice) || (c.notice == "") != (notice == "") {
 			t.Fatalf("%s: %q %q %v", c.name, ui, notice, err)
@@ -244,7 +246,7 @@ func newHarness(t *testing.T, hook func(tui.Event)) *harness {
 	h := &harness{console: &fakeConsole{w: 80, h: 24}, out: &syncBuffer{}, keys: keys, tick: make(chan time.Time), cancels: make(chan struct{}, 4), done: make(chan error, 1), logDir: t.TempDir()}
 	h.p = New(Config{
 		In: in, Out: h.out, Console: h.console, Now: func() time.Time { return t0.Add(time.Duration(clock.Add(1)) * 100 * time.Millisecond) }, Tick: h.tick,
-		Cancel: func() { h.cancels <- struct{}{} }, Steps: []tui.Planned{{ID: "lint"}, {ID: "test", Split: true}},
+		Cancel: func() { h.cancels <- struct{}{} }, Steps: []tui.Planned{{ID: "lint"}, {ID: "test"}},
 		LogPath: func(id string) string { return filepath.Join(h.logDir, id+".log") },
 	})
 	h.p.hook = hook
@@ -388,42 +390,4 @@ func TestFailedRunStaysOpenUntilQ(t *testing.T) {
 	if !strings.Contains(h.out.String(), "q quits and prints the summary") {
 		t.Fatal("the final state was never drawn")
 	}
-}
-
-func TestSplitterAndNotes(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, nil)
-	s := h.p.Splitter(fakeSplitter{})
-	shards, err := s.Expand(t.Context(), port.Step{ID: "test"})
-	if err != nil || len(shards) != 2 {
-		t.Fatal(shards, err)
-	}
-	if _, err := s.Expand(t.Context(), port.Step{ID: "bad"}); err == nil {
-		t.Fatal("the wrapped error is lost")
-	}
-	if err := s.Check(t.Context(), port.Step{ID: "test"}, nil); err == nil {
-		t.Fatal("check is not forwarded")
-	}
-	fmt.Fprintf(h.p, "split    test  2 shards by gotest\npartial")
-	evs := h.p.drain()
-	if fmt.Sprint(evs) != fmt.Sprint([]tui.Event{tui.Expanded{ID: "test", Shards: []string{"test.1", "test.2"}}, tui.Note{Text: "split    test  2 shards by gotest"}}) {
-		t.Fatalf("events %v", evs)
-	}
-	var replay bytes.Buffer
-	if err := h.p.Replay(&replay); err != nil || replay.String() != "split    test  2 shards by gotest\npartial" {
-		t.Fatalf("replay %q", replay.String())
-	}
-}
-
-type fakeSplitter struct{}
-
-func (fakeSplitter) Expand(_ context.Context, s port.Step) ([]port.Step, error) {
-	if s.ID == "bad" {
-		return nil, errors.New("plan failed")
-	}
-	return []port.Step{{ID: s.ID + ".1", SplitOf: s.ID}, {ID: s.ID + ".2", SplitOf: s.ID}}, nil
-}
-
-func (fakeSplitter) Check(context.Context, port.Step, []schema.StepRun) error {
-	return errors.New("checked")
 }

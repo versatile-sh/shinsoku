@@ -1,0 +1,139 @@
+package plan_test
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/versatile-sh/shinsoku/core/plan"
+	"github.com/versatile-sh/shinsoku/port"
+)
+
+func ws() port.Workspace {
+	return port.Workspace{Manager: "pnpm", Packages: []port.Package{
+		{Name: "@acme/ui", Dir: "packages/ui", Scripts: map[string]string{"build": "tsc", "lint": "eslint ."}},
+		{Name: "docs", Dir: "apps/docs", Scripts: map[string]string{"lint": "eslint ."}},
+		{Name: "web", Dir: "apps/web", Scripts: map[string]string{"build": "next build", "test:unit": "vitest"}, Deps: []string{"@acme/ui"}},
+	}}
+}
+
+func TestExpandMakesOneStepPerPackageWithTheScript(t *testing.T) {
+	g := port.Gate{Name: "check", Steps: []port.Step{
+		{ID: "build", Script: true, Inputs: []string{"src/**", "!src/**/*.md"}, Outputs: []string{"dist/"}, OutputsSet: true},
+		{ID: "lint", Script: true, Needs: []string{"build"}},
+		{ID: "test:unit", Script: true},
+		{ID: "e2e", Run: []string{"playwright test"}, Needs: []string{"build"}},
+	}}
+	out, err := plan.Expand(g, ws())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	byID := map[string]port.Step{}
+	for _, s := range out.Steps {
+		ids = append(ids, s.ID)
+		byID[s.ID] = s
+	}
+	want := []string{"@acme/ui#build", "web#build", "@acme/ui#lint", "docs#lint", "web#test:unit", "e2e"}
+	if !slices.Equal(ids, want) {
+		t.Fatalf("ids %v, want %v", ids, want)
+	}
+	ui := byID["@acme/ui#build"]
+	if ui.Dir != "packages/ui" || ui.Package != "@acme/ui" || ui.Run[0] != "pnpm run build" || ui.Script {
+		t.Errorf("ui build %+v", ui)
+	}
+	if !slices.Equal(ui.Inputs, []string{"packages/ui/src/**", "!packages/ui/src/**/*.md"}) || !slices.Equal(ui.Outputs, []string{"packages/ui/dist/"}) {
+		t.Errorf("ui globs %v %v", ui.Inputs, ui.Outputs)
+	}
+	if got := byID["@acme/ui#lint"].Needs; !slices.Equal(got, []string{"@acme/ui#build"}) {
+		t.Errorf("ui lint needs %v", got)
+	}
+	if got := byID["docs#lint"].Needs; len(got) != 0 {
+		t.Errorf("docs lint needs %v, want none: docs has no build script", got)
+	}
+	if got := byID["e2e"].Needs; !slices.Equal(got, []string{"@acme/ui#build", "web#build"}) {
+		t.Errorf("e2e needs %v", got)
+	}
+	if got := plan.Named(out, "build"); !slices.Equal(got, []string{"@acme/ui#build", "web#build"}) {
+		t.Errorf("Named build %v", got)
+	}
+	if got := plan.Named(out, "web#build"); !slices.Equal(got, []string{"web#build"}) {
+		t.Errorf("Named web#build %v", got)
+	}
+}
+
+func TestWorkspaceInputsDefaultToThePackageAndHonourTurboTokens(t *testing.T) {
+	w := port.Workspace{Manager: "npm", Packages: []port.Package{{
+		Name: "ui", Dir: "packages/ui", Scripts: map[string]string{"build": "x", "docs": "x", "types": "x", "plain": "x"},
+	}}}
+	g := port.Gate{Name: "check", Steps: []port.Step{
+		{ID: "build", Script: true},
+		{ID: "docs", Script: true, Inputs: []string{"$TURBO_DEFAULT$", "!**/*.md"}},
+		{ID: "types", Script: true, Inputs: []string{"$TURBO_ROOT$/tsconfig.base.json"}},
+		{ID: "plain", Script: true, Inputs: []string{"src/**", "!src/**/*.md"}},
+	}}
+	out, err := plan.Expand(g, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]port.Step{}
+	for _, s := range out.Steps {
+		byID[s.ID] = s
+	}
+	if build := byID["ui#build"]; !build.DefaultInputs || build.Inputs != nil {
+		t.Fatalf("no inputs: %+v", build)
+	}
+	if docs := byID["ui#docs"]; !docs.DefaultInputs || !slices.Equal(docs.Inputs, []string{"$TURBO_DEFAULT$", "!packages/ui/**/*.md"}) {
+		t.Fatalf("default token: %+v", docs.Inputs)
+	}
+	if types := byID["ui#types"]; types.DefaultInputs || !slices.Equal(types.Inputs, []string{"tsconfig.base.json"}) {
+		t.Fatalf("root token: %+v", types.Inputs)
+	}
+	if plain := byID["ui#plain"]; plain.DefaultInputs || !slices.Equal(plain.Inputs, []string{"packages/ui/src/**", "!packages/ui/src/**/*.md"}) {
+		t.Fatalf("explicit: %+v", plain.Inputs)
+	}
+	for _, in := range [][]string{{"$TURBO_NOPE$"}, {"../secret"}, {"$TURBO_ROOT$/../secret"}, {"$TURBO_ROOT$/"}} {
+		_, err := plan.Expand(port.Gate{Name: "check", Steps: []port.Step{{ID: "build", Script: true, Inputs: in}}}, w)
+		if err == nil || !strings.Contains(err.Error(), "fix:") || !strings.Contains(err.Error(), in[0]) {
+			t.Errorf("inputs %v: %v", in, err)
+		}
+	}
+	globs, err := plan.AffectInputs(byID["ui#build"])
+	if err != nil || !slices.Equal(globs, []string{"packages/ui/**"}) {
+		t.Fatalf("watch globs %v %v", globs, err)
+	}
+}
+
+func TestExpandQuotesAScriptNameAndUsesTheManager(t *testing.T) {
+	w := port.Workspace{Manager: "berry", Packages: []port.Package{{Name: "a", Dir: "a", Scripts: map[string]string{"go fast": "x"}}}}
+	g := port.Gate{Name: "check", Steps: []port.Step{{ID: "go fast", Script: true}}}
+	if _, err := plan.Expand(g, w); err == nil {
+		t.Fatal("a task id with a space was accepted")
+	}
+	w.Packages[0].Scripts = map[string]string{"build": "x"}
+	out, err := plan.Expand(port.Gate{Name: "check", Steps: []port.Step{{ID: "build", Script: true}}}, w)
+	if err != nil || out.Steps[0].Run[0] != "yarn run build" {
+		t.Fatalf("%v %+v", err, out.Steps)
+	}
+}
+
+func TestExpandWithoutAnyPackageScriptNamesTheFix(t *testing.T) {
+	_, err := plan.Expand(port.Gate{Name: "check", Steps: []port.Step{{ID: "deploy", Script: true}}}, ws())
+	if err == nil || !strings.Contains(err.Error(), "script named deploy") || !strings.Contains(err.Error(), "fix:") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestPackageIDsAreCheckedAsPackageNames(t *testing.T) {
+	bad := []port.Step{
+		{ID: "@a/b/c#build", Package: "@a/b/c", Run: []string{"x"}},
+		{ID: "../x#build", Package: "../x", Run: []string{"x"}},
+		{ID: "a#b c", Package: "a", Run: []string{"x"}},
+		{ID: "b#build", Package: "a", Run: []string{"x"}},
+	}
+	for _, s := range bad {
+		if err := plan.Validate(port.Gate{Name: "check", Steps: []port.Step{s}}); err == nil {
+			t.Errorf("%q accepted", s.ID)
+		}
+	}
+}

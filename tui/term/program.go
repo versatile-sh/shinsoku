@@ -6,11 +6,9 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/versatile-sh/shinsoku/core/sched"
 	"github.com/versatile-sh/shinsoku/core/tui"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/schema"
@@ -82,16 +80,16 @@ func (p *Program) drain() []tui.Event {
 
 // Started records a step start; with Finished it implements sched.Observer.
 func (p *Program) Started(s port.Step) {
-	p.push(tui.Started{ID: s.ID, SplitOf: s.SplitOf, Log: p.cfg.Shown(p.cfg.LogPath(s.ID)), At: p.cfg.Now()})
+	p.push(tui.Started{ID: s.ID, Log: p.cfg.Shown(p.cfg.LogPath(s.ID)), At: p.cfg.Now()})
 }
 
 // Finished records a step end as the run record has it.
 func (p *Program) Finished(r schema.StepRun) {
 	log := ""
-	if r.Status != schema.StatusSkipped || strings.HasSuffix(r.ID, sched.CheckSuffix) {
+	if r.Status != schema.StatusSkipped {
 		log = p.cfg.Shown(p.cfg.LogPath(r.ID))
 	}
-	p.push(tui.Finished{ID: r.ID, SplitOf: r.SplitOf, Log: log, Status: r.Status, Reason: r.Reason, Wall: time.Duration(r.WallMS) * time.Millisecond})
+	p.push(tui.Finished{ID: r.ID, Log: log, Status: r.Status, Reason: r.Reason, Wall: time.Duration(r.WallMS) * time.Millisecond})
 }
 
 // Ended records the end of the run; a passed run closes the view, any other keeps it open until q.
@@ -99,33 +97,7 @@ func (p *Program) Ended(status schema.Status, wall time.Duration) {
 	p.push(tui.Ended{Status: status, Wall: wall})
 }
 
-// Splitter wraps the run's splitter so the view learns the shards of each split step when it is planned.
-func (p *Program) Splitter(inner sched.Splitter) sched.Splitter {
-	return splitter{p: p, inner: inner}
-}
-
-type splitter struct {
-	p     *Program
-	inner sched.Splitter
-}
-
-func (s splitter) Expand(ctx context.Context, step port.Step) ([]port.Step, error) {
-	shards, err := s.inner.Expand(ctx, step)
-	if err == nil {
-		ids := make([]string, len(shards))
-		for i, sh := range shards {
-			ids[i] = sh.ID
-		}
-		s.p.push(tui.Expanded{ID: step.ID, Shards: ids})
-	}
-	return shards, err
-}
-
-func (s splitter) Check(ctx context.Context, step port.Step, shards []schema.StepRun) error {
-	return s.inner.Check(ctx, step, shards)
-}
-
-// Write takes the run's own lines (split plans, notes): the view shows the last one and Replay prints them all later.
+// Write takes the run's own lines: the view shows the last one and Replay prints them all later.
 func (p *Program) Write(b []byte) (int, error) {
 	p.mu.Lock()
 	p.notes.Write(b)

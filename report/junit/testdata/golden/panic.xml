@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<testsuites tests="1" failures="1" errors="0" skipped="0" time="0.004">
-  <testsuite name="example.com/panic" tests="1" failures="1" errors="0" skipped="0" time="0.004">
-    <testcase classname="example.com/panic" name="TestCrash" time="0.002152932">
-      <failure message="panic: boom" type="failure">=== RUN   TestCrash&#xA;panic: boom&#xA;&#xA;goroutine 8 [running]:&#xA;example.com/panic.TestCrash.func1()&#xA;&#x9;example.com/panic/panic_test.go:6 +0x25&#xA;created by example.com/panic.TestCrash in goroutine 7&#xA;&#x9;example.com/panic/panic_test.go:6 +0x1a&#xA;</failure>
-    </testcase>
-  </testsuite>
-</testsuites>

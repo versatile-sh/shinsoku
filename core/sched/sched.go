@@ -1,4 +1,5 @@
-// Package sched runs the steps of a valid gate: at most Jobs at once, within a CPU and memory budget, a step only after its needs passed, never two holders of a lock together.
+// Package sched runs the steps of a valid gate: at most Jobs at once, a step only after its needs passed, never two holders of a lock together.
+// A step starts in one pass with the tasks it lists under With; a group larger than Jobs starts alone.
 package sched
 
 import (
@@ -7,8 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/versatile-sh/shinsoku/core/plan"
-	"github.com/versatile-sh/shinsoku/core/resource"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/schema"
 )
@@ -16,22 +15,8 @@ import (
 // Options says how many steps may run at once and what a failure does.
 type Options struct {
 	Jobs     int
-	Serial   bool
 	FailFast bool
-	Budget   Budget
 }
-
-// Budget limits what the running steps may cost together: CPUs cores and MemKiB of peak memory; zero means no limit.
-// A step with no Estimate counts as 1 core and no memory; one larger than a limit starts only when nothing else runs.
-type Budget struct {
-	CPUs     float64
-	MemKiB   int64
-	Estimate func(id string) (resource.Estimate, bool)
-}
-
-func (b Budget) active() bool { return b.CPUs > 0 || b.MemKiB > 0 }
-
-const bypassPerJob = 2
 
 // Runner executes one step until it ends or ctx is cancelled.
 type Runner func(ctx context.Context, s port.Step) port.Outcome
@@ -42,13 +27,6 @@ type Observer interface {
 	Finished(r schema.StepRun)
 }
 
-// Splitter plans a split step once its needs passed, returning the shards that run in its place, and
-// checks the shards once they all ended; a check error fails the split step.
-type Splitter interface {
-	Expand(ctx context.Context, s port.Step) ([]port.Step, error)
-	Check(ctx context.Context, s port.Step, shards []schema.StepRun) error
-}
-
 // Result is a finished run: its start, wall time, overall status and one record per step in gate order.
 type Result struct {
 	Start  time.Time
@@ -57,72 +35,36 @@ type Result struct {
 	Steps  []schema.StepRun
 }
 
-// Scheduler runs gates with an injected runner and clock; with Split set, a step with a split is planned when it becomes ready.
+// Scheduler runs gates with an injected runner and clock.
 type Scheduler struct {
 	Run      Runner
 	Now      port.Clock
 	Observer Observer
-	Split    Splitter
 }
-
-// PlanReason is the reason a split step fails with when it cannot be planned once ready, in either mode.
-func PlanReason(err error) string { return fmt.Sprintf("plan: %v", err) }
-
-// CheckSuffix names the record of a split step whose completeness check failed: test#check.
-const CheckSuffix = "#check"
-
-type jobKind int
-
-const (
-	jobStep jobKind = iota
-	jobExpand
-	jobCheck
-)
 
 type finished struct {
 	id      string
-	kind    jobKind
 	outcome port.Outcome
 	start   time.Time
 	end     time.Time
-	shards  []port.Step
-	err     error
-}
-
-type group struct {
-	shards   []string
-	checking bool
-	failure  *schema.StepRun
 }
 
 type state struct {
 	order    []port.Step
-	listing  []string
 	position map[string]int
 	records  []*schema.StepRun
 	started  []bool
-	groups   map[string]*group
 	locks    map[string]bool
 	running  int
 	start    time.Time
-	since    map[string]int
-	tick     int
-	bypass   map[string]int
-	used     resource.Estimate
-	cost     map[string]resource.Estimate
 }
 
 // Execute runs every step of g; a failure skips its dependents, and with FailFast or a cancelled ctx it stops the rest.
 func (s Scheduler) Execute(ctx context.Context, g port.Gate, opt Options) Result {
-	order := g.Steps
 	jobs := max(1, opt.Jobs)
-	if opt.Serial {
-		order = plan.Order(g)
-		jobs = 1
-	}
-	st := &state{order: slices.Clone(order), records: make([]*schema.StepRun, len(order)), started: make([]bool, len(order)), groups: map[string]*group{}, locks: map[string]bool{}, start: s.Now(), since: map[string]int{}, bypass: map[string]int{}, cost: map[string]resource.Estimate{}}
-	for _, step := range g.Steps {
-		st.listing = append(st.listing, step.ID)
+	st := &state{
+		order: slices.Clone(g.Steps), records: make([]*schema.StepRun, len(g.Steps)), started: make([]bool, len(g.Steps)),
+		locks: map[string]bool{}, start: s.Now(),
 	}
 	st.index()
 	runCtx, cancel := context.WithCancel(ctx)
@@ -134,14 +76,7 @@ func (s Scheduler) Execute(ctx context.Context, g port.Gate, opt Options) Result
 			stopping = true
 		}
 		s.settle(st, stopping)
-		s.checks(runCtx, st, done)
-		if opt.Budget.active() {
-			if !stopping {
-				s.admit(runCtx, st, opt.Budget, jobs, done)
-			}
-		} else {
-			s.startInOrder(runCtx, st, jobs, stopping, done)
-		}
+		s.startInOrder(runCtx, st, jobs, stopping, done)
 		if st.running == 0 {
 			if st.pending() == 0 {
 				break
@@ -152,7 +87,7 @@ func (s Scheduler) Execute(ctx context.Context, g port.Gate, opt Options) Result
 		select {
 		case f := <-done:
 			st.running--
-			if failed := s.finish(st, f, stopping); failed && opt.FailFast && !stopping {
+			if failed := s.finish(st, f); failed && opt.FailFast && !stopping {
 				stopping = true
 				cancel()
 			}
@@ -164,198 +99,56 @@ func (s Scheduler) Execute(ctx context.Context, g port.Gate, opt Options) Result
 }
 
 func (s Scheduler) startInOrder(ctx context.Context, st *state, jobs int, stopping bool, done chan<- finished) {
-	for i := 0; i < len(st.order) && st.running < jobs && !stopping; i++ {
+	for i := 0; i < len(st.order) && !stopping; i++ {
 		step := st.order[i]
 		if st.started[i] || st.records[i] != nil || !st.ready(step) || st.locked(step) {
 			continue
 		}
-		st.started[i] = true
-		st.hold(step, true)
-		st.running++
-		if step.Split != nil && s.Split != nil {
-			go s.expand(ctx, step, done)
+		group := st.group(i)
+		if st.running > 0 && st.running+len(group) > jobs {
 			continue
 		}
-		if s.Observer != nil {
-			s.Observer.Started(step)
-		}
-		go s.launch(ctx, step, done)
-	}
-}
-
-func (s Scheduler) admit(ctx context.Context, st *state, b Budget, jobs int, done chan<- finished) {
-	var cands []int
-	for i, step := range st.order {
-		if st.started[i] || st.records[i] != nil || !st.ready(step) {
-			continue
-		}
-		if _, ok := st.since[step.ID]; !ok {
-			st.tick++
-			st.since[step.ID] = st.tick
-		}
-		cands = append(cands, i)
-	}
-	slices.SortStableFunc(cands, func(a, c int) int { return st.since[st.order[a].ID] - st.since[st.order[c].ID] })
-	head := -1
-	for _, i := range cands {
-		step := st.order[i]
-		if st.running >= jobs {
-			return
-		}
-		if st.locked(step) {
-			continue
-		}
-		expands := step.Split != nil && s.Split != nil
-		need, ok := st.admission(step, b, expands)
-		if !ok {
-			if head < 0 {
-				head = i
-			}
-			continue
-		}
-		if head >= 0 {
-			if st.bypass[st.order[head].ID] >= bypassPerJob*jobs {
+		for _, j := range group {
+			member := st.order[j]
+			if st.locked(member) {
 				continue
 			}
-			st.bypass[st.order[head].ID]++
+			st.started[j] = true
+			st.hold(member, true)
+			st.running++
+			if s.Observer != nil {
+				s.Observer.Started(member)
+			}
+			go s.launch(ctx, member, done)
 		}
-		st.started[i] = true
-		st.hold(step, true)
-		st.running++
-		if expands {
-			go s.expand(ctx, step, done)
-			continue
-		}
-		if b.active() {
-			st.cost[step.ID] = need
-			st.used.CPUs += need.CPUs
-			st.used.MemKiB += need.MemKiB
-		}
-		if s.Observer != nil {
-			s.Observer.Started(step)
-		}
-		go s.launch(ctx, step, done)
 	}
 }
 
-func (st *state) admission(step port.Step, b Budget, expands bool) (resource.Estimate, bool) {
-	if !b.active() || expands {
-		return resource.Estimate{}, true
-	}
-	est := resource.Estimate{CPUs: 1}
-	if b.Estimate != nil {
-		if e, ok := b.Estimate(step.ID); ok {
-			est = e
+func (st *state) group(first int) []int {
+	out := []int{first}
+	for k := 0; k < len(out); k++ {
+		for _, w := range st.order[out[k]].With {
+			j := st.position[w]
+			if slices.Contains(out, j) || st.started[j] || st.records[j] != nil || !st.ready(st.order[j]) {
+				continue
+			}
+			out = append(out, j)
 		}
 	}
-	const slack = 1e-9
-	if (b.CPUs > 0 && est.CPUs > b.CPUs+slack) || (b.MemKiB > 0 && est.MemKiB > b.MemKiB) {
-		return est, st.running == 0
-	}
-	fitsCPU := b.CPUs <= 0 || st.used.CPUs+est.CPUs <= b.CPUs+slack
-	fitsMem := b.MemKiB <= 0 || st.used.MemKiB+est.MemKiB <= b.MemKiB
-	return est, fitsCPU && fitsMem
+	slices.Sort(out)
+	return out
 }
 
-func (s Scheduler) finish(st *state, f finished, stopping bool) bool {
+func (s Scheduler) finish(st *state, f finished) bool {
 	i := st.position[f.id]
 	step := st.order[i]
-	if f.kind != jobCheck {
-		st.hold(step, false)
-	}
-	if need, ok := st.cost[f.id]; ok && f.kind == jobStep {
-		st.used.CPUs -= need.CPUs
-		st.used.MemKiB -= need.MemKiB
-		delete(st.cost, f.id)
-	}
-	switch f.kind {
-	case jobExpand:
-		if f.err == nil && len(f.shards) > 0 {
-			st.splice(i, f.shards)
-			return false
-		}
-		rec := base(step)
-		rec.Status, rec.Reason = schema.StatusFailed, PlanReason(f.err)
-		if f.err == nil {
-			rec.Reason = "plan: the splitter returned no shard"
-		}
-		if stopping {
-			rec.Status, rec.Reason, rec.Stopped = schema.StatusSkipped, "the run stopped before it started", true
-		}
-		st.records[i] = &rec
-		s.observe(rec)
-		return rec.Status != schema.StatusPassed && !stopping
-	case jobCheck:
-		rec := base(step)
-		rec.Status = groupStatus(st, st.groups[f.id])
-		if f.err != nil && rec.Status == schema.StatusPassed {
-			rec.Status, rec.Reason = schema.StatusFailed, f.err.Error()
-			fail := base(step)
-			fail.ID, fail.Run, fail.Splitter = step.ID+CheckSuffix, []string{"shinsoku: completeness check of " + step.ID}, ""
-			fail.Status, fail.Reason = schema.StatusFailed, "completeness check failed: "+f.err.Error()
-			st.groups[f.id].failure = &fail
-			s.observe(fail)
-		}
-		st.records[i] = &rec
-		return f.err != nil
-	default:
-		rec := record(step, f, st.start)
-		st.records[i] = &rec
-		s.observe(rec)
-		return rec.Status != schema.StatusPassed
-	}
-}
-
-func groupStatus(st *state, g *group) schema.Status {
-	if slices.ContainsFunc(g.shards, func(id string) bool { return st.records[st.position[id]].Status == schema.StatusTimedOut }) {
-		return schema.StatusTimedOut
-	}
-	for _, id := range g.shards {
-		if r := st.records[st.position[id]]; r.Status != schema.StatusPassed {
-			if r.Status == schema.StatusSkipped {
-				return schema.StatusSkipped
-			}
-			return schema.StatusFailed
-		}
-	}
-	return schema.StatusPassed
-}
-
-func (s Scheduler) observe(rec schema.StepRun) {
+	st.hold(step, false)
+	rec := record(step, f, st.start)
+	st.records[i] = &rec
 	if s.Observer != nil {
 		s.Observer.Finished(rec)
 	}
-}
-
-func (s Scheduler) checks(ctx context.Context, st *state, done chan<- finished) {
-	for id, g := range st.groups {
-		if g.checking {
-			continue
-		}
-		var shards []schema.StepRun
-		for _, sid := range g.shards {
-			if r := st.records[st.position[sid]]; r != nil {
-				shards = append(shards, *r)
-			}
-		}
-		if len(shards) < len(g.shards) {
-			continue
-		}
-		g.checking = true
-		step := st.order[st.position[id]]
-		st.running++
-		go func() {
-			start := s.Now()
-			err := s.Split.Check(ctx, step, shards)
-			done <- finished{id: id, kind: jobCheck, err: err, start: start, end: s.Now()}
-		}()
-	}
-}
-
-func (s Scheduler) expand(ctx context.Context, step port.Step, done chan<- finished) {
-	start := s.Now()
-	shards, err := s.Split.Expand(ctx, step)
-	done <- finished{id: step.ID, kind: jobExpand, shards: shards, err: err, start: start, end: s.Now()}
+	return rec.Status != schema.StatusPassed
 }
 
 func (s Scheduler) launch(ctx context.Context, step port.Step, done chan<- finished) {
@@ -369,21 +162,6 @@ func (st *state) index() {
 	for i, step := range st.order {
 		st.position[step.ID] = i
 	}
-}
-
-func (st *state) splice(i int, shards []port.Step) {
-	id := st.order[i].ID
-	ids := make([]string, len(shards))
-	for k, sh := range shards {
-		ids[k] = sh.ID
-	}
-	st.order = slices.Concat(st.order[:i+1], shards, st.order[i+1:])
-	st.records = slices.Concat(st.records[:i+1], make([]*schema.StepRun, len(shards)), st.records[i+1:])
-	st.started = slices.Concat(st.started[:i+1], make([]bool, len(shards)), st.started[i+1:])
-	at := slices.Index(st.listing, id)
-	st.listing = slices.Concat(st.listing[:at+1], ids, st.listing[at+1:])
-	st.groups[id] = &group{shards: ids}
-	st.index()
 }
 
 func (s Scheduler) settle(st *state, stopping bool) {
@@ -403,7 +181,9 @@ func (s Scheduler) settle(st *state, stopping bool) {
 			rec := base(step)
 			rec.Status, rec.Reason, rec.Stopped = schema.StatusSkipped, reason, stopped
 			st.records[i] = &rec
-			s.observe(rec)
+			if s.Observer != nil {
+				s.Observer.Finished(rec)
+			}
 			changed = true
 		}
 	}
@@ -412,26 +192,15 @@ func (s Scheduler) settle(st *state, stopping bool) {
 func (s Scheduler) result(st *state, interrupted bool) Result {
 	end := s.Now()
 	res := Result{Start: st.start, Wall: end.Sub(st.start), Status: schema.StatusPassed}
-	for _, r := range st.records {
+	for _, step := range st.order {
+		r := st.records[st.position[step.ID]]
 		if r.Status != schema.StatusPassed {
 			res.Status = schema.StatusFailed
 		}
+		res.Steps = append(res.Steps, *r)
 	}
 	if interrupted {
 		res.Status = schema.StatusCancelled
-	}
-	last := map[string]string{}
-	for id, g := range st.groups {
-		last[g.shards[len(g.shards)-1]] = id
-	}
-	for _, id := range st.listing {
-		if _, expanded := st.groups[id]; expanded {
-			continue
-		}
-		res.Steps = append(res.Steps, *st.records[st.position[id]])
-		if g, ok := st.groups[last[id]]; ok && g.failure != nil {
-			res.Steps = append(res.Steps, *g.failure)
-		}
 	}
 	return res
 }
@@ -495,11 +264,7 @@ func record(step port.Step, f finished, runStart time.Time) schema.StepRun {
 }
 
 func base(step port.Step) schema.StepRun {
-	rec := schema.StepRun{ID: step.ID, Run: step.Run, Dir: step.Dir, Needs: step.Needs, Locks: step.Locks, ExitCode: schema.NoExit, Isolate: step.Isolate, SplitOf: step.SplitOf, Splitter: step.Splitter, EstimateMS: step.Estimate.Milliseconds()}
-	if step.Split != nil {
-		rec.SplitOf, rec.Splitter = step.ID, step.Split.By
-	}
-	return rec
+	return schema.StepRun{ID: step.ID, Run: step.Run, Dir: step.Dir, Needs: step.Needs, Locks: step.Locks, ExitCode: schema.NoExit, Isolate: step.Isolate}
 }
 
 func verb(s schema.Status) string {

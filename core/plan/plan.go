@@ -1,10 +1,9 @@
-// Package plan validates a gate and orders its steps: topological waves, a stable serial order and the selection of steps.
+// Package plan validates a gate and orders its steps into topological waves.
 package plan
 
 import (
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -14,20 +13,50 @@ import (
 
 const globFix = "write a path relative to the project root, such as src/** or **/*.go, with every [ closed"
 
-var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:._#-]*$`)
-
-// ValidateFile is Validate for a gate as a configuration file writes it: trust, when set, is at least 1 and no id holds a '#',
-// the mark of a shard; trustSet says the file had a trust entry.
-func ValidateFile(g port.Gate, trustSet bool) error {
-	if trustSet && g.Trust < 1 {
-		return invalid(g.Name, "", fmt.Sprintf("has trust agreements %d", g.Trust), "set trust: {agreements: 30}, at least 1, or remove trust to never narrow")
-	}
-	for _, s := range g.Steps {
-		if strings.Contains(s.ID, "#") {
-			return invalid(g.Name, s.ID, "has a '#' in its id", "remove it; '#' is reserved for the shards of a split step")
+func validID(id string) bool {
+	for i := range len(id) {
+		c := id[i]
+		alnum := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+		if !alnum && (i == 0 || !strings.ContainsRune(":._#-", rune(c))) {
+			return false
 		}
 	}
-	return Validate(g)
+	return id != ""
+}
+
+func validStepID(s port.Step) bool {
+	if s.Package == "" {
+		return validID(s.ID) && !strings.Contains(s.ID, "..")
+	}
+	task, ok := strings.CutPrefix(s.ID, s.Package+"#")
+	return ok && validPackage(s.Package) && validID(task) && !strings.Contains(task, "..")
+}
+
+func validPackage(name string) bool {
+	for _, seg := range strings.Split(strings.TrimPrefix(name, "@"), "/") {
+		if seg == "" || seg[0] == '.' || strings.ContainsFunc(seg, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._~-", r))
+		}) {
+			return false
+		}
+	}
+	return strings.Count(name, "/") <= 1
+}
+
+// ValidateFile is Validate for a gate as a configuration file writes it: no id holds a '#', and a need on a
+// workspace package (^task or package#task) is left for Expand, which knows the packages and checks persistent needs.
+func ValidateFile(g port.Gate) error {
+	local := g
+	local.Steps = make([]port.Step, len(g.Steps))
+	for i, s := range g.Steps {
+		if strings.Contains(s.ID, "#") {
+			return invalid(g.Name, s.ID, "has a '#' in its id", "remove it; an id is a single task name")
+		}
+		s.Needs = slices.DeleteFunc(slices.Clone(s.Needs), WorkspaceNeed)
+		s.With = slices.DeleteFunc(slices.Clone(s.With), WorkspaceNeed)
+		local.Steps[i] = s
+	}
+	return validate(local, !slices.ContainsFunc(g.Steps, func(s port.Step) bool { return s.Script }))
 }
 
 // MergeEnv returns the env of a step under the env of its gate: the step's value wins.
@@ -41,7 +70,9 @@ func MergeEnv(gate, step map[string]string) map[string]string {
 }
 
 // Validate rejects a gate with no steps, a bad or duplicate id, an empty command, an unknown need, a bad lock or a cycle.
-func Validate(g port.Gate) error {
+func Validate(g port.Gate) error { return validate(g, true) }
+
+func validate(g port.Gate, persistentNeeds bool) error {
 	if len(g.Steps) == 0 {
 		return invalid(g.Name, "", "has no steps", "add at least one step under steps:")
 	}
@@ -60,11 +91,23 @@ func Validate(g port.Gate) error {
 	}
 	for _, s := range g.Steps {
 		for _, n := range s.Needs {
-			if _, ok := index[n]; !ok {
+			j, ok := index[n]
+			if !ok {
 				return invalid(g.Name, s.ID, fmt.Sprintf("needs %q, which is not a step of this gate", n), "use one of: "+strings.Join(ids(g.Steps), ", "))
 			}
 			if n == s.ID {
 				return invalid(g.Name, s.ID, "needs itself", "remove it from its own needs")
+			}
+			if persistentNeeds && g.Steps[j].Persistent {
+				return invalid(g.Name, s.ID, fmt.Sprintf("needs %q, a persistent task, which never ends", n), "remove the need; to start them together, list it under with: of the persistent task")
+			}
+		}
+		for _, w := range s.With {
+			if _, ok := index[w]; !ok {
+				return invalid(g.Name, s.ID, fmt.Sprintf("has with %q, which is not a step of this gate", w), "use one of: "+strings.Join(ids(g.Steps), ", "))
+			}
+			if w == s.ID {
+				return invalid(g.Name, s.ID, "has itself under with", "remove it from its own with")
 			}
 		}
 	}
@@ -75,10 +118,10 @@ func Validate(g port.Gate) error {
 }
 
 func validateStep(gate string, s port.Step) error {
-	if !idPattern.MatchString(s.ID) || strings.Contains(s.ID, "..") {
+	if !validStepID(s) {
 		return invalid(gate, s.ID, "has an invalid id", "use letters, digits, '.', '_', ':' and '-', starting with a letter or digit")
 	}
-	if len(s.Run) == 0 {
+	if len(s.Run) == 0 && !s.Script {
 		return invalid(gate, s.ID, "has nothing to run", "set run: to a command or a list of commands")
 	}
 	for _, c := range s.Run {
@@ -91,6 +134,12 @@ func validateStep(gate string, s port.Step) error {
 			return invalid(gate, s.ID, "has an empty lock name", "name every lock")
 		}
 	}
+	if s.Interactive && !s.Persistent {
+		return invalid(gate, s.ID, "is interactive and not persistent", "set persistent: true, or remove interactive")
+	}
+	if s.Interruptible && !s.Persistent {
+		return invalid(gate, s.ID, "is interruptible and not persistent", "set persistent: true, or remove interruptible")
+	}
 	if s.Timeout < 0 {
 		return invalid(gate, s.ID, "has a negative timeout", "use a positive duration such as 30m")
 	}
@@ -100,27 +149,12 @@ func validateStep(gate string, s port.Step) error {
 	if s.Isolate != "" && s.Isolate != port.IsolateWorktree {
 		return invalid(gate, s.ID, fmt.Sprintf("has isolate %q", s.Isolate), "use isolate: worktree, or remove it")
 	}
-	if _, err := affect.Compile(s.Inputs); err != nil {
+	globs, err := AffectInputs(s)
+	if err != nil {
+		return invalid(gate, s.ID, "has inputs "+err.Error(), "use $TURBO_DEFAULT$, $TURBO_ROOT$/ followed by a glob, or a glob relative to the package")
+	}
+	if _, err := affect.Compile(globs); err != nil {
 		return invalid(gate, s.ID, "has a bad inputs "+err.Error(), globFix)
-	}
-	if s.Select != nil && strings.TrimSpace(s.Select.By) == "" {
-		return invalid(gate, s.ID, "has a select without by", "name the selector, for example select: gotest")
-	}
-	if s.Split != nil {
-		return validateSplit(gate, s)
-	}
-	return nil
-}
-
-func validateSplit(gate string, s port.Step) error {
-	sp := s.Split
-	switch {
-	case strings.TrimSpace(sp.By) == "":
-		return invalid(gate, s.ID, "has a split without by", "name the splitter, for example by: gotest")
-	case sp.Target < 0 || sp.Shards < 0:
-		return invalid(gate, s.ID, "has a negative split target or shard count", "use a positive target such as 2m or a shard count such as 8")
-	case (sp.Target > 0) == (sp.Shards > 0):
-		return invalid(gate, s.ID, "has a split that needs exactly one of target and shards", "set target: 2m or shards: 8")
 	}
 	return nil
 }
@@ -207,7 +241,7 @@ func Order(g port.Gate) []port.Step {
 	return out
 }
 
-// Select keeps the steps named in only and every step they need, transitively, in file order; an empty only keeps the gate.
+// Select keeps the steps named in only and every step they need or start with them, transitively, in file order; an empty only keeps the gate.
 func Select(g port.Gate, only []string) (port.Gate, error) {
 	if len(only) == 0 {
 		return g, nil
@@ -220,7 +254,7 @@ func Select(g port.Gate, only []string) (port.Gate, error) {
 			return
 		}
 		keep[id] = true
-		for _, n := range byID[id].Needs {
+		for _, n := range slices.Concat(byID[id].Needs, byID[id].With) {
 			add(n)
 		}
 	}
@@ -255,6 +289,7 @@ func Only(g port.Gate, only []string) (port.Gate, error) {
 			continue
 		}
 		s.Needs = slices.DeleteFunc(slices.Clone(s.Needs), func(n string) bool { return !slices.Contains(only, n) })
+		s.With = slices.DeleteFunc(slices.Clone(s.With), func(n string) bool { return !slices.Contains(only, n) })
 		out.Steps = append(out.Steps, s)
 	}
 	return out, nil
@@ -301,3 +336,14 @@ func (e Error) Error() string { return string(e) }
 
 // Is makes errors.Is(err, port.ErrInvalid) true.
 func (e Error) Is(target error) bool { return target == port.ErrInvalid }
+
+// Persistent returns how many steps of g never end on their own.
+func Persistent(g port.Gate) int {
+	n := 0
+	for _, s := range g.Steps {
+		if s.Persistent {
+			n++
+		}
+	}
+	return n
+}

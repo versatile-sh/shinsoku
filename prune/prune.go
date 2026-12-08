@@ -70,12 +70,16 @@ func Prune(ctx context.Context, r golist.Runner, o Options) (Result, error) {
 	if err := check(o); err != nil {
 		return Result{}, err
 	}
-	src, err := os.OpenRoot(o.Root)
+	root, err := filepath.EvalSymlinks(o.Root)
+	if err != nil {
+		return Result{}, err
+	}
+	src, err := os.OpenRoot(root)
 	if err != nil {
 		return Result{}, err
 	}
 	defer src.Close()
-	c := &collector{root: o.Root, src: src, files: map[string]bool{}, trees: map[string]bool{}, pkgs: map[string]bool{}}
+	c := &collector{root: root, src: src, files: map[string]bool{}, trees: map[string]bool{}, pkgs: map[string]bool{}}
 	for _, t := range o.Tasks {
 		if err := c.task(ctx, r, t); err != nil {
 			return Result{}, fmt.Errorf("task %q: %w", t.ID, err)
@@ -117,17 +121,24 @@ func check(o Options) error {
 	case len(o.Tasks) == 0:
 		return fmt.Errorf("%w: no task to prune for (fix: name at least one task)", ErrInvalid)
 	}
-	entries, err := os.ReadDir(o.Out)
-	if err != nil && !errors.Is(err, iofs.ErrNotExist) {
+	if err := checkOut(o.Out); err != nil {
 		return err
-	}
-	if len(entries) > 0 {
-		return fmt.Errorf("%w: %s is not empty (fix: remove it or pick another --out)", ErrInvalid, o.Out)
 	}
 	for _, t := range o.Tasks {
 		if len(t.Packages) == 0 {
 			return fmt.Errorf("%w: task %q covers no Go package (fix: give it package patterns)", ErrInvalid, t.ID)
 		}
+	}
+	return nil
+}
+
+func checkOut(out string) error {
+	entries, err := os.ReadDir(out)
+	if err != nil && !errors.Is(err, iofs.ErrNotExist) {
+		return err
+	}
+	if len(entries) > 0 {
+		return fmt.Errorf("%w: %s is not empty (fix: remove it or pick another --out)", ErrInvalid, out)
 	}
 	return nil
 }
