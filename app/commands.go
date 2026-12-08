@@ -147,6 +147,7 @@ type runSpec struct {
 	gate       port.Gate
 	jobs       int
 	failFast   bool
+	always     bool
 	keepTmp    bool
 	label      string
 	asJSON     bool
@@ -224,7 +225,7 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 			Observer: liveLines{inner: cacheObserver{inner: textreport.Live{W: live, Log: func(id string) string { return shown(runner.log(id)) }}, rc: runner.cache, w: live}, w: live, flag: spec.logs, per: perTaskLogs(g), served: runner.cache.plannedServed, key: runner.cache.keyOf},
 			Run:      runner.run,
 		}
-		opts := sched.Options{Jobs: jobs, FailFast: spec.failFast}
+		opts := sched.Options{Jobs: jobs, FailFast: spec.failFast, Always: spec.always}
 		var res sched.Result
 		if spec.ui == term.UITUI {
 			res = runInTerminal(ctx, env, s, g, opts, live, liveOut(spec.asJSON, stdout, stderr), term.Config{Color: useColor(env), RunPath: shown(dir.Path), LogPath: runner.log, Shown: shown})

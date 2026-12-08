@@ -49,7 +49,7 @@ var runCommand = command{
 		{[]string{"remote-timeout"}, "<duration>", "bound of every remote request (default 30s); a remote failure never fails the run"},
 		cacheDirRunOption,
 		{[]string{"concurrency", "jobs"}, "<n|N%>", "tasks running at once (default half the CPUs); 1 runs one at a time"},
-		{[]string{"continue"}, "[=false]", "keep going after a failure, skipping only the tasks that need it (default true);\n--continue=false stops everything at the first failure"},
+		{[]string{"continue"}, "[=false]", "keep going after a failure, skipping only the tasks that need it (default true, also dependencies-successful);\n--continue=false (or never) stops everything at the first failure; --continue=always runs even the tasks whose needs failed"},
 		{[]string{"fail-fast"}, "", "same as --continue=false"},
 		{[]string{"only"}, "", "run only the tasks named, not the tasks they depend on"},
 		filterOption,
@@ -216,7 +216,7 @@ func (d dryValue) Set(v string) error {
 
 func (dryValue) IsBoolFlag() bool { return true }
 
-type continueValue struct{ failFast *bool }
+type continueValue struct{ failFast, always *bool }
 
 func (c continueValue) String() string {
 	if c.failFast != nil && *c.failFast {
@@ -228,13 +228,13 @@ func (c continueValue) String() string {
 func (c continueValue) Set(v string) error {
 	switch v {
 	case "true", "dependencies-successful":
-		*c.failFast = false
+		*c.failFast, *c.always = false, false
 	case "false", "never":
-		*c.failFast = true
+		*c.failFast, *c.always = true, false
 	case "always":
-		return errors.New("--continue=always would run a task after a task it needs failed, which shinsoku never does; --continue skips only those tasks")
+		*c.failFast, *c.always = false, true
 	default:
-		return fmt.Errorf("--continue takes true or false, not %q", v)
+		return fmt.Errorf("--continue takes true, false, never, dependencies-successful or always, not %q", v)
 	}
 	return nil
 }

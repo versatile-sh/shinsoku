@@ -30,6 +30,7 @@ type runOptions struct {
 	noCache    bool
 	jobs       int
 	failFast   bool
+	always     bool
 	only       bool
 	filters    []string
 	affected   bool
@@ -79,7 +80,7 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	jobs := defaultConcurrency(cpus)
 	fs.StringVar(&jobs, "concurrency", jobs, "")
 	fs.StringVar(&jobs, "jobs", jobs, "")
-	fs.Var(continueValue{failFast: &o.failFast}, "continue", "")
+	fs.Var(continueValue{failFast: &o.failFast, always: &o.always}, "continue", "")
 	fs.BoolVar(&o.failFast, "fail-fast", false, "")
 	fs.BoolVar(&o.only, "only", false, "")
 	fs.Var(filterValue{list: &o.filters}, "filter", "")
@@ -219,7 +220,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	}
 	defer stopProxy()
 	spec := runSpec{
-		gate: scoped, jobs: o.jobs, failFast: o.failFast, keepTmp: o.keepTmp, label: o.label, asJSON: o.asJSON,
+		gate: scoped, jobs: o.jobs, failFast: o.failFast, always: o.always, keepTmp: o.keepTmp, label: o.label, asJSON: o.asJSON,
 		allowDirty: o.allowDirty, executor: executor, logs: o.explicitLogs(), summarize: o.summarize, cache: cached, affected: why,
 	}
 	spec.ui = chooseUI(env, o, cfg, stderr)

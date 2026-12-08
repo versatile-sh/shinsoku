@@ -126,7 +126,7 @@ shinsoku <command> [flags]
 | `--force` | Run every task and write the cache. Do not read it. |
 | `--no-cache` | Neither read nor write the cache. |
 | `--concurrency`, `--jobs` | How many tasks run at once. A percentage is of the machine's CPUs (`50%`). |
-| `--continue`, `--fail-fast` | Keep going after a failure, or stop. `--continue` is the default. |
+| `--continue[=true\|false\|always]`, `--fail-fast` | Keep going after a failure, skipping the tasks that need it (default; also `dependencies-successful`), or stop (`false`, `never`, `--fail-fast`). `always` also runs the tasks whose needs failed or timed out; a stopped run still starts nothing new. |
 | `--output-logs full\|errors-only\|none` | Which live lines to print. |
 | `--summarize` | Point at the run directory at the end. |
 | `--ui tui\|stream` | An interactive view, or one line per start and end. |
