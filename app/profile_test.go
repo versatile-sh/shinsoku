@@ -101,7 +101,7 @@ func TestADefaultProfileLeavesTheTreeClean(t *testing.T) {
 }
 
 func TestADefaultProfileLeavesTheInputsAlone(t *testing.T) {
-	p := newCacheProject(t, "", map[string]string{"src/a": "a", "shinsoku.json": `{"tasks": {"t": {"command": "true", "inputs": ["**"]}}}`})
+	p := newCacheProject(t, "", map[string]string{"src/a": "a", "shinsoku.json": `{"cache": {"agreements": 1}, "tasks": {"t": {"command": "true", "inputs": ["**"]}}}`})
 	if err := os.Remove(filepath.Join(p.dir, "shinsoku.yml")); err != nil {
 		t.Fatal(err)
 	}
