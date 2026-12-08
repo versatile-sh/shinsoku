@@ -135,8 +135,6 @@ func TestEncodeRefusesSeveralGates(t *testing.T) {
 
 func TestParseRefusesWhatHasNoMeaningHere(t *testing.T) {
 	cases := map[string]struct{ file, want string }{
-		"workspace dependency":  {`{"tasks": {"b": {"command": "x"}, "t": {"command": "y", "dependsOn": ["^b"]}}}`, `"^" means the task in the workspace packages`},
-		"package#task":          {`{"tasks": {"t": {"command": "y", "dependsOn": ["web#build"]}}}`, `"package#task" names a task of a workspace package`},
 		"turbo env list":        {`{"tasks": {"t": {"command": "y", "env": ["API_URL"]}}}`, `task "t" env is a list of names, as in turbo.json`},
 		"turbo globalEnv list":  {`{"globalEnv": ["CI"], "tasks": {"t": {"command": "y"}}}`, `globalEnv is a list of names`},
 		"both envs":             {`{"globalEnv": {}, "env": {}, "tasks": {"t": {"command": "y"}}}`, "both globalEnv and env are set"},

@@ -55,12 +55,23 @@ func loadConfig(env Env) (port.Config, error) {
 
 func expandWorkspace(env Env, cfg port.Config, file string) (port.Config, error) {
 	var script string
+	refs := false
 	for _, g := range cfg.Gates {
 		if i := slices.IndexFunc(g.Steps, func(s port.Step) bool { return s.Script }); i >= 0 && script == "" {
 			script = g.Steps[i].ID
 		}
+		refs = refs || slices.ContainsFunc(g.Steps, func(s port.Step) bool { return slices.ContainsFunc(s.Needs, plan.WorkspaceNeed) })
 	}
 	if script == "" {
+		if !refs {
+			return cfg, nil
+		}
+		for i, g := range cfg.Gates {
+			if _, err := plan.Expand(g, port.Workspace{}); err != nil {
+				return port.Config{}, fmt.Errorf("%s: %w", file, err)
+			}
+			cfg.Gates[i] = g
+		}
 		return cfg, nil
 	}
 	w, ok, err := env.Registry.Workspace.Workspace(env.Dir)
