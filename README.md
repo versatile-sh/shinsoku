@@ -107,6 +107,7 @@ shinsoku <command> [flags]
 | `graph [--packages]` | The task graph as DOT, Mermaid or JSON. `--packages` adds Go packages and their imports. |
 | `watch [task...]` | Reruns the tasks a file change reaches, until Ctrl-C. |
 | `prune <package pattern...>` | A copy of the repository with only what those Go packages need. |
+| `microfrontends [--json]` | The routing table of the workspace's `microfrontends.json`. See [Microfrontends](#microfrontends). |
 | `daemon [status\|stop] [--idle d]` | Watches the project tree so a run whose every task is served skips the scan. Opt in, Linux. |
 | `version`, `help` | The version, and the command list. |
 
@@ -245,6 +246,7 @@ A stored entry keeps the end of the log of the run that made it (up to 4 MiB) an
 | `turbo watch` | `shinsoku watch` |
 | `turbo prune` | `shinsoku prune <package pattern...>` |
 | `turbo run --dry` | `shinsoku run --dry` |
+| `turbo dev` with a `microfrontends.json` | `shinsoku run dev`: the same local proxy, [Microfrontends](#microfrontends) |
 | `turbo run --filter`, `turbo ls --filter` | `shinsoku run --filter`, `ls`, `graph` and `prune --filter`: [Filtering packages](#filter) |
 
 `shinsoku.json` reads the task fields Turborepo uses (`command`, `dependsOn`, `inputs`, `outputs`, `env`, `cache`) and adds `go`.
@@ -302,6 +304,43 @@ A rename counts both paths. A changed file reaches the package whose directory h
 `--affected` is `--filter=...[main...HEAD]` plus the staged, unstaged and untracked files: the packages with changes and the packages that depend on them. `SHINSOKU_SCM_BASE` and `SHINSOKU_SCM_HEAD` name the refs (`TURBO_SCM_BASE` and `TURBO_SCM_HEAD` work too); with a head set, only committed changes count. With no base set, the base is `main`, then `origin/main`; if neither exists the command exits 2 and names the variable to set. With `--filter`, only the packages both choose are affected.
 
 The unit is the package: any changed file of a package affects all its tasks, and a file that matches `globalDependencies`, the default `always` list, a configuration file at the root (`shinsoku.yml`, `shinsoku.json`, `turbo.json`, `turbo.jsonc`) or the root `package.json` affects every package. A changed lockfile affects the packages whose external dependency closure (the same one the cache key uses) differs between the merge base and the head, and the packages that depend on them; when the two closures cannot be compared, every package. A rename counts both paths. A shallow clone that lacks the history counts every package as affected and says so on stderr. Each task in `run --json` carries `affected` (with its `status` and `exit_code`): `changed: <files>`, `depends on changed <packages>`, `global dependency <file> changed`, `dependencies changed in <lockfile>`, or `needed by an affected task` for a task an affected task needs. `ls --affected --json` carries the same field.
+
+<a id="microfrontends"></a>
+
+### Microfrontends
+
+A `microfrontends.json` (or `microfrontends.jsonc`) in one workspace package puts several applications behind one local port. `shinsoku run` starts the proxy when it runs the development task of one of its applications, and stops it when the run ends, Ctrl-C included, after the tasks and their process groups.
+
+```json
+{
+  "applications": {
+    "web": {"development": {"local": 3000}},
+    "docs": {
+      "routing": [{"paths": ["/docs", "/docs/:path*"]}],
+      "development": {"local": 3001}
+    }
+  },
+  "options": {"localProxyPort": 3024}
+}
+```
+
+With a persistent `dev` task, `shinsoku run dev` starts `web#dev` and `docs#dev`, and `http://localhost:3024/docs/intro` reaches `docs` on port 3001 while every other path reaches `web`. `shinsoku microfrontends` prints this table, and `--json` the same as JSON.
+
+| Key | Meaning |
+|---|---|
+| `applications.<name>` | One application, in file order. Its package is the workspace package `<name>`, or `packageName`. |
+| `development.local` | Where it listens: a port, `host:port` or an `http://` URL with a port. Required. |
+| `development.task` | The task that serves it, `dev` by default. The proxy starts when a run includes `<package>#<task>` as a persistent task. |
+| `routing[].paths` | The paths it owns. The one application without `routing` is the default and takes every other path; there must be exactly one. |
+| `options.localProxyPort` | The proxy port, `3024` by default. It listens on `127.0.0.1`. |
+
+- A path pattern is matched segment by segment and case-sensitively against the path as sent, with empty segments and a trailing slash ignored: `/docs` matches `/docs` and `/docs/`, never `/docsx`; `:name` matches one segment; a last `:name*` matches any number and `:name+` at least one. An optional `:name?` or a regular expression is refused at load, as Turborepo's proxy refuses it. The first application, in file order, with a matching pattern takes the request.
+- An application that is not answering, because its task stopped or has not started, gets a 502 that names it and its task. The request never falls through to another application.
+- The development task of each application gets `TURBO_PORT` and `TURBO_MFE_PORT` set to its port and `TURBO_TASK_HAS_MFE_PROXY=true`, as under Turborepo, so a server can listen on the port the file names.
+- A taken proxy port stops the run before any task starts and names the fix.
+- Turborepo's proxy also refuses an application port outside 3000 to 9999; shinsoku accepts any port.
+- `$schema`, `version`, `options.disableOverrides`, `development.fallback`, `routing[].group`, `routing[].flag`, `assetPrefix` and `projectId` are read and ignored, with one line each on stderr; any other key is refused. Two configuration files in one workspace are refused.
+- The request keeps its `Host` and gains the `X-Forwarded-*` headers.
 
 <a id="isolation"></a>
 

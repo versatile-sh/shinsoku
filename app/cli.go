@@ -93,6 +93,7 @@ var commands = []command{
 	watchCommand,
 	pruneCommand,
 	daemonCommand,
+	microfrontendsCommand,
 }
 
 func findCommand(name string) (command, bool) {
