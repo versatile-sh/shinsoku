@@ -31,6 +31,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Changed
 
+- A run reads each input file once while it computes the cache keys, instead of once for every step that lists it: a served run of 25 steps over the same 150 inputs no longer joins, stats and keys each file 25 times.
 - `prune --filter` in a JS workspace with no `go.mod` or `go.work` at the root prunes the chosen workspace packages instead of passing their directories to the Go prune.
 - A step names the Go packages its result depends on with `go: {packages, flags}`. `run` keeps `--dry`, `--force`, `--no-cache`, `--only` and the jobs limit, and no longer takes `--filter`, `--affected`, `--base`, `--since`, `--serial`, `--cpus` or `--mem`. `plan`, `verify`, `compare` and `shadow` are not commands. The result cache still stores a passing step and serves it after the configured agreements.
 
@@ -88,6 +89,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Fixed
 
+- macOS reads the git index in process and keeps the digests of aged inputs, as Linux does, instead of starting git and rehashing every input on each run.
 - `prune` and the Go fingerprint accept a root reached through a symlink (for example `/var` on macOS): `prune` no longer calls every module outside the root, and the cache key of a Go task keeps the `go.sum` and other module files above the task folder.
 - `shinsoku cache serve` deletes the temporary files an earlier run left and counts its store when it starts, not at the first upload; two spellings of one folder in one process share one total; and concurrent uploads of one hash credit the artifact they replace once, so they cannot pass `--max-store` by its size.
 - A yarn 2+ lockfile entry shared by several descriptors (`"ms@npm:2.1.3, ms@npm:^2.1.3":`) now counts in the lockfile closure of a workspace package's cache key; before, such an entry was skipped, so a change to it did not change the key.

@@ -12,6 +12,8 @@ import (
 
 const statSupported = true
 
+const precomposedNames = false
+
 var errNotDir = syscall.ENOTDIR
 
 type rawStatT struct{ st *syscall.Stat_t }

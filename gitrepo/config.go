@@ -12,6 +12,24 @@ type settings struct {
 	objectFormat string
 	excludesFile string
 	bare         string
+	precompose   string
+}
+
+func (s settings) rawNames() bool {
+	switch s.precompose {
+	case "false", "no", "off", "0":
+		return true
+	}
+	return !precomposedNames
+}
+
+func ascii(name string) bool {
+	for i := range len(name) {
+		if name[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 var coreKeys = map[string]bool{
@@ -166,6 +184,8 @@ func (s *settings) parse(text string) error {
 				s.excludesFile = v
 			case "bare":
 				s.bare = strings.ToLower(v)
+			case "precomposeunicode":
+				s.precompose = strings.ToLower(v)
 			case "autocrlf":
 				if lv := strings.ToLower(v); lv != "false" && lv != "input" && lv != "no" && lv != "off" && lv != "0" {
 					return fallback("core.autocrlf is %q", v)
