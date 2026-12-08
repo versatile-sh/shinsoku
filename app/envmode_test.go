@@ -138,3 +138,25 @@ func TestStrictModeInfersTheDeclaredPrefixesOfAFrameworkTheTaskDirDependsOn(t *t
 		t.Errorf("inferred prefixes wrong:\n%s", seen)
 	}
 }
+
+func TestAStrictKeyHashesTheBaseVariablesTheStepGets(t *testing.T) {
+	base := slices.DeleteFunc(slices.Clone(os.Environ()), func(kv string) bool {
+		return strings.HasPrefix(kv, "SHELL=") || strings.HasPrefix(kv, "SYSTEMROOT=")
+	})
+	p := envProjectWith(t)
+	key := func(name, value string) string {
+		t.Helper()
+		environ := slices.DeleteFunc(slices.Clone(base), func(kv string) bool { return strings.HasPrefix(kv, name+"=") })
+		p.setEnviron(append(environ, name+"="+value))
+		return planKeys2(t, p, "--env-mode=strict")
+	}
+	for name, values := range map[string][2]string{
+		"PATH":       {os.Getenv("PATH"), t.TempDir() + ":" + os.Getenv("PATH")},
+		"SHELL":      {"/bin/sh", "/bin/bash"},
+		"SYSTEMROOT": {"C:\\Windows", "D:\\Windows"},
+	} {
+		if key(name, values[0]) == key(name, values[1]) {
+			t.Errorf("strict: %s changed and the key did not", name)
+		}
+	}
+}
