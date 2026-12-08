@@ -18,6 +18,14 @@ run = [
   "golangci-lint run ./...",
 ]
 
+[tasks.cross]
+description = "Build and vet every package, tests included, for linux, darwin and windows, until a macOS job runs the tests"
+run = [
+  "GOOS=linux GOARCH=amd64 go build ./... && GOOS=linux GOARCH=amd64 go vet ./...",
+  "GOOS=darwin GOARCH=arm64 go build ./... && GOOS=darwin GOARCH=arm64 go vet ./...",
+  "GOOS=windows GOARCH=amd64 go build ./... && GOOS=windows GOARCH=amd64 go vet ./...",
+]
+
 [tasks.test]
 description = "Race tests"
 run = "go test -race -count=1 ./..."
@@ -37,9 +45,10 @@ semgrep scan --metrics=off --disable-version-check --error --severity WARNING --
 """
 
 [tasks.check]
-description = "Everything: lint, tests, Semgrep"
+description = "Everything: lint, cross-OS build and vet, tests, Semgrep"
 run = [
   { task = "lint" },
+  { task = "cross" },
   { task = "test" },
   { task = "semgrep" },
 ]
