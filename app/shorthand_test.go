@@ -42,6 +42,7 @@ gates:
       - id: dep
         run: echo dep
         inputs: ["in/**"]
+        outputs: []
       - id: a
         run: echo got
         needs: [dep]
