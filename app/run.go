@@ -54,6 +54,9 @@ type runOptions struct {
 	executor   string
 	ui         string
 	cwd        string
+	profile    bool
+	anon       bool
+	profName   string
 }
 
 const (
@@ -103,12 +106,21 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	fs.StringVar(&o.executor, "executor", "local", "")
 	fs.StringVar(&o.ui, "ui", "", "")
 	fs.StringVar(&o.cwd, "cwd", "", "")
+	var anonName string
+	fs.Var(graphValue{on: &o.profile, file: &o.profName}, "profile", "")
+	fs.Var(graphValue{on: &o.anon, file: &anonName}, "anon-profile", "")
 	tasks, rest, err := parseArgsRest(runCommand, fs, args)
 	fs.Visit(func(f *flag.Flag) { o.logsFlag = o.logsFlag || f.Name == "output-logs" })
 	if err != nil {
 		return runOptions{}, err
 	}
 	o.tasks, o.passArgs = tasks, rest
+	if o.profile && o.anon {
+		return runOptions{}, badUsage("--profile and --anon-profile write the same files: give one of them")
+	}
+	if o.anon {
+		o.profile, o.profName = true, anonName
+	}
 	if o.jobs, err = concurrency(jobs, cpus); err != nil {
 		return runOptions{}, err
 	}
@@ -202,6 +214,13 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 		return graphRun(ctx, env, scoped, o.graphFile, stdout)
 	}
 	cached := newCacheSpec(g, o)
+	var prof *profiler
+	if o.profile && o.dry == "" {
+		prof = &profiler{origin: env.Now(), now: env.Now}
+		if cached != nil {
+			cached.prof = prof
+		}
+	}
 	if o.dry != "" {
 		return dryRun(ctx, env, scoped, cached, o, stdout, stderr)
 	}
@@ -229,6 +248,13 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	report, dir, err := execute(ctx, env, spec, stdout, stderr)
 	if err != nil {
 		return err
+	}
+	if prof != nil {
+		base, err := prof.write(env.Dir, o.profName, report, o.anon)
+		if err != nil {
+			return fmt.Errorf("profile: %w", err)
+		}
+		fmt.Fprintf(stderr, "profile: %s.json (trace events) and %s.md\n", base, base)
 	}
 	if !report.Succeeded() {
 		return errFailed

@@ -130,6 +130,7 @@ shinsoku <command> [flags]
 | `--continue`, `--fail-fast` | Keep going after a failure, or stop. `--continue` is the default. |
 | `--output-logs full\|errors-only\|none` | Which live lines to print. |
 | `--summarize` | Point at the run directory at the end. |
+| `--profile[=name]`, `--anon-profile[=name]` | Write `<name>.json`, a Chrome trace with one event per task and phase: hash, cache read, execute, cache write; and `<name>.md`, the same times as a table. Without a name they go to `.shinsoku/profiles/profile-<UTC time>`, which git ignores, so a profiled run leaves the tree clean and the next run hits the cache. Neither file holds paths, commands or variables; `--anon-profile` also replaces task names with `task-1`, `task-2`. Off, it costs nothing. |
 | `--ui tui\|stream` | An interactive view, or one line per start and end. |
 | `--gate name` | Which gate to run. The default is the first. |
 | `--label text` | A label stored on the run name. |
