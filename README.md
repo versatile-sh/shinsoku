@@ -108,7 +108,8 @@ shinsoku <command> [flags]
 | `graph [--packages]` | The task graph as DOT, Mermaid or JSON. `--packages` adds Go packages and their imports. |
 | `boundaries [--filter s] [--json]` | Checks imports that leave their package, undeclared dependencies and tag rules. See [Boundaries](#boundaries). |
 | `watch [task...] [--by package\|inputs]` | Reruns the tasks a file change reaches, until Ctrl-C. |
-| `prune <package pattern...>` | A copy of the repository with only what those Go packages need. |
+| `prune <package pattern...>`, `prune <workspace package...>` | A copy of the repository with only what those Go packages need, or a JS workspace cut down to those packages with a pruned lockfile: [Pruning a JS workspace](#prune-js). |
+| `gen [workspace\|<generator>]` | Creates a workspace package, or renders a folder of templates. See [Generators](#generators). |
 | `microfrontends [--json]` | The routing table of the workspace's `microfrontends.json`. See [Microfrontends](#microfrontends). |
 | `daemon [status\|stop] [--idle d]` | Watches the project tree so a run whose every task is served skips the scan. Opt in, Linux. |
 | `version`, `help` | The version, and the command list. |
@@ -253,12 +254,44 @@ A change never counts when git ignores it, when it is in `.shinsoku/`, `.git/` o
 | `turbo boundaries` | `shinsoku boundaries`: [Boundaries](#boundaries) |
 | `turbo run --graph` | `shinsoku graph` and `shinsoku run --graph` |
 | `turbo watch` | `shinsoku watch` |
-| `turbo prune` | `shinsoku prune <package pattern...>` |
+| `turbo prune <pkg> [--docker] [--production] [--out-dir] [--use-gitignore]` | `shinsoku prune <pkg> [--docker] [--production] [--out-dir] [--use-gitignore]`: [Pruning a JS workspace](#prune-js); `shinsoku prune <package pattern...>` for Go packages |
 | `turbo run --dry` | `shinsoku run --dry` |
+| `turbo gen workspace --empty` | `shinsoku gen workspace --name <name>`: [Generators](#generators) |
+| `turbo gen <generator>` | `shinsoku gen <generator>`, with a folder of templates in place of a plop file |
 | `turbo dev` with a `microfrontends.json` | `shinsoku run dev`: the same local proxy, [Microfrontends](#microfrontends) |
 | `turbo run --filter`, `turbo ls --filter` | `shinsoku run --filter`, `ls`, `graph` and `prune --filter`: [Filtering packages](#filter) |
 
 `shinsoku.json` reads the task fields Turborepo uses (`command`, `dependsOn`, `inputs`, `outputs`, `env`, `cache`) and adds `go`.
+
+<a id="prune-js"></a>
+
+### Pruning a JS workspace
+
+`shinsoku prune web` writes to `out/` the workspace packages `web` needs: `web` and every workspace package it depends on, directly or not, through `dependencies`, `devDependencies`, `optionalDependencies` or a workspace link. The lockfile is cut down to what the root package and the kept packages resolve. A kept entry is copied unchanged, except that a yarn key drops the descriptors no kept package asks for and `--production` drops the references to the packages it leaves out, so the install resolves the same versions as the original. npm (`package-lock.json` v2 and v3), pnpm (`pnpm-lock.yaml` v6 and v9), yarn 1, yarn 2 and later, and `bun.lock` are pruned. Pruning by name needs no configuration file; `--filter` reads the configuration like `run` does. Arguments that name workspace packages prune the JS workspace; Go package patterns (`./cmd/server`, `./...`) keep the Go prune; mixing the two exits 2.
+
+With `--docker`, the layout is the one `turbo prune --docker` writes, so a Dockerfile can cache the install layer:
+
+| Path | Holds |
+|---|---|
+| `out/json/` | The root `package.json`, each kept package's `package.json`, `pnpm-workspace.yaml`, `.npmrc`, `.yarnrc.yml`, `bunfig.toml`, `.yarn/plugins`, `.yarn/releases`, `.yarn/patches`, the patch files the kept packages use, and the pruned lockfile: everything the install reads. |
+| `out/full/` | The root `package.json`, the workspace files above, `.gitignore`, `.gitattributes`, the shinsoku or `turbo.json` configuration and the whole directory of each kept package. |
+| `out/<lockfile>` | The pruned lockfile, and `pnpm-workspace.yaml` for pnpm. |
+
+```dockerfile
+COPY out/json/ .
+RUN pnpm install --frozen-lockfile
+COPY out/full/ .
+RUN pnpm --filter web build
+```
+
+- `--production` follows only `dependencies`, `optionalDependencies` and `peerDependencies` between workspace packages, so a package reached only through `devDependencies` is left out. The kept manifests and the lockfile drop their references to it, so a frozen install still passes.
+- `--use-gitignore` (default true) skips the files git ignores inside a kept package; `node_modules` and `.git` are always skipped. Outside a git repository nothing is skipped.
+- `--filter` chooses the packages to prune instead of, or as well as, the names.
+- The root `package.json` and `pnpm-workspace.yaml` keep their globs: a directory left out simply matches nothing.
+- Patches survive the prune. yarn 2 and later keep a `patch:` entry and the entry it patches, including a patch applied through the root `resolutions`. pnpm keeps in `patchedDependencies` only the patches of kept packages, drops the others from the lockfile, the root `package.json` and `pnpm-workspace.yaml`, and copies only the patch files it keeps. The patch file paths come from `patchedDependencies` in `pnpm-workspace.yaml` or the root `package.json`, so a pnpm 11 lockfile, which stores only the patch hash, prunes too.
+- A missing lockfile, a missing patch file the pruned lockfile names, an unknown package or an `--out-dir` that is not empty exits with the fix. In a root with no `go.mod` or `go.work`, a name no workspace package has exits 2 instead of falling through to the Go prune.
+
+Checked in CI (`.github/workflows/prune.yml`, `go test -tags prunediff ./prune/`): for each package manager the pruned `json/` installs with `npm ci`, `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`, `yarn install --immutable` and `bun install --frozen-lockfile`, the target runs after `full/` is copied over it, and the file tree of `out/` equals the one `turbo prune web --docker` (Turborepo 2.11.14) writes for the same fixture, with and without `--production`. A second test patches `ms` (kept) and `is-number` (left out) with `pnpm patch` and `pnpm patch-commit`, and `ms` with `yarn patch` and `yarn patch-commit -s`; the pruned `json/` installs frozen and `packages/b` loads the patched `ms`.
 
 <a id="filter"></a>
 
@@ -304,7 +337,7 @@ The archive is a tar inside a zstd frame, the form Turborepo reads, with the fil
 | `web{./apps/*}[HEAD~1]` | A name, a directory and a range together narrow to the packages that match all of them. |
 | `!web`, `!./apps/*`, `!...[main...HEAD]` | The packages the selector chooses are removed from the result. |
 
-A rename counts both paths. A changed file reaches the package whose directory holds it; a file that matches `globalDependencies` or the default `always` list (the configuration, task runner files, `mise.toml`, `.tool-versions`) reaches every package. A changed file outside every package reaches none. A shallow clone that lacks the history a range needs counts every package as changed and says so on stderr. A syntax error or an unknown ref exits 2 with the fix. `prune --filter` adds `./<dir>/...` for each chosen package to the Go package patterns. The range is read with `git diff` and `git merge-base`, because decoding a range needs delta decoding and rename rules the in-process reader does not carry.
+A rename counts both paths. A changed file reaches the package whose directory holds it; a file that matches `globalDependencies` or the default `always` list (the configuration, task runner files, `mise.toml`, `.tool-versions`) reaches every package. A changed file outside every package reaches none. A shallow clone that lacks the history a range needs counts every package as changed and says so on stderr. A syntax error or an unknown ref exits 2 with the fix. `prune --filter` prunes the chosen packages of a JS workspace, and in a repository with a `go.mod` or `go.work` at the root adds `./<dir>/...` for each chosen package to the Go package patterns. The range is read with `git diff` and `git merge-base`, because decoding a range needs delta decoding and rename rules the in-process reader does not carry.
 
 <a id="affected"></a>
 
@@ -313,6 +346,36 @@ A rename counts both paths. A changed file reaches the package whose directory h
 `--affected` is `--filter=...[main...HEAD]` plus the staged, unstaged and untracked files: the packages with changes and the packages that depend on them. `SHINSOKU_SCM_BASE` and `SHINSOKU_SCM_HEAD` name the refs (`TURBO_SCM_BASE` and `TURBO_SCM_HEAD` work too); with a head set, only committed changes count. With no base set, the base is `main`, then `origin/main`; if neither exists the command exits 2 and names the variable to set. With `--filter`, only the packages both choose are affected.
 
 The unit is the package: any changed file of a package affects all its tasks, and a file that matches `globalDependencies`, the default `always` list, a configuration file at the root (`shinsoku.yml`, `shinsoku.json`, `turbo.json`, `turbo.jsonc`) or the root `package.json` affects every package. A changed lockfile affects the packages whose external dependency closure (the same one the cache key uses) differs between the merge base and the head, and the packages that depend on them; when the two closures cannot be compared, every package. A rename counts both paths. A shallow clone that lacks the history counts every package as affected and says so on stderr. Each task in `run --json` carries `affected` (with its `status` and `exit_code`): `changed: <files>`, `depends on changed <packages>`, `global dependency <file> changed`, `dependencies changed in <lockfile>`, or `needed by an affected task` for a task an affected task needs. `ls --affected --json` carries the same field.
+
+<a id="generators"></a>
+
+### Generators
+
+`shinsoku gen workspace --name <name>` adds an empty package to a JS workspace: a `package.json` with `version` `0.0.0`, `private` and placeholder `dev`, `build`, `test` and `lint` scripts, and a `README.md`, the same files `turbo gen workspace --empty` writes. `--type app` puts it in the folder of the `apps/*` workspace glob, `--type package` (the default) in that of `packages/*`, else the first `<dir>/*` glob; a scoped name keeps only its last part for the folder. `--destination <dir>` chooses the folder. The root `package.json` and the lockfile are not changed; run the package manager's install to link it.
+
+A custom generator is a folder `generators/<name>/` with a `generator.json`:
+
+```json
+{
+  "description": "A library",
+  "destination": "packages/{{ name | kebab }}",
+  "prompts": [
+    {"name": "name", "message": "library name", "required": true},
+    {"name": "license", "default": "MIT"}
+  ]
+}
+```
+
+`shinsoku gen <name> --name "Data Grid" --license Apache-2.0` renders every other file of the folder under the destination (`--destination` overrides it). Each prompt is a flag; a required prompt without a flag or a default exits 2 and names the flag, and nothing prompts on the terminal. `{{ name }}` stands for the value of the prompt `name`, and `{{ name | kebab }}` for it passed through a filter: `lower`, `upper`, `kebab`, `snake`, `camel` or `pascal`, chained left to right (`{{ name | kebab | upper }}`). Placeholders are expanded in every file and folder name, so `{{ name | pascal }}.tsx` names a file. Only a file ending in `.tmpl` has its content expanded too, and it loses the suffix; other files, such as code that uses `{{`, are copied as they are. A placeholder that names no prompt, an unknown filter or a `{{` without `}}` is an error that lists them. Nothing in a template runs code: a placeholder is a name and filters, nothing else. `shinsoku gen` lists the generators.
+
+Both forms check the whole plan before writing anything:
+
+- A path that renders outside the project, an absolute path or one with `..`, is refused, and writes go through the project root, so a symlink cannot lead out of it. A `generators/` folder or generator folder that is a symbolic link is refused.
+- A file that already exists stops the command with nothing written, unless `--force`. A folder where a file goes, a file where a folder goes, or two files of the plan on one path stop it even with `--force`. `--force` replaces a symbolic link with a regular file and never writes through it, and an overwritten file takes the template's mode. A write that fails halfway removes only the files and folders it created and puts back what it replaced, content, mode and links; a file that appears after the check is never overwritten without `--force`.
+- In a JS workspace, a generated `package.json` must land in a folder the workspace globs cover and carry a name no other package, and no other file of the plan, has. After writing, the workspace is read again and each new package is shown as it joins. Outside a workspace, a `package.json` is written like any other file.
+- `--dry-run` prints the files that would be written and writes nothing; it fails where the real run would.
+
+`shinsoku gen` lists a generator whose `generator.json` does not load with its error, and warns that a `generators/workspace` folder is hidden by the built-in generator.
 
 <a id="microfrontends"></a>
 

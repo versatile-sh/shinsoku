@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !darwin
 
 package gitrepo
 
@@ -9,6 +9,8 @@ import (
 )
 
 const statSupported = false
+
+const precomposedNames = false
 
 var errNotDir = errors.New("not a directory")
 

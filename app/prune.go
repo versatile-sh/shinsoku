@@ -14,15 +14,20 @@ import (
 )
 
 var pruneCommand = command{
-	name: "prune", args: "<package pattern...>",
-	summary: "Write a copy of the repository with only what the named Go packages need to build and test.",
-	about: "The copy holds the packages, everything they import from the repository, their tests, embedded and test data,\n" +
-		"the module files, the configuration and the files the inputs of the gate select. With --docker, out holds\n" +
-		"deps/ (the module files alone, for a cached download layer) and full/ (the whole pruned tree).",
+	name: "prune", args: "<package pattern... | workspace package...>",
+	summary: "Write a copy of the repository with only what the named Go or JS workspace packages need.",
+	about: "For Go package patterns the copy holds the packages, everything they import from the repository, their tests,\n" +
+		"embedded and test data, the module files, the configuration and the files the inputs of the gate select. With\n" +
+		"--docker, out holds deps/ (the module files alone, for a cached download layer) and full/ (the whole pruned tree).\n" +
+		"For JS workspace package names the copy holds those packages, the workspace packages they depend on and the\n" +
+		"lockfile cut down to them. With --docker, out holds json/ (the manifests, the workspace files and the lockfile,\n" +
+		"for a cached install layer), full/ (the whole pruned tree) and the lockfile.",
 	options: []option{
-		{[]string{"docker"}, "", "write deps/ and full/ under the out directory instead of one tree"},
+		{[]string{"docker"}, "", "write deps/ (Go) or json/ (JS) and full/ under the out directory instead of one tree"},
 		filterOption,
 		{[]string{"out-dir"}, "<dir>", "where to write; it must be empty or not exist (default out)"},
+		{[]string{"production"}, "", "JS: leave out workspace packages only reached through devDependencies"},
+		{[]string{"use-gitignore"}, "", "JS: skip the files git ignores (default true; --use-gitignore=false copies them)"},
 		gateOption,
 		cwdOption,
 	},
@@ -31,6 +36,8 @@ var pruneCommand = command{
 func pruneCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) error {
 	fs := flagSet(pruneCommand)
 	docker := fs.Bool("docker", false, "")
+	production := fs.Bool("production", false, "")
+	gitignore := fs.Bool("use-gitignore", true, "")
 	out := fs.String("out-dir", "out", "")
 	name := fs.String("gate", "", "")
 	cwd := fs.String("cwd", "", "")
@@ -41,16 +48,40 @@ func pruneCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 		return err
 	}
 	if len(patterns) == 0 && len(filters) == 0 {
-		return badUsage("prune needs at least one Go package pattern, for example ./cmd/server, or a --filter (see shinsoku prune --help)")
+		return badUsage("prune needs at least one Go package pattern, for example ./cmd/server, a workspace package name, or a --filter (see shinsoku prune --help)")
 	}
 	if env, err = env.at(*cwd); err != nil {
 		return err
 	}
-	cfg, err := loadConfig(env)
+	gate := func() (port.Gate, error) {
+		cfg, err := loadConfig(env)
+		if err != nil {
+			return port.Gate{}, err
+		}
+		return pickGate(cfg, *name)
+	}
+	dir := *out
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(env.Dir, dir)
+	}
+	ignored := ignoredFunc(ctx, env)
+	js, targets, err := jsTargets(ctx, env, gate, patterns, filters, stderr)
 	if err != nil {
 		return err
 	}
-	g, err := pickGate(cfg, *name)
+	if js {
+		if !*gitignore || !inGitRepo(env.Dir) {
+			ignored = nil
+		}
+		return pruneJS(prune.JSOptions{
+			Root: env.Dir, Out: filepath.Clean(dir), Targets: targets, ConfigFiles: formatFiles(env), Ignored: ignored,
+			Docker: *docker, Production: *production,
+		}, *out, stdout)
+	}
+	if *production {
+		return badUsage("--production prunes a JS workspace and the arguments name Go packages (fix: name workspace packages, or drop --production)")
+	}
+	g, err := gate()
 	if err != nil {
 		return err
 	}
@@ -63,10 +94,6 @@ func pruneCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 			return badUsage("--filter selected no package (fix: loosen the selectors)")
 		}
 	}
-	dir := *out
-	if !filepath.IsAbs(dir) {
-		dir = filepath.Join(env.Dir, dir)
-	}
 	opts := prune.Options{
 		Root: env.Dir, Out: filepath.Clean(dir), ConfigFiles: formatFiles(env), Skip: []string{".git", stateDir}, Docker: *docker,
 		Tasks: []prune.Task{{ID: "prune", Dir: ".", Packages: patterns, Test: true}},
@@ -78,11 +105,7 @@ func pruneCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	if hasInputs {
 		opts.Inputs = match
 	}
-	if ig, ok := env.Registry.Repo.(interface {
-		Ignored(ctx context.Context, dir string, paths []string) ([]string, error)
-	}); ok {
-		opts.Ignored = func(rels []string) ([]string, error) { return ig.Ignored(ctx, env.Dir, rels) }
-	}
+	opts.Ignored = ignored
 	res, err := prune.Prune(ctx, golist.CLI{Environ: env.Environ}, opts)
 	if err != nil {
 		return err

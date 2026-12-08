@@ -2,6 +2,7 @@ package lockfile
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/versatile-sh/shinsoku/port"
@@ -175,18 +176,49 @@ func parseBerry(data []byte) (*parsed, error) {
 		return nil, fmt.Errorf("yarn.lock __metadata has no version (fix: regenerate it with yarn 2 or later)")
 	}
 	g := &parsed{manager: kindBerry, version: ver.s, entries: map[string]lockEntry{}}
+	byDesc := map[string]string{}
+	workspaces := map[string][]lockDep{}
 	for _, pair := range doc.pairs {
-		if pair.k == "__metadata" || strings.Contains(pair.k, "@workspace:") {
+		if pair.k == "__metadata" {
+			continue
+		}
+		if strings.Contains(pair.k, "@workspace:") {
+			resolution, _ := pair.v.get("resolution")
+			if i := strings.Index(resolution.s, "@workspace:"); i >= 0 {
+				workspaces[resolution.s[i+len("@workspace:"):]] = berryDeps(pair.v)
+			}
 			continue
 		}
 		g.entries[pair.k] = berryEntry(pair.k, pair.v)
+		for _, d := range berryDescs(pair.k) {
+			byDesc[d] = pair.k
+		}
+	}
+	g.bind = func(p port.Package, deps []lockDep) ([]lockDep, error) {
+		locked, ok := workspaces[p.Dir]
+		if !ok {
+			return deps, nil
+		}
+		specs := map[string]string{}
+		for _, d := range locked {
+			specs[d.name] = d.spec
+		}
+		out := make([]lockDep, len(deps))
+		for i, d := range deps {
+			if spec, ok := specs[d.name]; ok {
+				d.spec = spec
+			}
+			out[i] = d
+		}
+		return out, nil
 	}
 	g.resolve = func(_ port.Package, _ string, dep lockDep) (string, hitKind, error) {
-		key := berryDesc(dep.name, dep.spec)
-		if strings.Contains(key, "@workspace:") {
+		desc := berryDesc(dep.name, dep.spec)
+		if strings.Contains(desc, "@workspace:") {
 			return "", hitWorkspace, nil
 		}
-		if _, ok := g.entries[key]; !ok {
+		key, ok := byDesc[desc]
+		if !ok {
 			return "", hitMissing, nil
 		}
 		return key, hitEntry, nil
@@ -202,10 +234,31 @@ func berryEntry(key string, v yVal) lockEntry {
 	if strings.Contains(resolution.s, "patch:") || strings.Contains(resolution.s, "#") {
 		patch = resolution.s
 	}
-	return lockEntry{
-		key: key, name: yarnName(key), version: version.s, integrity: checksum.s, patch: patch,
-		deps: berryDeps(v),
+	deps := berryDeps(v)
+	if inner, ok := patchedDesc(berryDescs(key)[0]); ok {
+		deps = append(deps, inner)
 	}
+	return lockEntry{
+		key: key, name: yarnName(berryDescs(key)[0]), version: version.s, integrity: checksum.s, patch: patch,
+		deps: deps,
+	}
+}
+
+func patchedDesc(desc string) (lockDep, bool) {
+	_, rest, ok := strings.Cut(desc, "@patch:")
+	if !ok {
+		return lockDep{}, false
+	}
+	rest, _, _ = strings.Cut(rest, "#")
+	inner, err := url.PathUnescape(rest)
+	if err != nil || len(inner) < 2 {
+		return lockDep{}, false
+	}
+	i := strings.IndexByte(inner[1:], '@') + 1
+	if i == 0 {
+		return lockDep{}, false
+	}
+	return lockDep{name: inner[:i], spec: inner[i+1:]}, true
 }
 
 func berryDeps(v yVal) []lockDep {
@@ -240,6 +293,14 @@ func berryDeps(v yVal) []lockDep {
 		}
 	}
 	return out
+}
+
+func berryDescs(key string) []string {
+	parts := strings.Split(unquoteScalar(key), ",")
+	for i, p := range parts {
+		parts[i] = strings.TrimSpace(p)
+	}
+	return parts
 }
 
 func berryDesc(name, spec string) string {
