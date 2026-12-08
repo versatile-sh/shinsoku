@@ -22,6 +22,8 @@ type runOptions struct {
 	affected       bool
 	base           string
 	dry            string
+	graph          bool
+	graphFile      string
 	force          bool
 	noCache        bool
 	forceSelection bool
@@ -54,6 +56,7 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	fs.Var(sinceValue{base: &o.base, affected: &o.affected}, "since", "")
 	fs.Var(dryValue{mode: &o.dry}, "dry", "")
 	fs.Var(dryValue{mode: &o.dry}, "dry-run", "")
+	fs.Var(graphValue{on: &o.graph, file: &o.graphFile}, "graph", "")
 	fs.BoolVar(&o.force, "force", false, "")
 	fs.BoolVar(&o.noCache, "no-cache", false, "")
 	fs.BoolVar(&o.forceSelection, "force-selection", false, "")
@@ -99,6 +102,8 @@ func (o runOptions) check() error {
 		return badUsage("--serial is the full reference run and takes no --affected")
 	case o.serial && len(o.filters) > 0:
 		return badUsage("--serial is the full reference run and takes no --filter: its unsplit commands would ignore the filter")
+	case o.graph && o.dry != "":
+		return badUsage("--graph prints the task graph and --dry the plan: use one of them")
 	case o.only && len(o.tasks) == 0:
 		return badUsage("--only runs the tasks named without the tasks they need: name at least one task")
 	}
@@ -156,6 +161,9 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	work, err := narrow(ctx, env, scoped, o)
 	if err != nil {
 		return err
+	}
+	if o.graph {
+		return graphRun(ctx, env, work.gate, o.graphFile, stdout)
 	}
 	if o.dry != "" {
 		return dryRun(ctx, env, work, newCacheSpec(g, o), o, stdout, stderr)
