@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/versatile-sh/shinsoku/app"
 	"github.com/versatile-sh/shinsoku/schema"
 )
 
@@ -66,5 +67,50 @@ func TestAJitKeyHashesWhatTheNeedWroteAndOnlyItsChangeMisses(t *testing.T) {
 	changed, gen2 := key()
 	if changed == first || gen2 == gen1 {
 		t.Fatalf("a changed generated file kept the jit key %s (gen %s, %s)", changed, gen1, gen2)
+	}
+}
+
+const dependencyOutputsProject = `{
+  "cache": {"agreements": 1},
+  "tasks": {
+    "build": {"command": "mkdir -p dist && cat src/seed > dist/types.d.ts && echo $$ > dist/stamp.js", "inputs": ["src/**"], "outputs": ["dist/**"]},
+    "types": {"command": "cat dist/types.d.ts", "dependsOn": ["build"], "inputs": [{"mode": "dependencyOutputs", "globs": ["dist/**/*.d.ts"]}], "outputs": []}
+  }
+}`
+
+func TestADependencyOutputsKeyFollowsOnlyTheSelectedOutputs(t *testing.T) {
+	p := newCacheProject(t, "", map[string]string{"src/seed": "A", "shinsoku.json": dependencyOutputsProject})
+	if err := os.Remove(filepath.Join(p.dir, "shinsoku.yml")); err != nil {
+		t.Fatal(err)
+	}
+	if s := planKeys(t, p.env)["types"]; s.Decision != schema.CacheDeferred || s.Key != "" || !strings.Contains(s.Reason, "mode dependencyOutputs") {
+		t.Fatalf("types in the plan: %+v, want deferred", s)
+	}
+	key := func() string {
+		t.Helper()
+		r, rep := p.run(t, "--cache=local:w")
+		s := byID(rep)["types"]
+		if r.code != 0 || s.Cache == nil || s.Cache.Key == "" {
+			t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
+		}
+		return s.Cache.Key
+	}
+	first := key()
+	if again := key(); again != first {
+		t.Fatalf("only dist/stamp.js changed, outside the globs, yet the key went %s to %s", first, again)
+	}
+	writeFiles(t, p.dir, map[string]string{"src/seed": "B"})
+	if changed := key(); changed == first {
+		t.Fatal("dist/types.d.ts changed, yet the dependencyOutputs key stayed")
+	}
+}
+
+func TestADependencyOutputsTaskNeedsATaskWithOutputs(t *testing.T) {
+	p := newCacheProject(t, "", map[string]string{"shinsoku.json": `{"tasks": {"a": {"command": "true"}, "b": {"command": "true", "dependsOn": ["a"], "inputs": [{"mode": "dependencyOutputs", "globs": ["x"]}]}}}`})
+	if err := os.Remove(filepath.Join(p.dir, "shinsoku.yml")); err != nil {
+		t.Fatal(err)
+	}
+	if r := cli(t, p.env, "run"); r.code != app.ExitUsage || !strings.Contains(r.stderr, "declares no outputs") {
+		t.Fatalf("%d\n%s", r.code, r.stderr)
 	}
 }

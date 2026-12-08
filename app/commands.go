@@ -75,14 +75,17 @@ func expandWorkspace(env Env, cfg port.Config, file string, data []byte) (port.C
 		refs = refs || slices.ContainsFunc(g.Steps, func(s port.Step) bool { return slices.ContainsFunc(s.Needs, plan.WorkspaceNeed) })
 	}
 	if script == "" {
-		if !refs {
-			return cfg, nil
-		}
 		for i, g := range cfg.Gates {
-			if _, err := plan.Expand(g, port.Workspace{}); err != nil {
+			if refs {
+				if _, err := plan.Expand(g, port.Workspace{}); err != nil {
+					return port.Config{}, fmt.Errorf("%s: %w", file, err)
+				}
+			}
+			resolved, err := plan.DependencyOutputs(g)
+			if err != nil {
 				return port.Config{}, fmt.Errorf("%s: %w", file, err)
 			}
-			cfg.Gates[i] = g
+			cfg.Gates[i] = resolved
 		}
 		return cfg, nil
 	}

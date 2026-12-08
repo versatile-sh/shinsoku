@@ -651,13 +651,18 @@ func deferredOf(raw json.RawMessage, where string) (port.DeferredInput, error) {
 	}
 	switch d.Mode {
 	case port.DeferJIT:
-	case "dependencyOutputs":
-		return port.DeferredInput{}, fmt.Errorf(`%s: mode dependencyOutputs is not supported yet (fix: use mode "jit" with the globs of the dependency's outputs)`, where)
+		if fields["from"] != nil {
+			return port.DeferredInput{}, fmt.Errorf("%s: from is only valid with mode dependencyOutputs (fix: remove from)", where)
+		}
+	case port.DeferDependencyOutputs:
+		if err := decode(fields["from"], &d.From, where+" from", "a list of dependsOn entries"); err != nil {
+			return port.DeferredInput{}, err
+		}
+		if fields["from"] != nil && len(d.From) == 0 || slices.Contains(d.From, "") {
+			return port.DeferredInput{}, fmt.Errorf("%s: from is empty (fix: leave it out to use every dependsOn task, or name some)", where)
+		}
 	default:
 		return port.DeferredInput{}, fmt.Errorf(`%s: mode %q is not "jit" or "dependencyOutputs"`, where, d.Mode)
-	}
-	if fields["from"] != nil {
-		return port.DeferredInput{}, fmt.Errorf("%s: from is only valid with mode dependencyOutputs (fix: remove from)", where)
 	}
 	if err := decode(fields["globs"], &d.Globs, where+" globs", "a list of globs"); err != nil {
 		return port.DeferredInput{}, err
@@ -674,7 +679,11 @@ func encodeInputs(s port.Step) []any {
 		out = append(out, g)
 	}
 	for _, d := range s.Deferred {
-		out = append(out, ordered{{"mode", d.Mode}, {"globs", d.Globs}})
+		entry := ordered{{"mode", d.Mode}, {"globs", d.Globs}}
+		if len(d.From) > 0 {
+			entry = append(entry, pair{"from", d.From})
+		}
+		out = append(out, entry)
 	}
 	return out
 }

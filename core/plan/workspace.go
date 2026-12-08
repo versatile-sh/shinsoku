@@ -104,8 +104,35 @@ func Expand(g port.Gate, w port.Workspace) (port.Gate, error) {
 	if len(out.Steps) == 0 {
 		return port.Gate{}, invalid(g.Name, "", "has no workspace package with a script named "+strings.Join(slices.Sorted(maps.Keys(x.templates)), " or "), "add the script to a package.json, or give the task a command")
 	}
+	out, err := dependencyOutputs(out, func(s port.Step) string { return x.pkgs[s.Package].Dir })
+	if err != nil {
+		return port.Gate{}, err
+	}
 	if err := Validate(out); err != nil {
 		return port.Gate{}, err
+	}
+	return out, nil
+}
+
+func (x *expander) deferredFrom(id string, in []port.DeferredInput, own *port.Package) ([]port.DeferredInput, error) {
+	var out []port.DeferredInput
+	for _, d := range in {
+		if len(d.From) == 0 {
+			out = append(out, d)
+			continue
+		}
+		var ids []string
+		for _, f := range d.From {
+			more, err := x.need(id, f, own)
+			if err != nil {
+				return nil, err
+			}
+			ids = append(ids, more...)
+		}
+		if len(ids) > 0 {
+			d.From = slices.Compact(slices.Sorted(slices.Values(ids)))
+			out = append(out, d)
+		}
 	}
 	return out, nil
 }
@@ -141,6 +168,9 @@ func (x *expander) packageStep(s port.Step, p port.Package) (port.Step, error) {
 	t.DefaultInputs = defaults
 	if t.Deferred, err = packageDeferred(p.Dir, s.Deferred); err != nil {
 		return port.Step{}, invalid(x.g.Name, s.ID, "has deferred inputs "+err.Error(), "use $TURBO_ROOT$/ followed by a glob, or a glob inside the package")
+	}
+	if t.Deferred, err = x.deferredFrom(s.ID, t.Deferred, &p); err != nil {
+		return port.Step{}, err
 	}
 	if s.OutputsSet {
 		t.Outputs = inPackage(p.Dir, s.Outputs)
