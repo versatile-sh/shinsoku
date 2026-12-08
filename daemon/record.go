@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	recordSchema = 1
+	recordSchema = 2
 	maxRecords   = 32
 	posSuffix    = ".pos"
 )
@@ -38,7 +38,7 @@ type Stamp struct {
 }
 
 // Record is what a served run left for its replay: the token it was read under, the files outside the tree it read,
-// its output, its run record and the ledger lines it appended.
+// its output, its run record and the ledger lines it appended to the ledger file of LedgerDev and LedgerIno.
 type Record struct {
 	Schema     int                 `json:"schema"`
 	Token      Token               `json:"token"`
@@ -50,6 +50,8 @@ type Record struct {
 	Logs       map[string][]byte   `json:"logs"`
 	Checks     []schema.CacheCheck `json:"checks"`
 	Ledger     string              `json:"ledger"`
+	LedgerDev  uint64              `json:"ledger_dev"`
+	LedgerIno  uint64              `json:"ledger_ino"`
 	LedgerSize int64               `json:"ledger_size"`
 	Stamps     []Stamp             `json:"stamps"`
 }
@@ -153,7 +155,7 @@ func (r Record) fresh(path string) (int64, bool) {
 	}
 	st := StampOf(r.Ledger)
 	from := r.position(path)
-	if !st.Exists || st.Size < from || !servedOnly(r.Ledger, from, st.Size) {
+	if !st.Exists || st.Dev != r.LedgerDev || st.Ino != r.LedgerIno || st.Size < from || !servedOnly(r.Ledger, from, st.Size) {
 		return 0, false
 	}
 	return st.Size, true

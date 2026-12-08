@@ -227,3 +227,46 @@ func TestASocketPathPastTheKernelLimitStillAnswers(t *testing.T) {
 		t.Fatalf("answer %+v, want known", a)
 	}
 }
+
+func TestADaemonThatDoesNotAnswerStillHoldsTheTree(t *testing.T) {
+	rt := runtimeDir(t)
+	root := tree(t)
+	environ := []string{"XDG_RUNTIME_DIR=" + rt}
+	first := serve(t, Options{Root: root, Environ: environ})
+	must(t, os.Remove(first.sock))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{}, 1)
+	errc := make(chan error, 1)
+	go func() {
+		errc <- Serve(ctx, Options{Root: root, Version: "test", Now: time.Now, Environ: environ, ready: func(*server) { started <- struct{}{} }})
+	}()
+	select {
+	case <-started:
+		cancel()
+		<-errc
+		t.Fatal("a second daemon started while the first runs")
+	case err := <-errc:
+		if err == nil || !strings.Contains(err.Error(), "does not answer") {
+			t.Fatalf("second daemon: %v", err)
+		}
+	}
+}
+
+func TestAnExitingDaemonLeavesAnotherSocketInPlace(t *testing.T) {
+	rt := runtimeDir(t)
+	first := serve(t, Options{Environ: []string{"XDG_RUNTIME_DIR=" + rt}})
+	must(t, os.Remove(first.sock))
+	fd, err := listen(first.sock)
+	must(t, err)
+	t.Cleanup(func() { _ = syscall.Close(fd) })
+	var before syscall.Stat_t
+	must(t, syscall.Lstat(first.sock, &before))
+	first.stop()
+	err = <-first.errc
+	first.errc <- err
+	var after syscall.Stat_t
+	if err := syscall.Lstat(first.sock, &after); err != nil || after.Ino != before.Ino {
+		t.Fatalf("the exiting daemon removed a socket it did not bind: %v", err)
+	}
+}

@@ -179,6 +179,18 @@ func TestHolesInTheWatchAnswerUnknown(t *testing.T) {
 			t.Helper()
 			must(t, os.Symlink("/etc/hostname", filepath.Join(root, "host")))
 		},
+		"symlink into the state folder": func(t *testing.T, root string) {
+			t.Helper()
+			must(t, os.Symlink("../.shinsoku/runs/x/report.json", filepath.Join(root, "src/report.json")))
+		},
+		"symlink to the vtc folder": func(t *testing.T, root string) {
+			t.Helper()
+			must(t, os.Symlink(filepath.Join(root, ".vtc"), filepath.Join(root, "vtc")))
+		},
+		"symlink into the git objects": func(t *testing.T, root string) {
+			t.Helper()
+			must(t, os.Symlink(".git/objects/ab", filepath.Join(root, "objects")))
+		},
 		"hard link inside the tree": func(t *testing.T, root string) {
 			t.Helper()
 			must(t, os.Link(filepath.Join(root, "a.txt"), filepath.Join(root, "src/a2.txt")))

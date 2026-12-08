@@ -267,6 +267,18 @@ func TestEveryChangeAfterARecordEndsInAScan(t *testing.T) {
 			must(f.t, fh.Close())
 			return nil
 		},
+		"a ledger replaced by another of the same size": func(f *fixture) []string {
+			path := filepath.Join(f.root, ".shinsoku", "cache", "ledger.jsonl")
+			data, err := os.ReadFile(path)
+			must(f.t, err)
+			edited := bytes.Replace(data, []byte(`"verdict":"served"`), []byte(`"verdict":"absent"`), 1)
+			if bytes.Equal(edited, data) {
+				f.t.Fatalf("no served line in the ledger:\n%s", data)
+			}
+			must(f.t, os.WriteFile(path+".new", edited, 0o644))
+			must(f.t, os.Rename(path+".new", path))
+			return nil
+		},
 		"cache clear":                                  clearCache,
 		"cache clear of an absolute --cache-dir":       clearCache,
 		"cache clear of a --cache-dir under .shinsoku": clearCache,
