@@ -57,12 +57,15 @@ type Memo struct {
 	walks   map[string][]string
 	digests map[string]string
 	read    map[string]bool
+	absent  map[string]bool
+	lists   map[string]map[string]iofs.FileMode
+	folders map[string]iofs.FileInfo
 	reals   map[string]string
 }
 
 // NewMemo returns an empty Memo whose reads all start at start, backed by the digests of earlier runs in disk (nil for none).
 func NewMemo(start time.Time, disk *Digests) *Memo {
-	return &Memo{start: start, disk: disk, walks: map[string][]string{}, digests: map[string]string{}, read: map[string]bool{}, reals: map[string]string{}}
+	return &Memo{start: start, disk: disk, walks: map[string][]string{}, digests: map[string]string{}, read: map[string]bool{}, absent: map[string]bool{}, lists: map[string]map[string]iofs.FileMode{}, folders: map[string]iofs.FileInfo{}, reals: map[string]string{}}
 }
 
 func (m *Memo) note(abs string) {
@@ -78,22 +81,51 @@ func (m *Memo) noteAbsent(abs string) {
 	if m == nil {
 		return
 	}
-	for d := abs; ; d = filepath.Dir(d) {
-		if _, err := os.Lstat(d); err == nil || d == filepath.Dir(d) {
-			m.note(d)
-			return
+	m.mu.Lock()
+	m.absent[abs] = true
+	m.mu.Unlock()
+}
+
+func (m *Memo) noteEntry(parent, abs string, d iofs.DirEntry, walked bool) {
+	if m == nil {
+		return
+	}
+	var info iofs.FileInfo
+	if walked {
+		info, _ = d.Info()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if parent != "" {
+		if m.lists[parent] == nil {
+			m.lists[parent] = map[string]iofs.FileMode{}
+		}
+		m.lists[parent][d.Name()] = d.Type()
+	}
+	if walked {
+		m.read[abs] = true
+		if m.lists[abs] == nil {
+			m.lists[abs] = map[string]iofs.FileMode{}
+		}
+		if info != nil {
+			m.folders[abs] = info
 		}
 	}
 }
 
-// Unchanged reports whether no file or folder the memo read has changed since the memo was made, judged by change times
-// older than that by the 2 second racy margin; false when any is newer, gone, or the system gives no change time.
+// Unchanged reports whether nothing the memo read has changed since it was made: change times older than the 2 second
+// racy margin, or a walked folder that still lists the same entries; an absent path must still be absent.
 func (m *Memo) Unchanged() bool {
 	if m == nil {
 		return false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	for p := range m.absent {
+		if _, err := os.Lstat(p); !errors.Is(err, iofs.ErrNotExist) {
+			return false
+		}
+	}
 	limit := m.start.Add(-racyMargin)
 	for p := range m.read {
 		info, err := os.Lstat(p)
@@ -102,7 +134,7 @@ func (m *Memo) Unchanged() bool {
 				return false
 			}
 			changed, ok := changeTime(p, info)
-			if !ok || !changed.Before(limit) {
+			if (!ok || !changed.Before(limit)) && !m.sameEntries(p, info) {
 				return false
 			}
 			if info.Mode()&iofs.ModeSymlink == 0 {
@@ -115,6 +147,24 @@ func (m *Memo) Unchanged() bool {
 }
 
 const racyMargin = 2 * time.Second
+
+func (m *Memo) sameEntries(dir string, info iofs.FileInfo) bool {
+	want, listed := m.lists[dir]
+	walked, seen := m.folders[dir]
+	if !listed || !seen || !info.IsDir() || !os.SameFile(walked, info) {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != len(want) {
+		return false
+	}
+	for _, e := range entries {
+		if typ, ok := want[e.Name()]; !ok || typ != e.Type() {
+			return false
+		}
+	}
+	return true
+}
 
 func (m *Memo) real(p string) string {
 	if m != nil {
@@ -322,13 +372,19 @@ func (t Tree) walk(rel string, visit func(rel string) error) error {
 			return fmt.Errorf("%w: %w", ErrUnhashable, err)
 		}
 		r = filepath.ToSlash(r)
+		parent := ""
+		if p != start {
+			parent = filepath.Dir(p)
+		}
 		if d.IsDir() {
 			if d.Name() == ".git" || r == ".shinsoku" || r == ".vtc" {
+				t.Memo.noteEntry(parent, p, d, false)
 				return filepath.SkipDir
 			}
-			t.Memo.note(p)
+			t.Memo.noteEntry(parent, p, d, true)
 			return nil
 		}
+		t.Memo.noteEntry(parent, p, d, false)
 		files = append(files, r)
 		return nil
 	})
