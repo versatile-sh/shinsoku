@@ -47,6 +47,13 @@ type cacheSpec struct {
 	access cache.Sources
 }
 
+func (s *cacheSpec) keyID() string {
+	if s.remote == nil {
+		return ""
+	}
+	return remote.KeyID(s.remote.SignKey)
+}
+
 func newCacheSpec(g port.Gate, o runOptions) *cacheSpec {
 	if g.Cache == nil || o.noCache || o.sources == (cache.Sources{}) {
 		return nil
@@ -605,7 +612,7 @@ func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate,
 				hit = false
 			}
 			if hit {
-				kd.Hit, kd.EntryTree, kd.Unverified, p.entries[s.ID] = true, e.Tree, e.Remote && !e.Signed, e
+				kd.Hit, kd.EntryTree, kd.Unverified, p.entries[s.ID] = true, e.Tree, !e.TrustedUnder(k.spec.keyID()), e
 				_, canRestore := store.(port.Artifacts)
 				kd.Restorable = e.Restores && canRestore
 			}
@@ -760,7 +767,7 @@ func (rc *resultCache) check(pt *part, part, verdict, reason string) {
 		Def: rc.pre.defs[pt.logical], Key: pt.key, Verdict: verdict, Reason: reason,
 	}
 	if pt.hit {
-		c.Origin, c.OriginTree, c.Unverified = pt.entry.Run, pt.entry.Tree, pt.entry.Remote && !pt.entry.Signed
+		c.Origin, c.OriginTree, c.Unverified = pt.entry.Run, pt.entry.Tree, !pt.entry.TrustedUnder(rc.spec.keyID())
 	}
 	if rc.start != nil {
 		c.Commit, c.Tree = rc.start.Head, rc.start.Tree

@@ -166,7 +166,7 @@ func forgeRemote(t *testing.T, api, key string, extra map[string]any) {
 func TestAnUnsignedRemoteHitRunsAndIsCheckedEvenWhenTheStepIsTrusted(t *testing.T) {
 	for name, extra := range map[string]map[string]any{
 		"plain":            nil,
-		"claims local":     {"remote": false, "signed": true, "tree": "tree-3", "commit": "abc1234"},
+		"claims local":     {"remote": false, "signed": true, "signed_by": "forged", "tree": "tree-3", "commit": "abc1234"},
 		"claims a failure": {"status": "failed", "exit_code": 1},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -245,5 +245,74 @@ func TestAnEntryWrittenBeforeEntryVersionsIsAMiss(t *testing.T) {
 	r, rep := p.run(t)
 	if build := byID(rep)["build"]; r.code != app.ExitOK || build.Cache.Decision == schema.CacheServed || build.Status == schema.StatusCached {
 		t.Fatalf("an entry without a version was used: %d %s %+v\n%s", r.code, build.Status, build.Cache, r.stderr)
+	}
+}
+
+func TestCacheServeSweepsTemporaryFilesBeforeItServes(t *testing.T) {
+	dir := t.TempDir()
+	store := filepath.Join(dir, "store")
+	stale := []string{"h1.0011223344556677.tmp", "h1.0011223344556677.tmp.meta"}
+	writeFiles(t, store, map[string]string{stale[0]: "partial", stale[1]: "{}"})
+	ctx, cancel := context.WithCancel(t.Context())
+	pr, pw := io.Pipe()
+	exit := make(chan int, 1)
+	go func() {
+		code := app.Run(ctx, newEnv(t, dir), []string{"cache", "serve", "--dir=store", "--addr=127.0.0.1:0"}, pw, io.Discard)
+		pw.Close()
+		exit <- code
+	}()
+	if _, err := bufio.NewReader(pr).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range stale {
+		if _, err := os.Stat(filepath.Join(store, name)); !os.IsNotExist(err) {
+			t.Errorf("%s is still there once the server serves: %v", name, err)
+		}
+	}
+	cancel()
+	if code := <-exit; code != app.ExitOK {
+		t.Fatalf("exit %d", code)
+	}
+}
+
+func TestASignedRemoteHitIsNotTrustedUnderAnotherSigningKey(t *testing.T) {
+	oldKey := append(os.Environ(), "SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY=0123456789abcdef0123456789abcdef")
+	newKey := append(os.Environ(), "SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY=fedcba9876543210fedcba9876543210")
+	yml := strings.Replace(buildYML, "cache: {agreements: 1}", "cache: {agreements: 1, ignore-env: [SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY]}", 1)
+	for name, later := range map[string][]string{"a rotated key": newKey, "no key": os.Environ()} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(remote.Server{Dir: t.TempDir(), Token: "tok"})
+			t.Cleanup(srv.Close)
+			remoteFlags := []string{"--api=" + srv.URL, "--token=tok", "--signature"}
+			a := newCacheProject(t, yml, map[string]string{"src/a.txt": "changed", "use/u.txt": "u", ".gitignore": "dist/\n"})
+			a.setEnviron(oldKey)
+			if r, _ := a.run(t, append([]string{"--cache=local:rw,remote:w"}, remoteFlags...)...); r.code != app.ExitOK {
+				t.Fatalf("setup: %d\n%s", r.code, r.stderr)
+			}
+			p := newCacheProject(t, yml, map[string]string{"src/a.txt": "a", "use/u.txt": "u", ".gitignore": "dist/\n"})
+			p.setEnviron(oldKey)
+			trust(t, p)
+			writeFiles(t, p.dir, map[string]string{"src/a.txt": "changed"})
+			p.commit(3)
+			if r, rep := p.run(t, append([]string{"--cache=local:rw,remote:r"}, remoteFlags...)...); r.code != app.ExitOK || byID(rep)["build"].Cache.Decision != schema.CacheServed {
+				t.Fatalf("setup: a hit signed under the current key is served: %d %+v\n%s", r.code, byID(rep)["build"].Cache, r.stderr)
+			}
+			if err := os.RemoveAll(filepath.Join(p.dir, "dist")); err != nil {
+				t.Fatal(err)
+			}
+			p.setEnviron(later)
+			args := []string{"--cache=local:rw"}
+			if name == "a rotated key" {
+				args = append([]string{"--cache=local:rw,remote:r"}, remoteFlags...)
+			}
+			r, rep := p.run(t, args...)
+			build := byID(rep)["build"]
+			if r.code != app.ExitOK || build.Status == schema.StatusCached || build.Cache.Decision == schema.CacheServed {
+				t.Fatalf("a hit signed under another key was trusted: %d %s %+v\n%s", r.code, build.Status, build.Cache, r.stderr)
+			}
+			if readFile(t, p.dir, "dist/a.js") != "built" {
+				t.Fatal("the step did not run")
+			}
+		})
 	}
 }

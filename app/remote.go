@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -98,14 +97,15 @@ func cacheServeCmd(ctx context.Context, env Env, args []string, stdout io.Writer
 	if !filepath.IsAbs(root) {
 		root = filepath.Join(env.Dir, root)
 	}
-	if err := os.MkdirAll(root, 0o750); err != nil {
+	store := remote.Server{Dir: root, Token: *token, MaxUpload: limits[0], MaxStore: limits[1]}
+	if err := store.Prepare(); err != nil {
 		return err
 	}
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", *addr)
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: remote.Server{Dir: root, Token: *token, MaxUpload: limits[0], MaxStore: limits[1]}, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: store, ReadHeaderTimeout: 10 * time.Second}
 	fmt.Fprintf(stdout, "shinsoku: serving the remote cache of %s on http://%s\n", root, ln.Addr())
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
