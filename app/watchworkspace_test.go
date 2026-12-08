@@ -32,6 +32,7 @@ func watchWorkspace(t *testing.T, buildInputs, lintInputs string) (string, []str
 		"apps/web/package.json":       `{"name":"web","version":"1.0.0","dependencies":{"@acme/ui":"*","util":"workspace:*"},"scripts":{"build":"x","lint":"x"}}`,
 		"apps/web/src/index.ts":       "1\n",
 		"shinsoku.json":               `{"tasks":{"build":{"dependsOn":["^build"],"outputs":["dist/**"]` + buildInputs + `},"lint":{"dependsOn":["build"]` + lintInputs + `}}}`,
+		"tsconfig.base.json":          "{}\n",
 		"node_modules/left-pad/a.js":  "1\n",
 		"packages/ui/node_modules/.x": "1\n",
 	}
@@ -152,6 +153,18 @@ func TestWatchByInputsSkipsAFileOutsideTheInputs(t *testing.T) {
 
 	got = w.edit("packages/ui/src/index.ts", "2\n", 1)
 	sameSet(t, "an edit of an input of ui", got, []string{"ui:build", "ui:lint", "web:build", "web:lint"})
+}
+
+func TestWatchRerunsAPackageTaskWhoseInputsReachARootFile(t *testing.T) {
+	for _, by := range []string{"package", "inputs"} {
+		t.Run(by, func(t *testing.T) {
+			dir, extra := watchWorkspace(t, `,"inputs":["$TURBO_DEFAULT$","$TURBO_ROOT$/tsconfig.base.json"]`, "")
+			w := startWatch(t, dir, extra, "--by", by)
+			waitFor(t, "the first runs", func() bool { return w.finished() >= 2 })
+			got := w.edit("tsconfig.base.json", `{"strict":true}`+"\n", 1)
+			sameSet(t, "an edit of a root file a build input names", got, []string{"ui:build", "ui:lint", "web:build", "web:lint"})
+		})
+	}
 }
 
 func TestWatchRefusesAnUnknownBy(t *testing.T) {

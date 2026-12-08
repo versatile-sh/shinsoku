@@ -23,6 +23,7 @@ const (
 		syscall.IN_DELETE_SELF | syscall.IN_MOVE_SELF | syscall.IN_MOVED_FROM | syscall.IN_MOVED_TO |
 		syscall.IN_DONT_FOLLOW | syscall.IN_ONLYDIR
 	maxHazards = 1024
+	hardLink   = "a file has another hard link"
 )
 
 type watcher struct {
@@ -192,7 +193,7 @@ func (w *watcher) inspect(rel string) {
 		}
 	case syscall.S_IFREG:
 		if st.Nlink > 1 {
-			w.hazard(rel, "a file has another hard link")
+			w.hazard(rel, hardLink)
 			return
 		}
 	}
@@ -201,6 +202,9 @@ func (w *watcher) inspect(rel string) {
 
 func (w *watcher) hazard(rel, why string) {
 	if w.changed != nil {
+		if why == hardLink {
+			w.broken = why + ": " + rel
+		}
 		return
 	}
 	w.hazards[rel] = why

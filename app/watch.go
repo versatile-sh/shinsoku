@@ -9,7 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/versatile-sh/shinsoku/core/plan"
@@ -61,9 +61,11 @@ func watchCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 		return err
 	}
 	out := &lockedWriter{w: stdout}
+	locks := &stepLocks{held: map[string]chan struct{}{}}
 	hashes := newContentHashes(env.Dir)
+	var gate atomic.Pointer[port.Gate]
 	load := func(ctx context.Context) (watchloop.Config, error) {
-		return watchConfig(ctx, env, *name, tasks, *debounce, *by, hashes)
+		return watchConfig(ctx, env, *name, tasks, *debounce, *by, hashes, &gate)
 	}
 	if _, err := load(ctx); err != nil {
 		return err
@@ -76,6 +78,9 @@ func watchCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	var watcher port.Watcher = watch.Poller{Root: env.Dir, Interval: *interval, Skip: skip, Ticker: ticker}
 	if w, err := (daemon.Changes{Root: env.Dir, Skip: skip, Ticker: ticker, Now: env.Now}).Start(); err == nil {
 		watcher = w
+		if c, ok := w.(io.Closer); ok {
+			defer c.Close()
+		}
 	} else if !errors.Is(err, daemon.ErrUnsupported) {
 		fmt.Fprintln(out, "inotify cannot watch the tree, scanning it instead:", err)
 	}
@@ -83,14 +88,14 @@ func watchCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 		Watcher: watcher,
 		Load:    load,
 		Run: func(ctx context.Context, unit string, steps []string) error {
-			if steps == nil {
-				steps = strings.Fields(unit)
+			run := func(args []string) error {
+				err := runCmd(ctx, env, append([]string{"--gate", *name}, args...), out, out)
+				if errors.Is(err, errFailed) {
+					return errors.New("a step failed")
+				}
+				return err
 			}
-			err := runCmd(ctx, env, append([]string{"--gate", *name}, steps...), out, out)
-			if errors.Is(err, errFailed) {
-				return errors.New("a step failed")
-			}
-			return err
+			return locks.run(ctx, *gate.Load(), unit, steps, run)
 		},
 		Now: env.Now, After: time.After, Out: out,
 	}
@@ -98,7 +103,7 @@ func watchCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	return session.Watch(ctx)
 }
 
-func watchConfig(ctx context.Context, env Env, name string, tasks []string, debounce time.Duration, by string, hashes *contentHashes) (watchloop.Config, error) {
+func watchConfig(ctx context.Context, env Env, name string, tasks []string, debounce time.Duration, by string, hashes *contentHashes, gate *atomic.Pointer[port.Gate]) (watchloop.Config, error) {
 	hashes.reset()
 	cfg, err := loadConfig(env)
 	if err != nil {
@@ -129,12 +134,15 @@ func watchConfig(ctx context.Context, env Env, name string, tasks []string, debo
 	units := watchUnits(g, tasks, closures)
 	out := watchloop.Config{
 		Tasks: slices.Collect(maps.Keys(units)), Debounce: debounce, StateDir: stateDir,
-		ConfigFiles: slices.Concat(formatFiles(env), sel.graphFiles()),
+		ConfigFiles: formatFiles(env),
+		Reloads:     sel.graphFile,
+		Reads:       func(unit, p string) bool { return sel.reads(units[unit], p) },
 		Select:      func(paths []string) map[string][]string { return sel.pick(ctx, units, paths) },
 		Restartable: func(unit string) bool { return restartable(g, slices.Collect(maps.Keys(units[unit].closure))) },
 		Output:      sel.output,
 		Unchanged:   hashes.unchanged,
 	}
+	gate.Store(&g)
 	if ig, ok := env.Registry.Repo.(interface {
 		Ignored(ctx context.Context, dir string, paths []string) ([]string, error)
 	}); ok {

@@ -43,18 +43,20 @@ type watchSelector struct {
 	goSteps  []port.Step
 	w        port.Workspace
 	packages map[string][]string
+	byID     map[string]port.Step
 	mu       sync.Mutex
 	locks    map[string]string
 	lockErr  error
 }
 
 func newWatchSelector(env Env, g port.Gate, by string) (*watchSelector, error) {
-	s := &watchSelector{env: env, g: g, by: by, inputs: map[string]affect.Patterns{}, needers: map[string][]string{}, packages: map[string][]string{}}
+	s := &watchSelector{env: env, g: g, by: by, inputs: map[string]affect.Patterns{}, needers: map[string][]string{}, packages: map[string][]string{}, byID: map[string]port.Step{}}
 	var err error
 	if s.always, err = affect.Compile(append(slices.Clone(affect.DefaultAlways), g.Always...)); err != nil {
 		return nil, err
 	}
 	for _, step := range g.Steps {
+		s.byID[step.ID] = step
 		globs, err := plan.AffectInputs(step)
 		if err != nil {
 			return nil, err
@@ -93,17 +95,40 @@ func newWatchSelector(env Env, g port.Gate, by string) (*watchSelector, error) {
 	return s, nil
 }
 
-func (s *watchSelector) graphFiles() []string {
+func (s *watchSelector) graphFile(p string) bool {
 	if len(s.w.Packages) == 0 {
-		return nil
+		return false
 	}
-	out := []string{rootManifest, "pnpm-workspace.yaml"}
-	for _, p := range s.w.Packages {
-		for _, f := range []string{"package.json", "turbo.json", "turbo.jsonc"} {
-			out = append(out, path.Join(p.Dir, f))
+	switch path.Base(p) {
+	case rootManifest, "turbo.json", "turbo.jsonc":
+		return true
+	}
+	return p == "pnpm-workspace.yaml"
+}
+
+func (s *watchSelector) reads(u watchUnit, p string) bool {
+	if ok, _ := s.always.Match(p); ok || slices.Contains(lockfile.Files, p) {
+		return true
+	}
+	var owners []string
+	if s.by == watchByPackage && len(s.w.Packages) > 0 {
+		owners, _ = filter.Owners(s.w, nil, []string{p})
+	}
+	for id := range u.closure {
+		step := s.byID[id]
+		if step.Go != nil {
+			return true
+		}
+		if ok, _ := s.inputs[id].Match(p); ok {
+			return true
+		}
+		if step.Package != "" && slices.ContainsFunc(owners, func(o string) bool {
+			return o == step.Package || slices.Contains(workspace.Closure(s.w, step.Package), o)
+		}) {
+			return true
 		}
 	}
-	return out
+	return false
 }
 
 func (s *watchSelector) output(p string) bool {
@@ -176,7 +201,7 @@ func (s *watchSelector) hit(ctx context.Context, paths []string) (map[string]boo
 	}
 	var goSteps []port.Step
 	for _, step := range s.g.Steps {
-		if hit[step.ID] || (s.by == watchByPackage && step.Package != "" && len(s.w.Packages) > 0) {
+		if hit[step.ID] {
 			continue
 		}
 		in := s.inputs[step.ID]
@@ -268,6 +293,82 @@ func watchUnits(g port.Gate, tasks []string, closures map[string][]string) map[s
 		out[strings.Join(m, " ")] = u
 	}
 	return out
+}
+
+type stepLocks struct {
+	mu   sync.Mutex
+	held map[string]chan struct{}
+}
+
+func (l *stepLocks) acquire(ctx context.Context, ids []string) (func(), error) {
+	var got []chan struct{}
+	release := func() {
+		for _, c := range got {
+			<-c
+		}
+	}
+	for _, id := range slices.Compact(slices.Sorted(slices.Values(ids))) {
+		l.mu.Lock()
+		c := l.held[id]
+		if c == nil {
+			c = make(chan struct{}, 1)
+			l.held[id] = c
+		}
+		l.mu.Unlock()
+		select {
+		case c <- struct{}{}:
+			got = append(got, c)
+		case <-ctx.Done():
+			release()
+			return nil, ctx.Err()
+		}
+	}
+	return release, nil
+}
+
+func (l *stepLocks) run(ctx context.Context, g port.Gate, unit string, steps []string, run func(args []string) error) error {
+	if steps == nil {
+		for _, t := range strings.Fields(unit) {
+			steps = append(steps, plan.Named(g, t)...)
+		}
+	}
+	sub, err := plan.Select(g, steps)
+	if err != nil {
+		return err
+	}
+	lasting := map[string]bool{}
+	for _, s := range sub.Steps {
+		if s.Persistent {
+			lasting[s.ID] = true
+			for _, w := range s.With {
+				lasting[w] = true
+			}
+		}
+	}
+	var first, last []string
+	for _, s := range sub.Steps {
+		if lasting[s.ID] {
+			last = append(last, s.ID)
+		} else {
+			first = append(first, s.ID)
+		}
+	}
+	if len(first) > 0 {
+		release, err := l.acquire(ctx, first)
+		if err != nil {
+			return err
+		}
+		if len(last) == 0 {
+			defer release()
+			return run(steps)
+		}
+		err = run(append([]string{"--only"}, first...))
+		release()
+		if err != nil {
+			return err
+		}
+	}
+	return run(append([]string{"--only"}, last...))
 }
 
 type contentHashes struct {

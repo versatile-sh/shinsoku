@@ -23,16 +23,18 @@ const (
 var ModuleFiles = []string{"go.mod", "go.sum", "go.work", "go.work.sum"}
 
 // Config is one watch session: Select maps changed paths to tasks and the steps each reruns (nil: all); Ignored, Unchanged
-// and Output drop ignored, same-content and output paths; Restartable says whether a running task may restart (nil: always).
+// and Output drop paths, Reads keeps a same-content path a running task may read (nil: all), Reloads adds config files.
 type Config struct {
 	Tasks       []string
 	Debounce    time.Duration
 	MaxWait     time.Duration
 	StateDir    string
 	ConfigFiles []string
+	Reloads     func(path string) bool
 	Select      func(paths []string) map[string][]string
 	Ignored     func(paths []string) []string
 	Unchanged   func(paths []string) []string
+	Reads       func(task, path string) bool
 	Output      func(path string) bool
 	Restartable func(task string) bool
 }
@@ -245,17 +247,18 @@ func (l *Loop) tick(at time.Time) []Action {
 	if slices.Contains(paths, port.Lost) {
 		return l.reload("the watcher may have missed a change")
 	}
-	for _, drop := range []func([]string) []string{l.cfg.Ignored, l.cfg.Unchanged} {
-		if drop == nil || len(paths) == 0 {
-			continue
-		}
-		gone := drop(paths)
+	if l.cfg.Ignored != nil {
+		gone := l.cfg.Ignored(paths)
 		paths = slices.DeleteFunc(paths, func(p string) bool { return slices.Contains(gone, p) })
+	}
+	if l.cfg.Unchanged != nil && len(paths) > 0 {
+		same := l.cfg.Unchanged(paths)
+		paths = slices.DeleteFunc(paths, func(p string) bool { return slices.Contains(same, p) && !l.readByRunning(p) })
 	}
 	if len(paths) == 0 {
 		return nil
 	}
-	if i := slices.IndexFunc(paths, func(p string) bool { return slices.Contains(l.cfg.ConfigFiles, p) }); i >= 0 {
+	if i := slices.IndexFunc(paths, l.isConfig); i >= 0 {
 		return l.reload(paths[i] + " changed")
 	}
 	reason, picked := l.selectTasks(paths)
@@ -266,6 +269,19 @@ func (l *Loop) tick(at time.Time) []Action {
 		}
 	}
 	return out
+}
+
+func (l *Loop) isConfig(p string) bool {
+	return slices.Contains(l.cfg.ConfigFiles, p) || (l.cfg.Reloads != nil && l.cfg.Reloads(p))
+}
+
+func (l *Loop) readByRunning(p string) bool {
+	for t := range l.running {
+		if l.cfg.Reads == nil || l.cfg.Reads(t, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func (l *Loop) selectTasks(paths []string) (string, map[string][]string) {

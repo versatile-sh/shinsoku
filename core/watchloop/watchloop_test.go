@@ -279,6 +279,25 @@ func TestUnchangedContentDoesNotRerun(t *testing.T) {
 	s.expect(s.loop.Handle(watchloop.Tick{At: at(500)}), watchloop.Start{Task: "web", Run: 3, Reason: "web/x.ts changed"})
 }
 
+func TestASameContentRevertWhileARunReadsThePathRestartsIt(t *testing.T) {
+	cfg := config()
+	cfg.Unchanged = func(paths []string) []string { return slices.Clone(paths) }
+	cfg.Reads = func(task, p string) bool { return task == "api" && strings.HasPrefix(p, "api/") }
+	idle := begin(t, cfg)
+	idle.loop.Handle(watchloop.Changed{Paths: []string{"api/a.go"}, At: at(0)})
+	idle.expect(idle.loop.Handle(watchloop.Tick{At: at(200)}))
+	l, err := watchloop.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Begin()
+	l.Handle(watchloop.Changed{Paths: []string{"api/a.go", "web/x.ts"}, At: at(0)})
+	got := l.Handle(watchloop.Tick{At: at(200)})
+	if want := []watchloop.Action{watchloop.Cancel{Task: "api", Run: 1}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("%#v, want only api restarted: it runs and may have read api/a.go between the edit and the revert", got)
+	}
+}
+
 func TestALostChangeReloadsAndRerunsEverything(t *testing.T) {
 	s := begin(t, config())
 	s.loop.Handle(watchloop.Changed{Paths: []string{port.Lost}, At: at(0)})

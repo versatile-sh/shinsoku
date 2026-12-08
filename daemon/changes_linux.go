@@ -51,6 +51,12 @@ type started struct {
 	ticker func(d time.Duration) (<-chan time.Time, func())
 }
 
+// Close stops watching; Watch closes too when it returns, and a second close does nothing.
+func (s started) Close() error {
+	s.w.close()
+	return nil
+}
+
 func (s started) Watch(ctx context.Context, emit func(paths []string)) error {
 	defer s.w.close()
 	ticks, stop := s.ticker(Collect)

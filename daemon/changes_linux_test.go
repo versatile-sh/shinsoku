@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,6 +67,17 @@ func TestChangesEmitsLostAfterARewatch(t *testing.T) {
 	}
 	if got := taken(t, w); !slices.Contains(got, port.Lost) {
 		t.Fatalf("changed %v after a folder moved, want port.Lost", got)
+	}
+}
+
+func TestChangesRefusesATreeWithAHardLinkSoTheCallerScans(t *testing.T) {
+	root := tree(t)
+	if err := os.Link(filepath.Join(root, "a.txt"), filepath.Join(root, "src/linked.txt")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Changes{Root: root, Ticker: func(time.Duration) (<-chan time.Time, func()) { return nil, func() {} }, Now: fixedClock}.Start()
+	if err == nil || !strings.Contains(err.Error(), "hard link") {
+		t.Fatalf("err %v, want a refusal naming the hard link", err)
 	}
 }
 

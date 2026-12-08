@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"maps"
 	"os"
 	"path/filepath"
@@ -73,4 +74,37 @@ func TestContentHashesDropOnlyARewriteWithTheSameContent(t *testing.T) {
 	if got := c.unchanged([]string{"a.txt"}); len(got) != 0 {
 		t.Fatalf("a removal counted as unchanged: %v", got)
 	}
+}
+
+func TestStepLocksRunAPersistentUnitsNeedsUnderTheLockThenTheServerAlone(t *testing.T) {
+	g := port.Gate{Steps: []port.Step{{ID: "build"}, {ID: "dev", Persistent: true, Needs: []string{"build"}}}}
+	l := &stepLocks{held: map[string]chan struct{}{}}
+	var calls [][]string
+	err := l.run(t.Context(), g, "dev", nil, func(args []string) error {
+		if len(args) > 1 && args[1] == "build" {
+			if _, err := l.acquire(canceled(t), []string{"build"}); err == nil {
+				t.Error("build was not locked while its run went on")
+			}
+		}
+		calls = append(calls, args)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := [][]string{{"--only", "build"}, {"--only", "dev"}}; !slices.EqualFunc(calls, want, slices.Equal) {
+		t.Fatalf("runs %v, want %v", calls, want)
+	}
+	release, err := l.acquire(t.Context(), []string{"build"})
+	if err != nil {
+		t.Fatalf("build stayed locked while the server ran: %v", err)
+	}
+	release()
+}
+
+func canceled(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	return ctx
 }
