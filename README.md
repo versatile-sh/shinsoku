@@ -102,11 +102,12 @@ shinsoku <command> [flags]
 | `run [task...]` | Runs the gate, or the named tasks and the tasks they need. |
 | `ls [--packages]` | Lists the tasks. With `--packages`, lists the Go packages of each `go:` task and the packages of a JS workspace. |
 | `report [run]` | Prints a run. The default is the latest. |
+| `query packages\|tasks\|affected` | The workspace packages, the tasks, or what a change affects and why, as a table or stable JSON. See [Query](#query). |
 | `cache status` | How many entries each task has, and the agreement streak. |
 | `cache clear [--task id]` | Deletes cached results of one task, or of every task. |
 | `graph [--packages]` | The task graph as DOT, Mermaid or JSON. `--packages` adds Go packages and their imports. |
 | `boundaries [--filter s] [--json]` | Checks imports that leave their package, undeclared dependencies and tag rules. See [Boundaries](#boundaries). |
-| `watch [task...]` | Reruns the tasks a file change reaches, until Ctrl-C. |
+| `watch [task...] [--by package\|inputs]` | Reruns the tasks a file change reaches, until Ctrl-C. |
 | `prune <package pattern...>` | A copy of the repository with only what those Go packages need. |
 | `daemon [status\|stop] [--idle d]` | Watches the project tree so a run whose every task is served skips the scan. Opt in, Linux. |
 | `version`, `help` | The version, and the command list. |
@@ -215,7 +216,11 @@ A stored entry keeps the end of the log of the run that made it (up to 4 MiB) an
 
 `--output-logs` takes `full`, `hash-only` (one `hash` line with the key per task), `new-only` (no start line for a task the cache serves), `errors-only` and `none`; a `shinsoku.json` task may set `outputLogs`, and the flag wins. The log files under `.shinsoku/runs/` always hold the replayed log.
 
-`shinsoku watch` reruns a task when a changed path matches the gate `always` list, the task `inputs`, or a file in its Go package closure. A listing error reruns every task.
+`shinsoku watch` reruns only the steps a change reaches, with the steps they need, in graph order. A step is reached when a changed path matches the gate `always` list (every step), its `inputs`, or a file in its Go package closure; then every step that needs a reached step is reached too. Watched tasks that share a step run as one, and every run takes a lock on the steps it runs, so a shared step never runs twice at once: a task with a persistent step runs its needs under the lock, then its persistent steps under their own lock for as long as they run. After a failed run, the next change reruns the whole task, so a red step is run and reported again until it passes. A listing error reruns every task.
+
+In a JS workspace, `--by package` (the default, as in `turbo watch`) reruns every task of the package that holds the changed file and of every package that depends on it, and every task whose `inputs` match, such as a `$TURBO_ROOT$/` file outside its package. `--by inputs` reruns only the tasks whose `inputs` (or default files) match, and their dependents in the task graph: an edit of a file outside a task's inputs, such as a README when `inputs` is `["src/**"]`, does not rerun it. An edit of the lockfile reruns the packages whose locked dependency closure changed (and, by package, their dependents); a lockfile that cannot be read reruns everything. An edit of any `package.json`, `turbo.json` or `pnpm-workspace.yaml`, including one of a new package, reads the configuration again and reruns everything.
+
+A change never counts when git ignores it, when it is in `.shinsoku/`, `.git/` or `node_modules/`, or when it matches any task's declared `outputs` (a task that reads another task's output reruns only when it needs that task), so a task that writes its outputs, even tracked ones, does not loop. A file whose content and mode are the same as the last time it was seen does not count either, unless a running task may read it: an edit undone within one debounce while a task runs still restarts that task, so its result is never built from the undone content. A batch of more than 256 paths, such as a branch switch, is not compared by content. A task that rewrites an undeclared file with the same content reruns at most once; one that rewrites its own inputs while it runs keeps restarting, and with `--by package` its inputs are every file of its package that is neither git-ignored nor a declared output. A change while a task runs cancels it and the restart covers the steps of the cancelled run too; a change while the configuration is being read waits for it. A persistent task that is not `interruptible` is never restarted, and neither are the steps only it needs, so they keep their first result until it stops. Deleting a declared output from outside, such as `rm -rf dist`, reruns nothing. On Linux the tree is watched with inotify (the watcher of the daemon, run in the watch process; no daemon needed), and an overflowed queue or a moved folder reloads and reruns everything; elsewhere, or when the tree holds more than 100000 folders or a hard-linked file outside `node_modules` at start, the tree is scanned every `--interval`. A watcher that fails mid-session, such as when the root is removed or a hard link appears, stops `watch` with the reason.
 
 **Daemon (opt-in, Linux).** `shinsoku daemon` runs in the foreground, watches the project tree with inotify and answers one question: has anything under the tree changed since a run read it? A `shinsoku run` that finds a daemon asks first. When every task of the last run was served from the cache and nothing changed, not even a file outside the keys, the run replays the output, run record and ledger lines of that run (about 2 ms) instead of scanning the tree. Any doubt means a normal scan, and the result is the same either way.
 
@@ -242,6 +247,8 @@ A stored entry keeps the end of the log of the run that made it (up to 4 MiB) an
 | `turbo run --affected` | `shinsoku run --affected`: [Affected packages](#affected) |
 | `turbo ls --output=json` | `shinsoku ls --packages --json`: the workspace packages, their paths, scripts and dependencies |
 | `turbo run build` with a `build` task in `turbo.json` | a `shinsoku.json` task `build` without `command` |
+| `turbo query affected [--tasks] [--exit-code]` | `shinsoku query affected [--tasks] [--exit-code]`: [Query](#query) |
+| `turbo query ls` | `shinsoku query packages` (`query ls` works too) |
 | `turbo boundaries` | `shinsoku boundaries`: [Boundaries](#boundaries) |
 | `turbo run --graph` | `shinsoku graph` and `shinsoku run --graph` |
 | `turbo watch` | `shinsoku watch` |
@@ -269,7 +276,7 @@ A stored entry keeps the end of the log of the run that made it (up to 4 MiB) an
 - A remote failure never fails a run: the first one prints a warning, the rest of the run uses the local cache, and the request that failed is a miss. Every request ends at the timeout. The token is never printed, and never sent over plain `http` to a host that is not loopback: such an address is refused with the fix (use `https`).
 - With `--signature` every upload is tagged with an HMAC-SHA256 of the artifact bound to its hash and team, and a download without a valid tag is a miss. Asking for signing without a key ignores the remote cache instead of running unsigned.
 - An artifact that does not unpack, whose entry is not the key asked for, is not a passing result, lists a file twice or with a mode beyond the permission bits (setuid, setgid, sticky), or whose files do not match their digests is a miss and leaves nothing in the local cache.
-- A remote hit is used only when it carries a verified signature (`--signature`) and the step has earned the configured agreements locally. Without `--signature`, anyone who may write to the server could plant a result, so an unsigned remote hit always runs and is checked, whatever the step's streak; its passing run then replaces it in the local cache. The local cache records that an entry came from the remote and whether it was signed, and an entry's tree, commit and run come from the local run, never from the archive, so a step that declares no inputs is never served from the remote. A run that agrees with an unsigned remote entry is recorded but never adds to the step's streak, so planted entries cannot speed up trust.
+- A remote hit is used only when it carries a verified signature (`--signature`) and the step has earned the configured agreements locally. Without `--signature`, anyone who may write to the server could plant a result, so an unsigned remote hit always runs and is checked, whatever the step's streak; its passing run then replaces it in the local cache. The local cache records that an entry came from the remote and a fingerprint of the signing key it was verified with (never the key itself), and uses the entry only while that key is the current one: after a key change, or in a run without `--signature`, it runs and is checked like an unsigned hit, so rotating a leaked key ends the trust earned under it. An entry's tree, commit and run come from the local run, never from the archive, so a step that declares no inputs is never served from the remote. A run that agrees with an unsigned remote entry is recorded but never adds to the step's streak, so planted entries cannot speed up trust.
 - A signing key is one trust domain: whoever holds it can make any of its holders run their result. Give each team or project its own key and never reuse one across them; the server ignores the team, so two teams that share a key and a server also overwrite each other.
 - A local entry records the entry format it was written with; an entry from an older shinsoku, including one fetched from a remote before remote entries were marked, is a miss and is stored again by the next passing run.
 - The remote name of a key also covers the operating system and architecture, so a Linux artifact is never served to another platform.
@@ -304,6 +311,44 @@ A rename counts both paths. A changed file reaches the package whose directory h
 `--affected` is `--filter=...[main...HEAD]` plus the staged, unstaged and untracked files: the packages with changes and the packages that depend on them. `SHINSOKU_SCM_BASE` and `SHINSOKU_SCM_HEAD` name the refs (`TURBO_SCM_BASE` and `TURBO_SCM_HEAD` work too); with a head set, only committed changes count. With no base set, the base is `main`, then `origin/main`; if neither exists the command exits 2 and names the variable to set. With `--filter`, only the packages both choose are affected.
 
 The unit is the package: any changed file of a package affects all its tasks, and a file that matches `globalDependencies`, the default `always` list, a configuration file at the root (`shinsoku.yml`, `shinsoku.json`, `turbo.json`, `turbo.jsonc`) or the root `package.json` affects every package. A changed lockfile affects the packages whose external dependency closure (the same one the cache key uses) differs between the merge base and the head, and the packages that depend on them; when the two closures cannot be compared, every package. A rename counts both paths. A shallow clone that lacks the history counts every package as affected and says so on stderr. Each task in `run --json` carries `affected` (with its `status` and `exit_code`): `changed: <files>`, `depends on changed <packages>`, `global dependency <file> changed`, `dependencies changed in <lockfile>`, or `needed by an affected task` for a task an affected task needs. `ls --affected --json` carries the same field.
+
+<a id="query"></a>
+
+### Query
+
+`shinsoku query` answers three questions without running anything. It prints a table, or with `--json` a document whose shape only grows: a field is added under the same `schema`, never renamed or removed.
+
+| Command | Answers |
+|---|---|
+| `query packages [--filter s] [--affected]` | The workspace packages: name, path, every package each depends on (directly or not), and every package that depends on it. |
+| `query tasks [task...] [--filter s] [--affected]` | The tasks: id, package, needs, command, the inputs a change is matched against (root-relative globs), outputs, whether it is cached, whether it is persistent. |
+| `query affected [--tasks [task...]] [--exit-code]` | The affected packages, or with `--tasks` their tasks, each with every reason. |
+
+`affected` uses the base and head of [`--affected`](#affected); `--base <ref>` and `--head <ref>` override them. `--exit-code` exits 1 when anything is affected and 0 when nothing is, so a CI step can skip work; a usage or configuration error exits 2. A package's `reasons` list every cause, in this order and with no truncation:
+
+| `kind` | Fields | Means |
+|---|---|---|
+| `global` | `file` | A global file changed (`globalDependencies`, the default `always` list, a root configuration file, the root `package.json`); every package lists each one. |
+| `file` | `file` | A file of the package changed. A rename lists both paths. |
+| `lockfile` | `file`, `detail` | The lockfile (`file`, the first lockfile among the changed files, the one `detail` names) changed and the package's external dependency closure differs, or the closures could not be compared. |
+| `dependency` | `package`, `path` | A package it depends on changed; `path` is the shortest chain of workspace edges from this package to that one (`["web", "a", "b"]`). |
+| `shallow` | `detail` | A shallow clone lacks the history, so every package counts. |
+
+```json
+{
+  "schema": 1,
+  "query": "affected",
+  "base": "main",
+  "affected": true,
+  "packages": [
+    {"name": "web", "path": "apps/web", "dependencies": ["a", "b"], "dependents": [],
+     "reasons": [{"kind": "dependency", "package": "b", "path": ["web", "a", "b"]}]}
+  ],
+  "notes": []
+}
+```
+
+Here `web` depends on `a`, which depends on `b`, so its `dependencies` (every package it depends on, directly or not) are `a` and `b`. `head` is present only when one is set; `affected` only for `query affected` and `--affected`; `packages` (for `query packages` and `query affected`) or `tasks` (for `query tasks` and `query affected --tasks`) is always present and always an array, `[]` when nothing matches. A task carries the reasons of its package. The affected set and the reason of each package agree with `turbo query affected` (checked against Turborepo 2.11.14 with `mise run turbo-diff`); where Turborepo gives one reason, shinsoku lists every one.
 
 <a id="boundaries"></a>
 
