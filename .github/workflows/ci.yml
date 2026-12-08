@@ -42,3 +42,40 @@ jobs:
       - run: git fetch --no-tags origin main:refs/remotes/origin/main
       - run: pipx install semgrep
       - run: mise run check
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [rest, app-0, app-1, app-2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Exclude the work folders from Defender
+        shell: pwsh
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          Add-MpPreference -ExclusionPath $env:RUNNER_TEMP, $env:GITHUB_WORKSPACE, $env:TEMP, "$env:LOCALAPPDATA\go-build"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go build ./...
+      - run: go vet ./...
+      - name: Test
+        shell: bash
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          case "$PART" in
+            rest)
+              go test -count=1 -timeout 40m $(go list ./... | tr -d '\r' | grep -v '/app$')
+              ;;
+            app-*)
+              names=$(go test -list '^Test' ./app | tr -d '\r' | grep '^Test' | sort | awk -v s="${PART#app-}" 'NR % 3 == s' | paste -sd'|')
+              go test -count=1 -timeout 40m -run "^($names)\$" ./app
+              ;;
+          esac

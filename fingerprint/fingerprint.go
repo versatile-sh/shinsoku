@@ -93,7 +93,7 @@ func (m *Memo) Unchanged() bool {
 			if err != nil {
 				return false
 			}
-			changed, ok := changeTime(info)
+			changed, ok := changeTime(p, info)
 			if !ok || !changed.Before(limit) {
 				return false
 			}
@@ -187,7 +187,7 @@ func (m *Memo) stamp(abs string, info iofs.FileInfo) (stamp, bool) {
 			return stamp{}, false
 		}
 	}
-	return stampOf(info)
+	return stampOf(abs, info)
 }
 
 func (m *Memo) remember(key, digest string, hashed bool) {
@@ -349,6 +349,7 @@ func (t Tree) file(rel string) (cache.File, error) {
 		if err != nil {
 			return cache.File{}, fmt.Errorf("%w: %w", ErrUnhashable, err)
 		}
+		link = filepath.ToSlash(link)
 		real, err := filepath.EvalSymlinks(abs)
 		if err != nil {
 			return cache.File{}, fmt.Errorf("%w: %w", ErrUnhashable, err)
@@ -369,8 +370,12 @@ func (t Tree) file(rel string) (cache.File, error) {
 }
 
 func (t Tree) inside(p string) bool {
-	rel, err := filepath.Rel(t.Memo.real(t.Root), p)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	for _, root := range []string{t.Memo.real(t.Root), t.Root} {
+		if rel, err := filepath.Rel(root, p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func digestFile(abs, prefix string) (string, error) {

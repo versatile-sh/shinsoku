@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -315,6 +316,9 @@ func pnpmLock(leftPad string) string {
 }
 
 func TestAffectedPnpmLockfileReachesThePackageWhoseClosureChanged(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the pnpm shim is a shell script, which Windows does not run as pnpm")
+	}
 	dir, extra := lockProject(t)
 	bin := strings.SplitN(strings.TrimPrefix(extra[0], "PATH="), ":", 2)[0]
 	writeFile(t, bin, "pnpm", fakeNPM)
