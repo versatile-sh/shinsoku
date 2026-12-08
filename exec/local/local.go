@@ -46,9 +46,13 @@ func (e Executor) Execute(ctx context.Context, inv port.Invocation) port.Outcome
 		defer cancel()
 	}
 	env := e.env(inv)
+	var stdin *os.File
+	if inv.Step.Interactive {
+		stdin = inv.Stdin
+	}
 	for _, command := range inv.Step.Run {
 		fmt.Fprintf(log, "$ %s\n", command)
-		usage, code, runErr := e.run(ctx, inv.Dir, env, command, log)
+		usage, code, runErr := e.run(ctx, inv.Dir, env, command, log, stdin)
 		out.UserCPU += usage.user
 		out.SystemCPU += usage.sys
 		out.PeakRSSKiB = max(out.PeakRSSKiB, usage.rssKiB)
@@ -82,7 +86,7 @@ type rusage struct {
 	rssKiB    int64
 }
 
-func (e Executor) run(ctx context.Context, dir string, env []string, command string, log *os.File) (rusage, int, error) {
+func (e Executor) run(ctx context.Context, dir string, env []string, command string, log, stdin *os.File) (rusage, int, error) {
 	shell := e.Shell
 	if shell == "" {
 		shell = "/bin/sh"
@@ -91,6 +95,13 @@ func (e Executor) run(ctx context.Context, dir string, env []string, command str
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env, log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	dieWithGate(cmd.SysProcAttr)
+	if stdin != nil {
+		cmd.Stdin = stdin
+		if isTerminal(stdin) {
+			takeTerminal(cmd.SysProcAttr, stdin)
+			defer giveBackTerminal(stdin, syscall.Getpgrp())
+		}
+	}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	cmd.WaitDelay = killGrace
 	err := cmd.Run()

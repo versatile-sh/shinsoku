@@ -72,6 +72,11 @@ type stepDef struct {
 	Go      *goDef            `yaml:"go"`
 	Outputs *[]string         `yaml:"outputs"`
 	Cache   *bool             `yaml:"cache"`
+
+	Persistent    bool     `yaml:"persistent"`
+	Interactive   bool     `yaml:"interactive"`
+	Interruptible bool     `yaml:"interruptible"`
+	With          []string `yaml:"with"`
 }
 
 type goDef struct {
@@ -158,6 +163,7 @@ func Parse(path string, data []byte) (port.Config, error) {
 				step.Outputs, step.OutputsSet = append([]string{}, *s.Outputs...), true
 			}
 			step.NoCache = s.Cache != nil && !*s.Cache
+			step.Persistent, step.Interactive, step.Interruptible, step.With = s.Persistent, s.Interactive, s.Interruptible, s.With
 			g.Steps = append(g.Steps, step)
 		}
 		if err := plan.ValidateFile(g); err != nil {
@@ -222,7 +228,7 @@ func kind(t string) string {
 func allowed(t string) string {
 	switch t {
 	case "stepDef":
-		return "a step takes id, run, needs, locks, env, dir, timeout, isolate, inputs, go, outputs and cache"
+		return "a step takes id, run, needs, locks, env, dir, timeout, isolate, inputs, go, outputs, cache, persistent, interactive, interruptible and with"
 	case "gateDef":
 		return "a gate takes env, steps, always, cache and tools"
 	case "goDef":
@@ -324,7 +330,25 @@ func stepNode(s port.Step) *yaml.Node {
 	if s.NoCache {
 		pairs = append(pairs, "cache", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "false"})
 	}
+	pairs = persistenceNodes(pairs, s)
 	return mapping(pairs...)
+}
+
+func persistenceNodes(pairs []any, s port.Step) []any {
+	yes := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"}
+	if s.Persistent {
+		pairs = append(pairs, "persistent", yes)
+	}
+	if s.Interactive {
+		pairs = append(pairs, "interactive", yes)
+	}
+	if s.Interruptible {
+		pairs = append(pairs, "interruptible", yes)
+	}
+	if len(s.With) > 0 {
+		pairs = append(pairs, "with", flow(list(s.With)))
+	}
+	return pairs
 }
 
 func cacheNode(c port.CacheConfig) *yaml.Node {

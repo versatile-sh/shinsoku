@@ -36,6 +36,9 @@ func Uncacheable(g port.Gate, step port.Step, sourced bool, keyed map[string]Key
 	if step.NoCache {
 		return "cache: false in the configuration"
 	}
+	if step.Persistent {
+		return "a persistent task never ends, so it has no result to cache"
+	}
 	if !sourced {
 		return "no inputs and no go task, so nothing says what its result depends on (fix: add inputs: or go:)"
 	}

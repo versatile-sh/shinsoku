@@ -174,6 +174,9 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	if o.dry != "" {
 		return dryRun(ctx, env, scoped, cached, o, stdout, stderr)
 	}
+	if n := plan.Persistent(scoped); n > o.jobs {
+		return badUsage(fmt.Sprintf("--concurrency %d is below the %d persistent tasks selected: they run together until Ctrl-C (fix: --concurrency %d or more)", o.jobs, n, n))
+	}
 	executor, ok := env.Registry.Executors[o.executor]
 	if !ok {
 		return badUsage(fmt.Sprintf("unknown executor %q, known: %s", o.executor, strings.Join(slices.Sorted(maps.Keys(env.Registry.Executors)), ", ")))

@@ -192,6 +192,9 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 	} else {
 		runner := newStepRunner(env, spec.executor, dir)
 		runner.keepTmp = spec.keepTmp
+		if spec.ui != term.UITUI {
+			runner.tty = env.Terminal
+		}
 		if usesIsolation(g) {
 			runner.prefix = projectPrefix(ctx, env)
 		}
