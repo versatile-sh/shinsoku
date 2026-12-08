@@ -177,7 +177,7 @@ func TestWatchRerunsATaskAChangeReachesAndStopsCleanly(t *testing.T) {
 	counter := filepath.Join(t.TempDir(), "runs.txt")
 	writeFiles(t, dir, map[string]string{
 		"go.mod":       "module example.com/w\n\ngo 1.21\n",
-		"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: build\n        run: echo x >> " + counter + "\n        inputs: [\"**/*.go\"]\n",
+		"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: build\n        run: echo x >> " + filepath.ToSlash(counter) + "\n        inputs: [\"**/*.go\"]\n",
 		".gitignore":   ".shinsoku/\n",
 		"a/a.go":       "package a\n",
 	})

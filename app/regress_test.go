@@ -42,12 +42,12 @@ func TestKeptWorktreesAndStepTempDirsLiveOutsideTheProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(strings.TrimSpace(string(used))); !os.IsNotExist(err) {
+	if _, err := os.Stat(hostPath(strings.TrimSpace(string(used)))); !os.IsNotExist(err) {
 		t.Fatalf("the TMPDIR of a failed step must be removed without --keep-tmp: %v", err)
 	}
 	kept := cli(t, newEnv(t, plain), "run", "--keep-tmp")
 	used, _ = os.ReadFile(filepath.Join(plain, "tmpdir.txt"))
-	if _, err := os.Stat(strings.TrimSpace(string(used))); err != nil {
+	if _, err := os.Stat(hostPath(strings.TrimSpace(string(used)))); err != nil {
 		t.Fatalf("--keep-tmp must keep it: %v\n%s", err, kept.stdout)
 	}
 }
