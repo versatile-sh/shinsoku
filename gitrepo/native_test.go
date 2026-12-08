@@ -422,9 +422,6 @@ func TestACachedTreeIsReadWithNoGitProcess(t *testing.T) {
 }
 
 func TestAnEditThatKeepsTheSizeAndTheModifiedTimeChangesTheTree(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("the in-process read runs on Linux only")
-	}
 	dir := repo(t, map[string]string{"a.go": "package a\n"})
 	file := filepath.Join(dir, "a.go")
 	before, _ := Repo{Now: time.Now, Environ: os.Environ()}.Head(t.Context(), dir)
@@ -437,10 +434,18 @@ func TestAnEditThatKeepsTheSizeAndTheModifiedTimeChangesTheTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, _ := Repo{Now: time.Now, Environ: os.Environ()}.Head(t.Context(), dir)
-	if after.Tree == before.Tree || !after.Dirty {
-		t.Fatalf("an edited input kept the tree %s (dirty %v): a stale result could be served", after.Tree, after.Dirty)
+	if after.Tree == "" || after.Tree == before.Tree {
+		t.Fatalf("an edited input kept the tree %q (error %q): a stale result could be served", after.Tree, after.TreeError)
 	}
-	agree(t, dir, true)
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if !after.Dirty {
+		t.Fatal("git status missed an edit that kept the size and the modified time")
+	}
+	if runtime.GOOS == "linux" {
+		agree(t, dir, true)
+	}
 }
 
 func TestAnAgedTreeReusesTheIndexBlobIdsAndStillAgreesWithGit(t *testing.T) {

@@ -174,6 +174,19 @@ func TestAMachineWithoutShRunsTheCommandThroughCmd(t *testing.T) {
 	}
 }
 
+func TestCmdKeepsTheQuotesOfACommandThatStartsWithAQuotedProgram(t *testing.T) {
+	system := filepath.Join(os.Getenv("SystemRoot"), "System32")
+	t.Setenv("PATH", system)
+	if _, err := exec.LookPath("sh"); err == nil {
+		t.Skip("sh is in the system folder")
+	}
+	inv := invocation(t, port.Step{ID: "a", Run: []string{`"` + filepath.Join(system, "cmd.exe") + `" /d /c echo "quoted-arg"`}})
+	out := local.Executor{Environ: os.Environ()}.Execute(t.Context(), inv)
+	if out.Status != schema.StatusPassed || !strings.Contains(readLog(t, inv), `"quoted-arg"`) {
+		t.Fatalf("outcome %+v\n%s", out, readLog(t, inv))
+	}
+}
+
 func TestTimeoutKillsTheWholeProcessTree(t *testing.T) {
 	needSh(t)
 	dir := t.TempDir()

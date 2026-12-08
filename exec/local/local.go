@@ -132,6 +132,10 @@ func failure(reason string) port.Outcome {
 	return port.Outcome{Status: schema.StatusFailed, ExitCode: schema.NoExit, Reason: reason}
 }
 
+func shellCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	return exec.CommandContext(ctx, name, args...)
+}
+
 // Output runs name with args in dir under environ and returns its standard output and standard error.
 func Output(ctx context.Context, environ []string, dir, name string, args ...string) ([]byte, []byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)

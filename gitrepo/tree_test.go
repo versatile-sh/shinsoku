@@ -172,16 +172,15 @@ func TestAnUntrackedPathDifferingOnlyInCaseCountsUnderIgnorecase(t *testing.T) {
 }
 
 func TestADirtyTreeHashesToTheTreeGitWouldWrite(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("a Windows file mode records no executable bit for git add to read")
-	}
 	dir := committed(t, map[string]string{"a-b": "1\n", "a.txt": "2\n", "a/x": "3\n", "a0": "4\n", "run.sh": "echo\n"})
 	write(t, dir, map[string]string{"a/y": "5\n", "a-c/z": "6\n", "b.txt": "7\n", "a.txt": "8\n"})
-	if err := os.Chmod(filepath.Join(dir, "run.sh"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("a.txt", filepath.Join(dir, "a.link")); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(filepath.Join(dir, "run.sh"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("a.txt", filepath.Join(dir, "a.link")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("GIT_INDEX_FILE", filepath.Join(t.TempDir(), "index"))
 	git(t, dir, "add", "-A")

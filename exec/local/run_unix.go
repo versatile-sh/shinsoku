@@ -19,7 +19,7 @@ func (e Executor) run(ctx context.Context, dir string, env []string, command str
 	if shell == "" {
 		shell = "/bin/sh"
 	}
-	cmd := exec.CommandContext(ctx, shell, "-c", command)
+	cmd := shellCommand(ctx, shell, "-c", command)
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env, log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	dieWithGate(cmd.SysProcAttr)

@@ -18,7 +18,7 @@ func (e Executor) run(ctx context.Context, dir string, env []string, command str
 		return rusage{}, schema.NoExit, fmt.Errorf("start %s: %w", name, err)
 	}
 	defer j.close()
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := shellCommand(ctx, name, args...)
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env, log, log
 	if stdin != nil {
 		cmd.Stdin = stdin
@@ -60,5 +60,5 @@ func (e Executor) shell(command string) (string, []string, string) {
 	if found, err := exec.LookPath("cmd"); err == nil {
 		name = found
 	}
-	return name, []string{"/c", command}, syscall.EscapeArg(name) + " /c " + command
+	return name, []string{"/d", "/s", "/c", command}, syscall.EscapeArg(name) + ` /d /s /c "` + command + `"`
 }

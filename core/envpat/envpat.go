@@ -89,17 +89,37 @@ func Without(kept []string, patterns []string) []string {
 	return out
 }
 
-// Strict returns the variables of environ a strict-mode step gets: StrictBase and what the declared and passed patterns select.
+// Strict returns the variables of environ a strict-mode step gets: StrictBase and what the declared and passed patterns
+// select, matched without case on Windows.
 func Strict(environ []string, declared, passed []string) []string {
+	return strict(environ, declared, passed, runtime.GOOS == "windows")
+}
+
+func strict(environ []string, declared, passed []string, fold bool) []string {
+	if fold {
+		declared, passed = upper(declared), upper(passed)
+	}
 	var out []string
 	for _, kv := range environ {
 		name, _, ok := strings.Cut(kv, "=")
 		if !ok || name == "" {
 			continue
 		}
-		if baseName(StrictBase, name, runtime.GOOS == "windows") || Match(declared, name) || Match(passed, name) {
+		key := name
+		if fold {
+			key = strings.ToUpper(name)
+		}
+		if baseName(StrictBase, name, fold) || Match(declared, key) || Match(passed, key) {
 			out = append(out, kv)
 		}
+	}
+	return out
+}
+
+func upper(patterns []string) []string {
+	out := make([]string, len(patterns))
+	for i, p := range patterns {
+		out[i] = strings.ToUpper(p)
 	}
 	return out
 }

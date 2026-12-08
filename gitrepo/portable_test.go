@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/versatile-sh/shinsoku/gitrepo"
 )
@@ -47,6 +48,19 @@ func TestASymlinkCheckedOutAsAPlainFileIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, dir, map[string]string{"link": "target.txt"})
+	var native string
+	if runtime.GOOS == "linux" {
+		g, _ := gitrepo.Repo{Now: time.Now, Environ: os.Environ()}.Head(t.Context(), dir)
+		native = g.Tree
+	}
+	git(t, dir, "config", "core.symlinks", "true")
+	if msg := treeError(t, dir); msg != "" {
+		t.Fatalf("tree error %q: with symlinks on, a symlink replaced by a plain file is a change git add records", msg)
+	}
+	if got := treeOf(t, dir); got == "" || native != "" && got != native {
+		t.Fatalf("tree %q through git, %q in process: the typechanged tree must hash the same both ways", got, native)
+	}
+	git(t, dir, "config", "core.symlinks", "false")
 	if msg := treeError(t, dir); !strings.Contains(msg, "link is a symlink in git and a plain file on disk") {
 		t.Fatalf("tree error %q: a symlink checked out as a plain file must be refused by name", msg)
 	}
@@ -54,9 +68,16 @@ func TestASymlinkCheckedOutAsAPlainFileIsRefused(t *testing.T) {
 
 func TestPathsThatDifferOnlyByCaseOnOneFileAreRefused(t *testing.T) {
 	dir := committed(t, map[string]string{"a.txt": "same\n"})
-	_ = os.Link(filepath.Join(dir, "a.txt"), filepath.Join(dir, "A.txt"))
+	linked := os.Link(filepath.Join(dir, "a.txt"), filepath.Join(dir, "A.txt")) == nil
 	sha := git(t, dir, "rev-parse", "HEAD:a.txt")
 	git(t, dir, "update-index", "--add", "--cacheinfo", "100644,"+sha+",A.txt")
+	if linked {
+		git(t, dir, "config", "core.ignorecase", "false")
+		if msg := treeError(t, dir); msg != "" || treeOf(t, dir) == "" {
+			t.Fatalf("tree error %q: on a case-sensitive checkout two hard-linked names are two entries git hashes", msg)
+		}
+	}
+	git(t, dir, "config", "core.ignorecase", "true")
 	if msg := treeError(t, dir); !strings.Contains(msg, "A.txt and a.txt differ only by case") {
 		t.Fatalf("tree error %q: two index paths that are one file on disk must be refused", msg)
 	}

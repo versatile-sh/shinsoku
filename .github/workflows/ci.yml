@@ -72,10 +72,10 @@ jobs:
         run: |
           case "$PART" in
             rest)
-              go test -count=1 -timeout 40m $(go list ./... | tr -d '\r' | grep -v '/app$')
+              go test -v -count=1 -timeout 40m $(go list ./... | tr -d '\r' | grep -v '/app$')
               ;;
             app-*)
               names=$(go test -list '^Test' ./app | tr -d '\r' | grep '^Test' | sort | awk -v s="${PART#app-}" 'NR % 3 == s' | paste -sd'|')
-              go test -count=1 -timeout 40m -run "^($names)\$" ./app
+              go test -v -count=1 -timeout 40m -run "^($names)\$" ./app
               ;;
           esac
