@@ -62,9 +62,9 @@ Each feature has one state:
 
 | State | Features |
 |---|---|
-| **In `main` today** | Parallel tasks with `needs`, `locks` and per-task `TMPDIR`; run records; split `go test` steps with the completeness check; `compare`; `verify`; `init --from mise`; `isolate: worktree`; the interactive terminal view (`--ui=tui`) |
+| **In `main` today** | Parallel tasks with `needs`, `locks` and per-task `TMPDIR`; run records; split `go test` steps with the completeness check; `compare`; `verify`; `init --from mise`; `isolate: worktree`; the interactive terminal view (`--ui=tui`); `graph` and `run --graph`; `watch`; `prune` |
 | **Merged next** | `--affected`, the selectors and `shadow` with its trust ledger; the Turborepo-style command surface (`run [task...]`, `--filter`, `--dry`, `--continue`, `ls`, `plan`); `shinsoku.json` next to `shinsoku.yml` |
-| **Being wired** | Result cache and its trust, restore of a task's outputs, remote cache and its server, graph export, watch, prune |
+| **Being wired** | Result cache and its trust, restore of a task's outputs, remote cache and its server |
 
 "Merged next" is implemented and tested on the branch that lands next in `main`; its commands and flags are in `shinsoku --help` there. "Being wired" is not available yet: [Being wired](#being-wired) describes it, and its names may change.
 
@@ -158,6 +158,9 @@ shinsoku verify                            # every package and test of a split t
 | `shinsoku ls [--packages]` | Lists the tasks with their dependencies, split, selector, folder and commands; `--packages` adds the Go packages of each `go test` task |
 | `shinsoku shadow [--base <rev>]` | Runs the selection and the full gate on the same tree, compares them task by task, package by package and test by test, and appends one line to `.shinsoku/shadow/ledger.jsonl`. `--base` defaults to the default branch (`origin/HEAD`, then `main`, then `master`); `--since` is an alias. `--independent-full` reruns every task instead of reusing identical ones; `--confirm=false` skips the rerun of a disagreement |
 | `shinsoku shadow status` | Per task: agreements in a row since the last miss, whether that reaches `trust`, agreements, misses, flaky disagreements and the time the selection saved |
+| `shinsoku graph [task...] [--packages] [--format dot\|mermaid\|json]` | Prints the task graph: tasks, what each needs, the locks they share; `--packages` adds the Go packages each `go test` task covers and the imports between them |
+| `shinsoku watch [task...] [--interval <d>] [--debounce <d>]` | Runs the tasks, then reruns each one a file change reaches, until Ctrl-C (exit 0) |
+| `shinsoku prune <package pattern...> [--docker] [--out-dir <dir>]` | Writes a copy of the repository with only what those Go packages need to build and test |
 | `shinsoku verify` | Checks, without running a task, that every split task runs each unit exactly once; exit 1 when a unit is dropped or doubled |
 | `shinsoku report [run]` | Prints the last run, or the named one |
 | `shinsoku compare [runA] [runB]` | `SAME` or `DIFF` per task; a split task is one row, compared package by package and test by test. With no run named, it compares the newest serial run with the newest parallel run that selected nothing; with one, that run with the newest other run. `--allow-different-tree` accepts runs of different trees and says so in the output ([Proving a parallel gate](#proving-a-parallel-gate)) |
@@ -177,6 +180,7 @@ Every command takes `--cwd <dir>` (run as if started there: read its configurati
 | `--since <rev>` | Alias of `--affected --base <rev>` |
 | `--force-selection` | With `--affected`, narrow untrusted tasks too; recorded in the report |
 | `--dry`, `--dry-run`, `--dry=json` | Print the plan (waves, shards, the selection with `--affected`, the filter) and run nothing. `--dry --json` is `--dry=json` |
+| `--graph[=file]` | Print the task graph of the selected tasks instead of running: DOT on standard output, or written to a file ending in `.dot`, `.mmd` or `.json`. HTML is refused. Takes no `--dry` |
 | `--force` | Accepted for Turborepo compatibility. shinsoku caches no task result, so every task runs anyway |
 | `--concurrency <n\|N%>`, `--jobs` | The jobs limit; default half the CPUs. `--concurrency 1` runs one task at a time but still splits |
 | `--serial` | The reference run: one task at a time, in file order, split tasks unsplit. Refuses `--affected` and `--filter` |
@@ -202,6 +206,12 @@ Every command takes `--cwd <dir>` (run as if started there: read its configurati
 | `q`, `ctrl-c` | Quit; a running run is cancelled first |
 | `?` | Show the keys |
 
+**Graph, watch and prune.**
+
+- `shinsoku graph` and `shinsoku run --graph` print the same graph as Graphviz DOT, Mermaid or JSON; an edge points from a task to what it needs, and from a package to what it imports. With `--packages`, each `go test` task lists the packages it covers. Naming tasks prints them and the tasks they need.
+- `shinsoku watch` runs the tasks once, then polls the tree (`--interval`, default 500 ms) and reruns each task a change reaches, after the tree has been quiet for `--debounce` (default 200 ms). A task is rerun with the tasks it needs, and a task with no `inputs` and no `select` is reached by any change. A change while a task runs cancels that run and starts it again. A change to `go.mod`, `go.sum`, `go.work` or `go.work.sum` reaches every task. A change to the configuration reloads it, and a configuration that fails to load keeps the previous one. Files git ignores and `.shinsoku/` never count. With no task, it watches every task no other task needs.
+- `shinsoku prune ./cmd/server` writes the packages, what they import from the repository, their tests and `testdata`, embedded files, the module files, the configuration and the files the `inputs` of the gate select, minus what git ignores, to `--out-dir` (default `out`, which must be empty or absent). With `--docker`, the out directory holds `deps/` with the module files alone, for a cached download layer, and `full/` with the pruned tree.
+
 The default gate is the only one in the file, or the one called `check`; `shinsoku.json` holds one gate, always called `check`. A run is named by its folder name or its path.
 
 <a id="comparison"></a>
@@ -226,7 +236,7 @@ Documented features only. No speed is compared, because none is measured ([Statu
 | Shards of one test task, balanced by recorded time | `split` | no such option | no such option |
 | Record of a run | `.shinsoku/runs/<run>/report.json`: status, wall time, CPU time, peak memory and log of each task | `--summarize` | the `-json` stream of one invocation |
 | Proof against the serial run | `shinsoku compare`: `SAME` or `DIFF` per task | no such command | no such command |
-| Graph, watch, prune | Being wired | `--graph`, `turbo watch`, `turbo prune` | no such command |
+| Graph, watch, prune | `graph`, `run --graph`, `watch`, `prune` (merged next) | `--graph`, `turbo watch`, `turbo prune` | no such command |
 
 <a id="configuration"></a>
 
@@ -385,6 +395,9 @@ Every step gets its own empty `TMPDIR` outside the project, `<system temp>/shins
 | `--output-logs` | `full`, `errors-only`, `none` |
 | `--ui tui\|stream` | `--ui stream` and `--ui tui`, as Turborepo; `tui` is the default on a terminal |
 | `--summarize`, `--cwd` | `--summarize` prints the path of the run's `report.json`; `--cwd <dir>` runs as if started in `<dir>` |
+| `turbo run --graph` | `shinsoku run --graph[=file]`, as DOT, Mermaid or JSON; `shinsoku graph --packages` adds the Go package level. No HTML |
+| `turbo watch <task>` | `shinsoku watch [task...]`: polling, a debounce, git-ignored files and `.shinsoku/` skipped |
+| `turbo prune <scope>` | `shinsoku prune <package pattern...> [--docker] [--out-dir <dir>]`: Go packages, not workspaces; `go.mod` and `go.sum` are copied |
 | `turbo ls` | `shinsoku ls`; `--packages` adds the Go packages of each `go test` task |
 
 What does not exist, because shinsoku has no workspace packages and one Go package graph: `^task` and `package#task` in `dependsOn` (refused with the fix), the `$TURBO_DEFAULT$` and other `$TURBO_` tokens in `inputs` (refused), and `--filter` by workspace name. Any other key of `turbo.json`, a key written twice, or content after the object is refused with the file and the fix.
@@ -426,9 +439,6 @@ Not available yet. The names of commands, options and variables below may change
 | **Result cache** | Serve the result of a task when nothing it reads changed. The key hashes the command, the folder, the environment, the content of its inputs, the toolchain and the keys of the tasks it needs. A hit is used only after it has agreed with real runs a configured number of times in a row; one miss resets the count and deletes the entry. A cached task is listed apart and never counted as a pass. Every doubt means "run". |
 | **Outputs** | A task declares the files it makes (`outputs`); on a hit they are put back from a deterministic archive, and `shadow` proves a real run's outputs against the stored ones. |
 | **Remote cache and server** | A store that shares results between machines and CI jobs through the Turborepo Remote Cache HTTP API, read after the local one, and a small server (`shinsoku cache serve`) with separate read and write tokens. Entries can be signed (HMAC-SHA256), the token is read from the environment only, and a failing server is a miss, never a failed task. Write access to a shared cache is like push access to the default branch: it can make every reader believe a task passed. |
-| **Graph** | The task graph, and on request the Go packages with their import edges, as Graphviz DOT, Mermaid or JSON. |
-| **Watch** | Rerun the tasks a file change reaches: a 200 ms debounce, git-ignored files and declared outputs ignored, a configuration that fails to reload keeps the previous one. |
-| **Prune** | Write the smallest part of a repository that named Go tasks need, for a container build whose module layer is cached apart from the sources. |
 
 Once the remote cache is in, shinsoku can make network calls when you configure it. Today it makes none.
 
