@@ -1,7 +1,12 @@
 package remote_test
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -364,4 +369,151 @@ func TestTheServerAnswersStatusQueryAndEvents(t *testing.T) {
 		t.Fatalf("events %v", err)
 	}
 	resp.Body.Close()
+}
+
+func putEntry(t *testing.T, c *remote.Client, e map[string]any) {
+	t.Helper()
+	data, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := remote.Pack([]remote.Member{{Name: ".shinsoku/entry.json", Mode: 0o644, Data: data}, {Name: "dist/a.js", Mode: 0o644, Data: []byte("x")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Put(t.Context(), remote.Hash(key), body, 1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestARemoteEntryThatIsNotAPlainPassingResultIsAMiss(t *testing.T) {
+	sum := sha256.Sum256([]byte("x"))
+	digest := hex.EncodeToString(sum[:])
+	for name, e := range map[string]map[string]any{
+		"setuid file":  {"key": key, "status": "passed", "files": []map[string]any{{"path": "dist/a.js", "digest": digest, "mode": 0o4755}}},
+		"failed":       {"key": key, "status": "failed", "exit_code": 1},
+		"nonzero exit": {"key": key, "status": "passed", "exit_code": 3},
+		"listed twice": {"key": key, "status": "passed", "files": []map[string]any{{"path": "dist/a.js", "digest": digest, "mode": 0o644}, {"path": "dist/a.js", "digest": digest, "mode": 0o644}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := newPair(t, "", nil)
+			putEntry(t, c, e)
+			f := newTier(t, c, true, false)
+			if _, hit, err := f.tier.Get(key); hit || err != nil || f.tier.Drain() == "" {
+				t.Fatalf("hit %v err %v", hit, err)
+			}
+			if _, hit, _ := f.local.Get(key); hit {
+				t.Fatal("a refused entry must leave no local entry")
+			}
+		})
+	}
+}
+
+func TestARemoteEntryIsKeptLocallyWithItsOriginAndWithoutTheRemoteTree(t *testing.T) {
+	sum := sha256.Sum256([]byte("x"))
+	c, _ := newPair(t, "", nil)
+	putEntry(t, c, map[string]any{"key": key, "step": "build", "status": "passed", "tree": "forged", "commit": "forged", "run": "forged", "run_dir": "/forged", "signed": true,
+		"files": []map[string]any{{"path": "dist/a.js", "digest": hex.EncodeToString(sum[:]), "mode": 0o644}}})
+	f := newTier(t, c, true, false)
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	f.tier.Now = func() time.Time { return now }
+	got, hit, err := f.tier.Get(key)
+	if err != nil || !hit {
+		t.Fatalf("hit %v err %v %s", hit, err, f.tier.Drain())
+	}
+	kept, _, _ := f.local.Get(key)
+	for _, e := range []port.CacheEntry{got, kept} {
+		if !e.Remote || e.Signed || e.Tree != "" || e.Commit != "" || e.RunDir != "" || e.Run == "forged" || !e.Time.Equal(now) {
+			t.Fatalf("the remote entry kept fields it may not set: %+v", e)
+		}
+	}
+}
+
+func gzipTar(t *testing.T, members []remote.Member) []byte {
+	t.Helper()
+	var raw bytes.Buffer
+	tw := tar.NewWriter(&raw)
+	for _, m := range members {
+		if err := tw.WriteHeader(&tar.Header{Name: m.Name, Mode: m.Mode, Size: int64(len(m.Data)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(m.Data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	zw := gzip.NewWriter(&out)
+	if _, err := zw.Write(raw.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func TestEachStopsAtTheSizeLimitInsteadOfInflatingTheArchive(t *testing.T) {
+	big := []remote.Member{{Name: "zeros", Mode: 0o644, Data: make([]byte, 4<<20)}}
+	packed, err := remote.Pack(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string][]byte{"gzip": gzipTar(t, big), "zstd": packed} {
+		var read int64
+		err := remote.Each(bytes.NewReader(body), 1<<20, func(_ string, _ int64, data io.Reader) error {
+			n, err := io.Copy(io.Discard, data)
+			read += n
+			return err
+		})
+		if !errors.Is(err, remote.ErrUnsupported) || read > 1<<20 {
+			t.Fatalf("%s: err %v after %d bytes", name, err, read)
+		}
+	}
+	if err := remote.Each(bytes.NewReader(packed), 8<<20, func(string, int64, io.Reader) error { return nil }); err != nil {
+		t.Fatalf("within the limit: %v", err)
+	}
+}
+
+func TestARemoteArtifactOverTheLimitIsAMissAndNothingIsKept(t *testing.T) {
+	sum := sha256.Sum256(make([]byte, 4<<20))
+	data, err := json.Marshal(port.CacheEntry{Key: key, Step: "build", Status: "passed", Files: []port.OutputFile{{Path: "dist/a.js", Digest: hex.EncodeToString(sum[:]), Mode: 0o644}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := newPair(t, "", nil)
+	body := gzipTar(t, []remote.Member{{Name: ".shinsoku/entry.json", Mode: 0o644, Data: data}, {Name: "dist/a.js", Mode: 0o644, Data: make([]byte, 4<<20)}})
+	if err := c.Put(t.Context(), remote.Hash(key), body, 1); err != nil {
+		t.Fatal(err)
+	}
+	f := newTier(t, c, true, false)
+	f.tier.Limit = 1 << 20
+	if _, hit, err := f.tier.Get(key); hit || err != nil || !strings.Contains(f.tier.Drain(), "size limit") {
+		t.Fatalf("hit %v err %v", hit, err)
+	}
+	if _, hit, _ := f.local.Get(key); hit {
+		t.Fatal("an artifact over the limit must leave no local entry")
+	}
+	g := newTier(t, c, true, false)
+	if _, hit, err := g.tier.Get(key); !hit || err != nil {
+		t.Fatalf("the same gzip artifact within the default limit: %v %v %s", hit, err, g.tier.Drain())
+	}
+}
+
+func TestARemoteDownloadIsUnpackedUnderScratchAndLeavesNothingThere(t *testing.T) {
+	c, _ := newPair(t, "", nil)
+	a := newTier(t, c, false, true)
+	store(t, a, "built")
+	b := newTier(t, c, true, false)
+	b.tier.Scratch = filepath.Join(t.TempDir(), "cache", ".remote")
+	got, hit, err := b.tier.Get(key)
+	if err != nil || !hit || got.Version != port.CacheEntryVersion {
+		t.Fatalf("hit %v err %v %+v %s", hit, err, got, b.tier.Drain())
+	}
+	entries, err := os.ReadDir(b.tier.Scratch)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("scratch left %v: %v", entries, err)
+	}
 }

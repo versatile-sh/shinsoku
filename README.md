@@ -45,7 +45,7 @@ The name is Japanese, 神速 (*shinsoku*), "godlike speed".
   <img src="docs/assets/section-status-light.svg" alt="Status" width="100%">
 </picture>
 
-shinsoku is new. The race-enabled tests of this repository pass on Linux. macOS is untried and Windows is not supported. No benchmark is published, so this README states no speed.
+shinsoku is new. The race-enabled tests of this repository pass on Linux. macOS is untried; the check builds and vets it. Windows is not supported: shinsoku builds there, but `run` fails every step with "local execution needs a Unix system". No benchmark is published, so this README states no speed.
 
 <a id="how-it-works"></a>
 
@@ -105,6 +105,7 @@ shinsoku <command> [flags]
 | `cache status` | How many entries each task has, and the agreement streak. |
 | `cache clear [--task id]` | Deletes cached results of one task, or of every task. |
 | `graph [--packages]` | The task graph as DOT, Mermaid or JSON. `--packages` adds Go packages and their imports. |
+| `boundaries [--filter s] [--json]` | Checks imports that leave their package, undeclared dependencies and tag rules. See [Boundaries](#boundaries). |
 | `watch [task...]` | Reruns the tasks a file change reaches, until Ctrl-C. |
 | `prune <package pattern...>` | A copy of the repository with only what those Go packages need. |
 | `gen [workspace\|<generator>]` | Creates a workspace package, or renders a folder of templates. See [Generators](#generators). |
@@ -186,8 +187,8 @@ Keys shinsoku does not act on, by what happens:
 
 | Key | Result |
 |---|---|
-| `$schema`, `tasks`, `globalDependencies`, `globalEnv`, `globalPassThroughEnv`, `envMode`, `ui`; task `dependsOn`, `inputs`, `outputs`, `outputLogs`, `cache`, `env`, `passThroughEnv`, `persistent`, `interactive`, `interruptible`, `with` | supported |
-| `extends` at the root, `futureFlags` that do not change task resolution, `tags`, `boundaries`, `remoteCache`, `daemon`, `concurrency`, `noUpdateNotifier`, `dangerouslyDisablePackageManagerCheck`; task `description`, `tags` | ignored: `run` prints one line on stderr naming each |
+| `$schema`, `tasks`, `globalDependencies`, `globalEnv`, `globalPassThroughEnv`, `envMode`, `ui`, `boundaries`; package `tags`; task `dependsOn`, `inputs`, `outputs`, `outputLogs`, `cache`, `env`, `passThroughEnv`, `persistent`, `interactive`, `interruptible`, `with` | supported |
+| `extends` at the root, `futureFlags` that do not change task resolution, root `tags` (they label the root package), `remoteCache`, `daemon`, `concurrency`, `noUpdateNotifier`, `dangerouslyDisablePackageManagerCheck`; task `description`, `tags` | ignored: `run` prints one line on stderr naming each |
 | `pipeline`, a `futureFlags` entry that changes task resolution (`affectedUsingTaskInputs`, `filterUsingTasks`, `globalConfiguration`), an unknown key, `extends` on a root task | refused at load, naming the key and the fix |
 
 A key that would change what a run does is refused rather than ignored. Pass `--concurrency` to `run`; `concurrency` in the file is not read.
@@ -242,6 +243,7 @@ A stored entry keeps the end of the log of the run that made it (up to 4 MiB) an
 | `turbo run --affected` | `shinsoku run --affected`: [Affected packages](#affected) |
 | `turbo ls --output=json` | `shinsoku ls --packages --json`: the workspace packages, their paths, scripts and dependencies |
 | `turbo run build` with a `build` task in `turbo.json` | a `shinsoku.json` task `build` without `command` |
+| `turbo boundaries` | `shinsoku boundaries`: [Boundaries](#boundaries) |
 | `turbo run --graph` | `shinsoku graph` and `shinsoku run --graph` |
 | `turbo watch` | `shinsoku watch` |
 | `turbo prune` | `shinsoku prune <package pattern...>` |
@@ -267,15 +269,18 @@ A stored entry keeps the end of the log of the run that made it (up to 4 MiB) an
 | Request bound | `--remote-timeout <duration>` (default 30s) | |
 
 - A local hit never waits for the network. Only a key the local cache lacks is asked of the server, and what comes back is kept locally, so the next run is a local hit. A result a run stores is uploaded with its output files and log.
-- A remote failure never fails a run: the first one prints a warning, the rest of the run uses the local cache, and the request that failed is a miss. Every request ends at the timeout. The token is never printed.
+- A remote failure never fails a run: the first one prints a warning, the rest of the run uses the local cache, and the request that failed is a miss. Every request ends at the timeout. The token is never printed, and never sent over plain `http` to a host that is not loopback: such an address is refused with the fix (use `https`).
 - With `--signature` every upload is tagged with an HMAC-SHA256 of the artifact bound to its hash and team, and a download without a valid tag is a miss. Asking for signing without a key ignores the remote cache instead of running unsigned.
-- An artifact that does not unpack, whose entry is not the key asked for or whose files do not match their digests is a miss and leaves nothing in the local cache. A hit from the remote still has to earn trust like any other: it is used only after the configured agreements.
+- An artifact that does not unpack, whose entry is not the key asked for, is not a passing result, lists a file twice or with a mode beyond the permission bits (setuid, setgid, sticky), or whose files do not match their digests is a miss and leaves nothing in the local cache.
+- A remote hit is used only when it carries a verified signature (`--signature`) and the step has earned the configured agreements locally. Without `--signature`, anyone who may write to the server could plant a result, so an unsigned remote hit always runs and is checked, whatever the step's streak; its passing run then replaces it in the local cache. The local cache records that an entry came from the remote and whether it was signed, and an entry's tree, commit and run come from the local run, never from the archive, so a step that declares no inputs is never served from the remote. A run that agrees with an unsigned remote entry is recorded but never adds to the step's streak, so planted entries cannot speed up trust.
+- A signing key is one trust domain: whoever holds it can make any of its holders run their result. Give each team or project its own key and never reuse one across them; the server ignores the team, so two teams that share a key and a server also overwrite each other.
+- A local entry records the entry format it was written with; an entry from an older shinsoku, including one fetched from a remote before remote entries were marked, is a miss and is stored again by the next passing run.
 - The remote name of a key also covers the operating system and architecture, so a Linux artifact is never served to another platform.
 - The local cache stages every remote artifact, so `local` access does not stop a remote hit or a remote-bound result from passing through it.
 
-`shinsoku cache serve --dir <path> [--addr 127.0.0.1:8080] [--token <token>]` serves the same API from a folder, for a team that wants no third-party service. It listens on `127.0.0.1` by default, and a non-loopback `--addr` is refused unless a token is set; there is no TLS, so put a proxy in front of it on a shared network; the team query is accepted and ignored, so one server is one cache.
+`shinsoku cache serve --dir <path> [--addr 127.0.0.1:8080] [--token <token>] [--max-upload <size>] [--max-store <size>]` serves the same API from a folder, for a team that wants no third-party service. It listens on `127.0.0.1` by default, and a non-loopback `--addr` is refused unless a token is set; without a token it answers only requests whose `Host` is `localhost`, a `127.0.0.0/8` address or a bracketed loopback IPv6 literal such as `[::1]`, so a web page cannot reach it through a rebound name (HTTP 403). `--max-upload` (default `1gb`) refuses a larger artifact with HTTP 413, and `--max-store` refuses an upload that would take the store past it with HTTP 507; sizes read like `cacheMaxSize`. The store counts each artifact rounded up to 4 KiB plus 4 KiB for its metadata, so empty uploads cannot fill the disk with files, and an upload holds its declared size (or `--max-upload` when it declares none) from its first byte, so concurrent uploads cannot pass the bound together. The server keeps a running total from its start, when it also deletes the temporary files an earlier run left; run one server per folder. There is no eviction: a full store stays full and every later upload gets 507, so the cache stops learning until you stop the server, delete the oldest `<hash>.artifact` and `<hash>.meta` files, and start it again. An artifact and its metadata are renamed into place after the upload, and metadata that does not match the size of its artifact is ignored; a tag read in the moment between the two renames may belong to the previous artifact, and then it fails verification, so the artifact reads as unsigned. There is no TLS, so put a proxy in front of it on a shared network; the team query is accepted and ignored, so one server is one cache.
 
-The archive is a tar inside a zstd frame, the form Turborepo reads, with the files at their project paths plus `.shinsoku/entry.json` and `.shinsoku/log`. The standard library has no zstd, so shinsoku writes stored (uncompressed) zstd blocks and reads stored blocks and gzip only. Checked against Turborepo 2.11.14 (`mise run turbo-diff`): the server takes what Turborepo writes with the real API, Turborepo restores an artifact shinsoku wrote (also signed), and shinsoku reads the artifact Turborepo wrote as a miss, since Turborepo compresses its blocks. The two tools use different task hashes, so they do not hit each other's results by themselves.
+The archive is a tar inside a zstd frame, the form Turborepo reads, with the files at their project paths plus `.shinsoku/entry.json` and `.shinsoku/log`. The standard library has no zstd, so shinsoku writes stored (uncompressed) zstd blocks and reads stored blocks and gzip only. A download is streamed to a folder inside the local cache (`.remote` under the cache folder, not the system temp folder, which may be RAM) and unpacked from there, never held whole in memory; an archive over 1 GiB, or one whose decoded tar passes 1 GiB, is a miss. Checked against Turborepo 2.11.14 (`mise run turbo-diff`): the server takes what Turborepo writes with the real API, Turborepo restores an artifact shinsoku wrote (also signed), and shinsoku reads the artifact Turborepo wrote as a miss, since Turborepo compresses its blocks. The two tools use different task hashes, so they do not hit each other's results by themselves.
 
 ### Filtering packages
 
@@ -330,6 +335,35 @@ Both forms check the whole plan before writing anything:
 - A file that already exists stops the command with nothing written, unless `--force`.
 - A generated `package.json` must land in a folder the workspace globs cover and carry a name no other package has. After writing, the workspace is read again and each new package is shown as it joins.
 - `--dry-run` prints the files that would be written and writes nothing.
+
+<a id="boundaries"></a>
+
+### Boundaries
+
+`shinsoku boundaries` reads every `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.mts` and `.cts` file of each workspace package that git tracks or does not ignore (`node_modules` never) and reports, with the file and line:
+
+| `kind` | When |
+|---|---|
+| `outside-package` | A relative, absolute or tsconfig `paths` import resolves outside the package directory. `target` is the file it reaches, and `tasks` names the cached tasks of the package whose inputs do not hash that file, so a change there would not rerun them. |
+| `undeclared-dependency` | A static import, re-export, `require()` or `import()` names a package that the package's `package.json` does not list in `dependencies`, `devDependencies`, `peerDependencies` or `optionalDependencies`. Node builtins (`fs`, `node:fs`), URLs and `#` subpath imports pass; a type-only import passes when `@types/<name>` is declared. |
+| `tag-denied` | A package with a tag has a dependency (or dependent), directly or through others, whose tag or name the tag's `deny` lists. `path` is the shortest chain of workspace edges, importer first. |
+| `tag-not-allowed` | The same, for a package that matches nothing in the tag's `allow`; a package without tags matches nothing. |
+
+A comment holding `@boundaries-ignore` that ends on the line before an import, or before it on its own line, skips that import. Tags are the `tags` of a package `turbo.json` (or `turbo.jsonc`). The rules are the `boundaries` key of the root `shinsoku.json` or `turbo.json`, in Turborepo's shape:
+
+```json
+{
+  "boundaries": {
+    "implicitDependencies": ["virtual-env"],
+    "tags": {
+      "public": {"dependencies": {"deny": ["internal"]}},
+      "internal": {"dependents": {"allow": ["public", "@repo/admin"]}}
+    }
+  }
+}
+```
+
+`allow` and `deny` take tags or package names; `"allow": []` allows nothing. `implicitDependencies` are packages any package may import without declaring them. An unknown key or a value of the wrong shape stops the load, for `run` too. A tsconfig `paths` alias is read from the package's own `tsconfig.json` (`extends` is not followed). `--filter` checks only the packages it selects. Exit 0 when there is no violation, 1 when there is one or more, 2 for a usage or configuration error. `--json` prints `{"schema": 1, "files", "packages", "violations": [...]}`; a field is only ever added under the same schema. The violations agree with `turbo boundaries` (checked against Turborepo 2.11.14 with `mise run turbo-diff`).
 
 <a id="isolation"></a>
 

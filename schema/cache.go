@@ -81,6 +81,7 @@ type CacheCheck struct {
 	Key        string    `json:"key"`
 	Origin     string    `json:"origin,omitempty"`
 	OriginTree string    `json:"origin_tree,omitempty"`
+	Unverified bool      `json:"unverified,omitempty"`
 	Verdict    string    `json:"verdict"`
 	Reason     string    `json:"reason,omitempty"`
 }

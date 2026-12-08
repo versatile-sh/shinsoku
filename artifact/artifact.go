@@ -24,6 +24,9 @@ import (
 // ErrOutside is returned for an output glob or a stored path that reaches outside the project.
 var ErrOutside = errors.New("outside the project")
 
+// ErrMode is returned for a stored file whose mode carries bits beyond the permission bits, such as setuid.
+var ErrMode = errors.New("special file mode")
+
 // ErrUnproduced is returned for an output file the run did not write.
 var ErrUnproduced = errors.New("not written by the run")
 
@@ -179,11 +182,14 @@ func validate(globs []string, files []port.OutputFile) error {
 	}
 	for _, f := range files {
 		clean := path.Clean(f.Path)
-		if clean != f.Path || clean == "." || path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
+		if clean != f.Path || clean == "." || path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") || strings.ContainsAny(f.Path, `\:`) {
 			return fmt.Errorf("stored path %q: %w", f.Path, ErrOutside)
 		}
 		if ok, _ := pats.Match(f.Path); !ok {
 			return fmt.Errorf("stored path %q is not in the task's outputs: %w", f.Path, ErrOutside)
+		}
+		if f.Mode&^0o777 != 0 {
+			return fmt.Errorf("stored path %q has mode %o, beyond the permission bits: %w", f.Path, f.Mode, ErrMode)
 		}
 	}
 	return nil

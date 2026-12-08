@@ -59,8 +59,8 @@ type Standing struct {
 	LastMiss   string
 }
 
-// Standings reads the checks of gate in ledger order. An agreement extends the streak once per step definition and tree, and
-// only on a tree other than the entry's; a miss resets it; a new definition starts it over; the rest leave it.
+// Standings reads the checks of gate in ledger order. An agreement extends the streak once per step definition and tree, only on
+// a tree other than the entry's and never with an unverified remote entry; a miss resets it; a new definition starts it over.
 func Standings(checks []schema.CacheCheck, gate string) []Standing {
 	f := NewFold()
 	for _, c := range checks {
@@ -110,7 +110,7 @@ func (f *Fold) Add(c schema.CacheCheck) {
 	case schema.VerdictAgree:
 		st.Agreements++
 		key := c.Step + "\x00" + c.Def + "\x00" + c.Tree
-		if c.Tree == "" || c.Tree == c.OriginTree || g.Counted[key] {
+		if c.Unverified || c.Tree == "" || c.Tree == c.OriginTree || g.Counted[key] {
 			return
 		}
 		g.Counted[key] = true

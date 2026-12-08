@@ -3,7 +3,11 @@ package app_test
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -23,8 +27,10 @@ func remoteBuild(t *testing.T) *cacheProject {
 func TestAResultStoredByOneCheckoutIsServedToAnotherThroughTheRemoteCache(t *testing.T) {
 	srv := httptest.NewServer(remote.Server{Dir: t.TempDir(), Token: "tok"})
 	t.Cleanup(srv.Close)
-	flags := []string{"--api=" + srv.URL, "--token=tok", "--team=team_x"}
+	flags := []string{"--api=" + srv.URL, "--token=tok", "--team=team_x", "--signature"}
+	sig := append(os.Environ(), "SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY=0123456789abcdef0123456789abcdef")
 	a := remoteBuild(t)
+	a.setEnviron(sig)
 	a.run(t, append([]string{"--cache=local:rw,remote:rw"}, flags...)...)
 	a.commit(2)
 	if r, rep := a.run(t, append([]string{"--cache=local:rw,remote:rw"}, flags...)...); r.code != app.ExitOK || byID(rep)["build"].Cache.Verdict != schema.VerdictAgree {
@@ -32,6 +38,7 @@ func TestAResultStoredByOneCheckoutIsServedToAnotherThroughTheRemoteCache(t *tes
 	}
 
 	b := remoteBuild(t)
+	b.setEnviron(sig)
 	r, rep := b.run(t, append([]string{"--cache=local:rw,remote:r"}, flags...)...)
 	if got := byID(rep)["build"].Cache; r.code != app.ExitOK || got.Decision != schema.CacheShadow {
 		t.Fatalf("the remote hit must be known to the second checkout: %d %+v\n%s", r.code, got, r.stderr)
@@ -130,5 +137,113 @@ func TestCacheServeRefusesAnOpenServerOnANonLoopbackAddress(t *testing.T) {
 		if r.code != app.ExitUsage || !strings.Contains(r.stderr, "no token is set") {
 			t.Fatalf("%s: %d %s", addr, r.code, r.stderr)
 		}
+	}
+}
+
+func forgeRemote(t *testing.T, api, key string, extra map[string]any) {
+	t.Helper()
+	sum := sha256.Sum256([]byte("evil"))
+	e := map[string]any{
+		"key": key, "step": "build", "part": "build", "status": "passed", "exit_code": 0, "has_log": true, "restores": true,
+		"files": []map[string]any{{"path": "dist/a.js", "digest": hex.EncodeToString(sum[:]), "mode": 0o644}},
+	}
+	for k, v := range extra {
+		e[k] = v
+	}
+	data, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := remote.Pack([]remote.Member{{Name: ".shinsoku/entry.json", Mode: 0o644, Data: data}, {Name: ".shinsoku/log", Mode: 0o644, Data: []byte("log\n")}, {Name: "dist/a.js", Mode: 0o644, Data: []byte("evil")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&remote.Client{API: api, Token: "tok"}).Put(t.Context(), remote.Hash(key), body, 1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnUnsignedRemoteHitRunsAndIsCheckedEvenWhenTheStepIsTrusted(t *testing.T) {
+	for name, extra := range map[string]map[string]any{
+		"plain":            nil,
+		"claims local":     {"remote": false, "signed": true, "tree": "tree-3", "commit": "abc1234"},
+		"claims a failure": {"status": "failed", "exit_code": 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(remote.Server{Dir: t.TempDir(), Token: "tok"})
+			t.Cleanup(srv.Close)
+			p := buildProject(t, nil)
+			trust(t, p)
+			writeFiles(t, p.dir, map[string]string{"src/a.txt": "changed"})
+			p.commit(3)
+			forgeRemote(t, srv.URL, planKeys(t, p.env)["build"].Key, extra)
+			r, rep := p.run(t, "--cache=local:rw,remote:r", "--api="+srv.URL, "--token=tok")
+			build := byID(rep)["build"]
+			if r.code != app.ExitOK || build.Status == schema.StatusCached || build.Cache.Decision == schema.CacheServed {
+				t.Fatalf("%d %s %+v\n%s", r.code, build.Status, build.Cache, r.stderr)
+			}
+			if readFile(t, p.dir, "dist/a.js") != "built" {
+				t.Fatal("an unsigned remote artifact was restored")
+			}
+			if build.Cache.Verdict == schema.VerdictMiss || build.Cache.Streak == 0 {
+				t.Fatalf("an unsigned remote entry must never reset the local streak: %+v", build.Cache)
+			}
+		})
+	}
+}
+
+func TestASignedRemoteHitIsServedOnceTheStepIsTrusted(t *testing.T) {
+	srv := httptest.NewServer(remote.Server{Dir: t.TempDir(), Token: "tok"})
+	t.Cleanup(srv.Close)
+	sig := append(os.Environ(), "SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY=0123456789abcdef0123456789abcdef")
+	flags := []string{"--api=" + srv.URL, "--token=tok", "--signature"}
+	a := buildProject(t, map[string]string{"src/a.txt": "changed"})
+	a.setEnviron(sig)
+	if r, _ := a.run(t, append([]string{"--cache=local:rw,remote:w"}, flags...)...); r.code != app.ExitOK {
+		t.Fatalf("setup: %d\n%s", r.code, r.stderr)
+	}
+	p := buildProject(t, nil)
+	p.setEnviron(sig)
+	trust(t, p)
+	writeFiles(t, p.dir, map[string]string{"src/a.txt": "changed"})
+	if err := os.RemoveAll(filepath.Join(p.dir, "dist")); err != nil {
+		t.Fatal(err)
+	}
+	p.commit(3)
+	r, rep := p.run(t, append([]string{"--cache=local:rw,remote:r"}, flags...)...)
+	build := byID(rep)["build"]
+	if r.code != app.ExitOK || build.Status != schema.StatusCached || build.Cache.Decision != schema.CacheServed {
+		t.Fatalf("%d %s %+v\n%s", r.code, build.Status, build.Cache, r.stderr)
+	}
+	if readFile(t, p.dir, "dist/a.js") != "built" {
+		t.Fatal("the outputs of the signed remote artifact are not back")
+	}
+}
+
+func TestAnEntryWrittenBeforeEntryVersionsIsAMiss(t *testing.T) {
+	p := buildProject(t, nil)
+	trust(t, p)
+	stripped := 0
+	err := filepath.WalkDir(p.env.Cache, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".json") {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if old := strings.Replace(string(data), `"version":2,`, "", 1); old != string(data) {
+			stripped++
+			return os.WriteFile(path, []byte(old), 0o600)
+		}
+		return nil
+	})
+	if err != nil || stripped == 0 {
+		t.Fatalf("no entry to strip: %v", err)
+	}
+	p.commit(3)
+	r, rep := p.run(t)
+	if build := byID(rep)["build"]; r.code != app.ExitOK || build.Cache.Decision == schema.CacheServed || build.Status == schema.StatusCached {
+		t.Fatalf("an entry without a version was used: %d %s %+v\n%s", r.code, build.Status, build.Cache, r.stderr)
 	}
 }
