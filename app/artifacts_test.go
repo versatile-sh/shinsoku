@@ -300,7 +300,7 @@ func TestAServedRunDoesNotRehashTheInputsOfEveryStepThatNeedsAnother(t *testing.
 	if byID(rep)["use23"].Cache.Decision != schema.CacheServed {
 		t.Fatalf("%+v", byID(rep)["use23"].Cache)
 	}
-	if got := after.TotalAlloc - before.TotalAlloc; got > 12<<20 {
+	if got := after.TotalAlloc - before.TotalAlloc; got > 0 {
 		t.Fatalf("a served run allocated %d bytes", got)
 	}
 }
