@@ -90,6 +90,7 @@ var commands = []command{
 		about: "shinsoku cache status [--json] prints, per task, the entries, their size, the cache streak, hits used and checks;\nshinsoku cache clear [--task id] deletes entries. Each takes --gate and --cwd.\n" +
 			"shinsoku cache serve --dir <path> [--addr host:port] [--token t] serves a remote cache over the Turborepo HTTP API from <path>."},
 	graphCommand,
+	boundariesCommand,
 	watchCommand,
 	pruneCommand,
 	daemonCommand,
@@ -152,8 +153,12 @@ func (c command) help() string {
 func usageText() string {
 	var b strings.Builder
 	b.WriteString("shinsoku runs the tasks of a Go project in parallel and caches their results.\n\nusage: shinsoku <command> [flags]\n\ncommands:\n")
+	width := 0
 	for _, c := range commands {
-		fmt.Fprintf(&b, "  %-8s %s\n", c.name, c.summary)
+		width = max(width, len(c.name))
+	}
+	for _, c := range commands {
+		fmt.Fprintf(&b, "  %-*s %s\n", width, c.name, c.summary)
 	}
 	b.WriteString("\nshinsoku <command> --help prints the flags of a command; shinsoku --version prints the version.\n\n")
 	b.WriteString("exit status: 0 passed or all cached; 1 a task failed; 2 usage or configuration error")

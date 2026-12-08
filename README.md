@@ -105,6 +105,7 @@ shinsoku <command> [flags]
 | `cache status` | How many entries each task has, and the agreement streak. |
 | `cache clear [--task id]` | Deletes cached results of one task, or of every task. |
 | `graph [--packages]` | The task graph as DOT, Mermaid or JSON. `--packages` adds Go packages and their imports. |
+| `boundaries [--filter s] [--json]` | Checks imports that leave their package, undeclared dependencies and tag rules. See [Boundaries](#boundaries). |
 | `watch [task...]` | Reruns the tasks a file change reaches, until Ctrl-C. |
 | `prune <package pattern...>` | A copy of the repository with only what those Go packages need. |
 | `microfrontends [--json]` | The routing table of the workspace's `microfrontends.json`. See [Microfrontends](#microfrontends). |
@@ -186,8 +187,8 @@ Keys shinsoku does not act on, by what happens:
 
 | Key | Result |
 |---|---|
-| `$schema`, `tasks`, `globalDependencies`, `globalEnv`, `globalPassThroughEnv`, `envMode`, `ui`; task `dependsOn`, `inputs`, `outputs`, `outputLogs`, `cache`, `env`, `passThroughEnv`, `persistent`, `interactive`, `interruptible`, `with` | supported |
-| `extends` at the root, `futureFlags` that do not change task resolution, `tags`, `boundaries`, `remoteCache`, `daemon`, `concurrency`, `noUpdateNotifier`, `dangerouslyDisablePackageManagerCheck`; task `description`, `tags` | ignored: `run` prints one line on stderr naming each |
+| `$schema`, `tasks`, `globalDependencies`, `globalEnv`, `globalPassThroughEnv`, `envMode`, `ui`, `boundaries`; package `tags`; task `dependsOn`, `inputs`, `outputs`, `outputLogs`, `cache`, `env`, `passThroughEnv`, `persistent`, `interactive`, `interruptible`, `with` | supported |
+| `extends` at the root, `futureFlags` that do not change task resolution, root `tags` (they label the root package), `remoteCache`, `daemon`, `concurrency`, `noUpdateNotifier`, `dangerouslyDisablePackageManagerCheck`; task `description`, `tags` | ignored: `run` prints one line on stderr naming each |
 | `pipeline`, a `futureFlags` entry that changes task resolution (`affectedUsingTaskInputs`, `filterUsingTasks`, `globalConfiguration`), an unknown key, `extends` on a root task | refused at load, naming the key and the fix |
 
 A key that would change what a run does is refused rather than ignored. Pass `--concurrency` to `run`; `concurrency` in the file is not read.
@@ -242,6 +243,7 @@ A stored entry keeps the end of the log of the run that made it (up to 4 MiB) an
 | `turbo run --affected` | `shinsoku run --affected`: [Affected packages](#affected) |
 | `turbo ls --output=json` | `shinsoku ls --packages --json`: the workspace packages, their paths, scripts and dependencies |
 | `turbo run build` with a `build` task in `turbo.json` | a `shinsoku.json` task `build` without `command` |
+| `turbo boundaries` | `shinsoku boundaries`: [Boundaries](#boundaries) |
 | `turbo run --graph` | `shinsoku graph` and `shinsoku run --graph` |
 | `turbo watch` | `shinsoku watch` |
 | `turbo prune` | `shinsoku prune <package pattern...>` |
@@ -341,6 +343,35 @@ With a persistent `dev` task, `shinsoku run dev` starts `web#dev` and `docs#dev`
 - Turborepo's proxy also refuses an application port outside 3000 to 9999; shinsoku accepts any port.
 - `$schema`, `version`, `options.disableOverrides`, `development.fallback`, `routing[].group`, `routing[].flag`, `assetPrefix` and `projectId` are read and ignored, with one line each on stderr; any other key is refused. Two configuration files in one workspace are refused.
 - The request keeps its `Host` and gains the `X-Forwarded-*` headers.
+
+<a id="boundaries"></a>
+
+### Boundaries
+
+`shinsoku boundaries` reads every `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.mts` and `.cts` file of each workspace package that git tracks or does not ignore (`node_modules` never) and reports, with the file and line:
+
+| `kind` | When |
+|---|---|
+| `outside-package` | A relative, absolute or tsconfig `paths` import resolves outside the package directory. `target` is the file it reaches, and `tasks` names the cached tasks of the package whose inputs do not hash that file, so a change there would not rerun them. |
+| `undeclared-dependency` | A static import, re-export, `require()` or `import()` names a package that the package's `package.json` does not list in `dependencies`, `devDependencies`, `peerDependencies` or `optionalDependencies`. Node builtins (`fs`, `node:fs`), URLs and `#` subpath imports pass; a type-only import passes when `@types/<name>` is declared. |
+| `tag-denied` | A package with a tag has a dependency (or dependent), directly or through others, whose tag or name the tag's `deny` lists. `path` is the shortest chain of workspace edges, importer first. |
+| `tag-not-allowed` | The same, for a package that matches nothing in the tag's `allow`; a package without tags matches nothing. |
+
+A comment holding `@boundaries-ignore` that ends on the line before an import, or before it on its own line, skips that import. Tags are the `tags` of a package `turbo.json` (or `turbo.jsonc`). The rules are the `boundaries` key of the root `shinsoku.json` or `turbo.json`, in Turborepo's shape:
+
+```json
+{
+  "boundaries": {
+    "implicitDependencies": ["virtual-env"],
+    "tags": {
+      "public": {"dependencies": {"deny": ["internal"]}},
+      "internal": {"dependents": {"allow": ["public", "@repo/admin"]}}
+    }
+  }
+}
+```
+
+`allow` and `deny` take tags or package names; `"allow": []` allows nothing. `implicitDependencies` are packages any package may import without declaring them. An unknown key or a value of the wrong shape stops the load, for `run` too. A tsconfig `paths` alias is read from the package's own `tsconfig.json` (`extends` is not followed). `--filter` checks only the packages it selects. Exit 0 when there is no violation, 1 when there is one or more, 2 for a usage or configuration error. `--json` prints `{"schema": 1, "files", "packages", "violations": [...]}`; a field is only ever added under the same schema. The violations agree with `turbo boundaries` (checked against Turborepo 2.11.14 with `mise run turbo-diff`).
 
 <a id="isolation"></a>
 

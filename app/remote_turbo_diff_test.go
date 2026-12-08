@@ -27,7 +27,7 @@ func turboRemote(t *testing.T, dir, api string, args ...string) string {
 	return string(out)
 }
 
-func turboProject(t *testing.T) string {
+func remoteTurboProject(t *testing.T) string {
 	t.Helper()
 	if _, err := exec.LookPath("npm"); err != nil {
 		t.Fatal("the comparison runs the scripts with npm, which is not on PATH")
@@ -43,7 +43,7 @@ func TestTurborepoWritesToTheShinsokuServerAndShinsokuReadsItsArtifact(t *testin
 	store := t.TempDir()
 	srv := httptest.NewServer(remote.Server{Dir: store, Token: "tok"})
 	t.Cleanup(srv.Close)
-	dir := turboProject(t)
+	dir := remoteTurboProject(t)
 	turboRemote(t, dir, srv.URL, "run", "build", "--concurrency=1")
 	files, _ := filepath.Glob(filepath.Join(store, "*.artifact"))
 	if len(files) < 1 {
@@ -75,7 +75,7 @@ func TestTurborepoWritesToTheShinsokuServerAndShinsokuReadsItsArtifact(t *testin
 func TestTurborepoRestoresAnArtifactShinsokuWrote(t *testing.T) {
 	srv := httptest.NewServer(remote.Server{Dir: t.TempDir(), Token: "tok"})
 	t.Cleanup(srv.Close)
-	dir := turboProject(t)
+	dir := remoteTurboProject(t)
 	var plan struct {
 		Tasks []struct {
 			TaskID string `json:"taskId"`
@@ -111,7 +111,7 @@ func TestTurborepoVerifiesTheSignatureShinsokuWrote(t *testing.T) {
 	const key = "0123456789abcdef0123456789abcdef"
 	srv := httptest.NewServer(remote.Server{Dir: t.TempDir(), Token: "tok"})
 	t.Cleanup(srv.Close)
-	dir := turboProject(t)
+	dir := remoteTurboProject(t)
 	if err := os.WriteFile(filepath.Join(dir, "turbo.json"), []byte(`{"remoteCache":{"signature":true},"tasks":{"build":{"outputs":["dist/**"]}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
