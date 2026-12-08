@@ -9,13 +9,14 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/schema"
 )
 
 const (
@@ -24,6 +25,7 @@ const (
 	entryName = ".shinsoku/entry.json"
 	logName   = ".shinsoku/log"
 	maxEntry  = 8 << 20
+	remoteRun = "remote"
 )
 
 // BlobName is the name of output file i among the blobs of an artifact.
@@ -42,15 +44,17 @@ func Hash(key string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Tier is a cache that asks the remote for a key Local lacks and uploads what it stores; remote artifacts pass through Local.
-// Context supplies the context of each request; the first failure is kept for Drain and ends remote use for the run.
+// Tier asks the remote for a key Local lacks and uploads what it stores; remote artifacts pass through Local, their tar decoded
+// within Limit bytes (MaxArtifact when zero) and dated by Now. Context supplies each request's context; the first failure, kept for Drain, ends remote use.
 type Tier struct {
 	Context   func() context.Context
+	Now       func() time.Time
 	Local     Local
 	Client    *Client
 	LocalRead bool
 	Read      bool
 	Write     bool
+	Limit     int64
 
 	mu    sync.Mutex
 	off   bool
@@ -103,7 +107,19 @@ func (t *Tier) Get(key string) (port.CacheEntry, bool, error) {
 }
 
 func (t *Tier) fetch(key string) (port.CacheEntry, bool, error) {
-	body, found, err := t.Client.Get(t.Context(), Hash(key))
+	dir, err := os.MkdirTemp("", "shinsoku-remote-*")
+	if err != nil {
+		t.fail("read", err, false)
+		return port.CacheEntry{}, false, nil
+	}
+	defer os.RemoveAll(dir)
+	body, err := os.CreateTemp(dir, "artifact-*")
+	if err != nil {
+		t.fail("read", err, false)
+		return port.CacheEntry{}, false, nil
+	}
+	defer body.Close()
+	found, err := t.Client.Fetch(t.Context(), Hash(key), body)
 	switch {
 	case errors.Is(err, ErrSignature):
 		t.fail("read", err, false)
@@ -114,7 +130,7 @@ func (t *Tier) fetch(key string) (port.CacheEntry, bool, error) {
 	case !found:
 		return port.CacheEntry{}, false, nil
 	}
-	e, err := t.install(key, body)
+	e, err := t.install(key, body, dir)
 	if err != nil {
 		t.fail("artifact", err, false)
 		return port.CacheEntry{}, false, nil
@@ -122,40 +138,63 @@ func (t *Tier) fetch(key string) (port.CacheEntry, bool, error) {
 	return e, true, nil
 }
 
-func (t *Tier) install(key string, body []byte) (port.CacheEntry, error) {
-	members, err := Unpack(body)
-	if err != nil {
+func (t *Tier) install(key string, body io.ReadSeeker, dir string) (port.CacheEntry, error) {
+	if _, err := body.Seek(0, io.SeekStart); err != nil {
 		return port.CacheEntry{}, err
 	}
-	if len(members) == 0 || members[0].Name != entryName || len(members[0].Data) > maxEntry {
-		return port.CacheEntry{}, errors.New("the archive does not start with a shinsoku entry")
+	limit := t.Limit
+	if limit <= 0 {
+		limit = MaxArtifact
 	}
 	var e port.CacheEntry
-	if err := json.Unmarshal(members[0].Data, &e); err != nil || e.Key != key {
-		return port.CacheEntry{}, errors.New("the entry in the archive is not the one asked for")
+	var want map[string]bool
+	paths := map[string]string{}
+	err := Each(body, limit, func(name string, _ int64, data io.Reader) error {
+		if want == nil {
+			if name != entryName {
+				return errors.New("the archive does not start with a shinsoku entry")
+			}
+			raw, err := io.ReadAll(io.LimitReader(data, maxEntry+1))
+			if err != nil {
+				return err
+			}
+			if len(raw) > maxEntry {
+				return errors.New("the shinsoku entry of the archive is too large")
+			}
+			if e, err = t.entry(key, raw); err != nil {
+				return err
+			}
+			want = map[string]bool{logName: e.HasLog}
+			for _, f := range e.Files {
+				want[f.Path] = true
+			}
+			return nil
+		}
+		if !want[name] {
+			return nil
+		}
+		if paths[name] != "" {
+			return fmt.Errorf("the archive holds %s twice", name)
+		}
+		p, err := writeFile(dir, data)
+		paths[name] = p
+		return err
+	})
+	if err == nil && want == nil {
+		err = errors.New("the archive does not start with a shinsoku entry")
 	}
-	byName := map[string][]byte{}
-	for _, m := range members[1:] {
-		byName[m.Name] = m.Data
-	}
-	dir, err := os.MkdirTemp("", "shinsoku-remote-*")
 	if err != nil {
 		return port.CacheEntry{}, err
 	}
-	defer os.RemoveAll(dir)
 	var blobs []port.Blob
-	var want []string
+	var digests []string
 	add := func(blob, member, digest string) error {
-		data, ok := byName[member]
+		p, ok := paths[member]
 		if !ok {
 			return fmt.Errorf("the archive lacks %s", member)
 		}
-		p := filepath.Join(dir, blob)
-		if err := os.WriteFile(p, data, 0o600); err != nil {
-			return err
-		}
 		blobs = append(blobs, port.Blob{Name: blob, Path: p})
-		want = append(want, digest)
+		digests = append(digests, digest)
 		return nil
 	}
 	if e.HasLog {
@@ -169,12 +208,12 @@ func (t *Tier) install(key string, body []byte) (port.CacheEntry, error) {
 		}
 	}
 	token := "remote/" + key
-	digests, err := t.Local.Stage(key, token, blobs)
+	got, err := t.Local.Stage(key, token, blobs)
 	if err != nil {
 		return port.CacheEntry{}, err
 	}
-	for i, d := range digests {
-		if want[i] != "" && d != want[i] {
+	for i, d := range got {
+		if digests[i] != "" && d != digests[i] {
 			t.Local.Drop(key, token)
 			return port.CacheEntry{}, fmt.Errorf("%s does not match its digest", blobs[i].Name)
 		}
@@ -185,6 +224,38 @@ func (t *Tier) install(key string, body []byte) (port.CacheEntry, error) {
 	}
 	if err := t.Local.Put(key, e); err != nil {
 		return port.CacheEntry{}, err
+	}
+	return e, nil
+}
+
+func writeFile(dir string, data io.Reader) (string, error) {
+	out, err := os.CreateTemp(dir, "member-*")
+	if err != nil {
+		return "", err
+	}
+	_, cerr := io.Copy(out, data)
+	return out.Name(), errors.Join(cerr, out.Close())
+}
+
+func (t *Tier) entry(key string, data []byte) (port.CacheEntry, error) {
+	var e port.CacheEntry
+	if err := json.Unmarshal(data, &e); err != nil || e.Key != key {
+		return port.CacheEntry{}, errors.New("the entry in the archive is not the one asked for")
+	}
+	if e.Status != schema.StatusPassed || e.ExitCode != 0 {
+		return port.CacheEntry{}, errors.New("the entry in the archive is not a passing result")
+	}
+	seen := map[string]bool{}
+	for _, f := range e.Files {
+		if f.Mode&^0o777 != 0 || seen[f.Path] {
+			return port.CacheEntry{}, fmt.Errorf("the entry in the archive lists %q with a special mode or twice", f.Path)
+		}
+		seen[f.Path] = true
+	}
+	e.Remote, e.Signed = true, len(t.Client.SignKey) > 0
+	e.Run, e.RunDir, e.Commit, e.Tree, e.Time = remoteRun, "", "", "", time.Time{}
+	if t.Now != nil {
+		e.Time = t.Now().UTC()
 	}
 	return e, nil
 }
@@ -203,7 +274,7 @@ func (t *Tier) Put(key string, e port.CacheEntry) error {
 }
 
 func (t *Tier) upload(key string, e port.CacheEntry) error {
-	e.Key = key
+	e.Key, e.Remote, e.Signed = key, false, false
 	data, err := json.Marshal(e)
 	if err != nil {
 		return err

@@ -197,3 +197,20 @@ func TestMatchesIsFalseWhenAStoredFileIsCorrupt(t *testing.T) {
 		t.Fatal("a corrupt stored file must not match")
 	}
 }
+
+func TestRestoreRefusesAStoredModeBeyondThePermissionBits(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "dist/keep.js", "kept", 0o644)
+	for name, mode := range map[string]uint32{"setuid": 0o4755, "setgid": 0o2755, "sticky": 0o1755, "type bits": 0o20000644} {
+		f, body := file("dist/a.js", "x", mode)
+		if err := artifact.Restore(root, []string{"dist/**"}, []port.OutputFile{f}, opener([]string{body})); !errors.Is(err, artifact.ErrMode) {
+			t.Errorf("%s: err = %v, want ErrMode", name, err)
+		}
+		if artifact.Matches(root, []string{"dist/**"}, []port.OutputFile{f}, opener([]string{body})) {
+			t.Errorf("%s: a special mode matched", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "dist", "a.js")); !os.IsNotExist(err) || read(t, root, "dist/keep.js") != "kept" {
+		t.Fatalf("a refused restore changed the disk: %v", err)
+	}
+}

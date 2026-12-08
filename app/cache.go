@@ -68,7 +68,7 @@ func (env Env) specStore(ctx context.Context, spec *cacheSpec) (port.Cache, erro
 	if !ok {
 		return store, nil
 	}
-	return &remote.Tier{Context: func() context.Context { return ctx }, Local: local, Client: spec.remote, LocalRead: spec.access.Local.Read, Read: spec.access.Remote.Read, Write: spec.access.Remote.Write}, nil
+	return &remote.Tier{Context: func() context.Context { return ctx }, Now: env.Now, Local: local, Client: spec.remote, LocalRead: spec.access.Local.Read, Read: spec.access.Remote.Read, Write: spec.access.Remote.Write}, nil
 }
 
 func drainRemote(store port.Cache, w io.Writer) {
@@ -601,8 +601,11 @@ func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate,
 					_, _ = store.Delete(kd.Key)
 				}
 			}
+			if hit && e.Remote && e.Step != s.ID {
+				hit = false
+			}
 			if hit {
-				kd.Hit, kd.EntryTree, p.entries[s.ID] = true, e.Tree, e
+				kd.Hit, kd.EntryTree, kd.Unverified, p.entries[s.ID] = true, e.Tree, e.Remote && !e.Signed, e
 				_, canRestore := store.(port.Artifacts)
 				kd.Restorable = e.Restores && canRestore
 			}

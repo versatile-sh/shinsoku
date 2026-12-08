@@ -22,7 +22,8 @@ type CacheConfig struct {
 	MaxSize    int64
 }
 
-// CacheEntry is the stored result of one passing step: where it came from and the end of its log.
+// CacheEntry is the stored result of one passing step: where it came from and the end of its log. Remote marks an entry
+// fetched from a remote cache, and Signed one whose artifact passed signature verification.
 type CacheEntry struct {
 	Key      string        `json:"key"`
 	Step     string        `json:"step"`
@@ -39,6 +40,8 @@ type CacheEntry struct {
 	HasLog   bool          `json:"has_log,omitempty"`
 	Files    []OutputFile  `json:"files,omitempty"`
 	Restores bool          `json:"restores,omitempty"`
+	Remote   bool          `json:"remote,omitempty"`
+	Signed   bool          `json:"signed,omitempty"`
 }
 
 // OutputFile is one file of a step's declared outputs kept beside its entry: its path under the project, the digest of its content and its mode.
