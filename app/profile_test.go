@@ -1,0 +1,86 @@
+package app_test
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/versatile-sh/shinsoku/app"
+)
+
+type traceFile struct {
+	TraceEvents []struct {
+		Name string         `json:"name"`
+		Ph   string         `json:"ph"`
+		TS   *int64         `json:"ts"`
+		Dur  int64          `json:"dur"`
+		PID  int            `json:"pid"`
+		TID  int            `json:"tid"`
+		Args map[string]any `json:"args"`
+	} `json:"traceEvents"`
+}
+
+func readTrace(t *testing.T, path string) traceFile {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tr traceFile
+	if err := json.Unmarshal(data, &tr); err != nil {
+		t.Fatalf("the trace is not JSON: %v\n%s", err, data)
+	}
+	return tr
+}
+
+func TestProfileWritesATraceWithAnEventPerTaskAndPhase(t *testing.T) {
+	p := envProjectWith(t)
+	r := cli(t, p.env, "run", "--profile=prof")
+	if r.code != app.ExitOK || !strings.Contains(r.stderr, "prof.json") {
+		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	tr := readTrace(t, filepath.Join(p.dir, "prof.json"))
+	seen := map[string]bool{}
+	for _, e := range tr.TraceEvents {
+		if e.Ph == "X" {
+			if e.TS == nil || e.Dur < 1 || e.PID != 1 || e.TID < 1 || e.Args["task"] != "t" {
+				t.Fatalf("event %+v lacks the trace fields", e)
+			}
+			seen[e.Name] = true
+		}
+	}
+	for _, phase := range []string{"hash", "execute", "cache write"} {
+		if !seen[phase] {
+			t.Errorf("no %q event in %+v", phase, tr.TraceEvents)
+		}
+	}
+	md, err := os.ReadFile(filepath.Join(p.dir, "prof.md"))
+	if err != nil || !strings.Contains(string(md), "| t | passed |") {
+		t.Fatalf("summary %v:\n%s", err, md)
+	}
+}
+
+func TestAnonProfileHoldsNoTaskNameOrPath(t *testing.T) {
+	p := envProjectWith(t)
+	if r := cli(t, p.env, "run", "--anon-profile=anon"); r.code != app.ExitOK {
+		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	for _, name := range []string{"anon.json", "anon.md"} {
+		data, err := os.ReadFile(filepath.Join(p.dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		if strings.Contains(text, `"t"`) || strings.Contains(text, "| t |") || strings.Contains(text, p.dir) || strings.Contains(text, "seen.txt") || !strings.Contains(text, "task-1") {
+			t.Errorf("%s is not anonymous:\n%s", name, text)
+		}
+	}
+}
+
+func TestProfileAndAnonProfileTogetherAreAUsageError(t *testing.T) {
+	if r := cli(t, envProjectWith(t).env, "run", "--profile", "--anon-profile"); r.code != app.ExitUsage {
+		t.Fatalf("%d %s", r.code, r.stderr)
+	}
+}

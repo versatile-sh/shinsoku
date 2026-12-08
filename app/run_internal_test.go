@@ -46,6 +46,9 @@ func TestRunFlagsMapToOneSpec(t *testing.T) {
 		"output-logs":         {[]string{"--output-logs=errors-only"}, with(func(o *runOptions) { o.outputLogs, o.logsFlag = logsErrorsOnly, true })},
 		"output-logs none":    {[]string{"--output-logs", "none"}, with(func(o *runOptions) { o.outputLogs, o.logsFlag = logsNone, true })},
 		"summarize":           {[]string{"--summarize"}, with(func(o *runOptions) { o.summarize = true })},
+		"profile":             {[]string{"--profile"}, with(func(o *runOptions) { o.profile = true })},
+		"profile name":        {[]string{"--profile=p"}, with(func(o *runOptions) { o.profile, o.profName = true, "p" })},
+		"anon-profile":        {[]string{"--anon-profile=a"}, with(func(o *runOptions) { o.profile, o.anon, o.profName = true, true, "a" })},
 		"graph":               {[]string{"--graph"}, with(func(o *runOptions) { o.graph = true })},
 		"graph file":          {[]string{"--graph=out.mmd"}, with(func(o *runOptions) { o.graph, o.graphFile = true, "out.mmd" })},
 		"ui":                  {[]string{"--ui", "stream"}, with(func(o *runOptions) { o.ui = "stream" })},
@@ -81,6 +84,7 @@ func TestRunFlagsThatCannotGoTogetherAreUsageErrors(t *testing.T) {
 		"continue=always":    {[]string{"--continue=always"}, "never does"},
 		"bad dry":            {[]string{"--dry=yaml"}, "--dry takes text or json"},
 		"unknown flag":       {[]string{"--parallel"}, "see shinsoku run --help"},
+		"two profiles":       {[]string{"--profile", "--anon-profile"}, "give one of them"},
 		"graph and dry":      {[]string{"--graph", "--dry"}, "use one of them"},
 		"bad ui":             {[]string{"--ui", "web"}, `--ui "web"`},
 	}
