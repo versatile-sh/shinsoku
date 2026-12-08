@@ -34,6 +34,10 @@ run = "go test -race -count=1 ./..."
 description = "Differential tests against a real turbo (SHINSOKU_TURBO names its binary, else npx turbo@2.11.14); needs npm"
 run = "go test -tags turbodiff -count=1 -run Turborepo ./workspace/ ./app/ ./lockfile/"
 
+[tasks.prune-diff]
+description = "Frozen installs of pruned JS workspaces with npm, pnpm, yarn and bun, and tree parity with turbo prune (SHINSOKU_TURBO names its binary); needs the package managers and the network"
+run = "go test -tags prunediff -count=1 -timeout 25m -run TestPrunedWorkspaceInstallsFrozenAndMatchesTurborepo ./prune/"
+
 [tasks.semgrep]
 description = "Semgrep on the new findings since the merge base; dangerous-exec-command is excluded because running the commands of shinsoku.yml is the purpose of shinsoku run (see SECURITY.md)"
 run = """

@@ -1,0 +1,97 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/prune"
+)
+
+func ignoredFunc(ctx context.Context, env Env) func([]string) ([]string, error) {
+	ig, ok := env.Registry.Repo.(interface {
+		Ignored(ctx context.Context, dir string, paths []string) ([]string, error)
+	})
+	if !ok {
+		return nil
+	}
+	return func(rels []string) ([]string, error) { return ig.Ignored(ctx, env.Dir, rels) }
+}
+
+func jsTargets(ctx context.Context, env Env, gate func() (port.Gate, error), patterns, filters []string, stderr io.Writer) (bool, []string, error) {
+	w, ok, err := env.Registry.Workspace.Workspace(env.Dir)
+	if !ok || err != nil {
+		if err != nil && len(patterns) > 0 && !slices.ContainsFunc(patterns, goPattern) {
+			return false, nil, err
+		}
+		return false, nil, nil
+	}
+	names := map[string]bool{}
+	for _, p := range w.Packages {
+		names[p.Name] = true
+	}
+	named := 0
+	for _, p := range patterns {
+		if names[p] {
+			named++
+		}
+	}
+	switch {
+	case named > 0 && named < len(patterns):
+		return false, nil, badUsage("prune takes either workspace package names or Go package patterns, not both (fix: run prune once for each)")
+	case named == 0 && len(patterns) > 0:
+		return false, nil, nil
+	case len(patterns) == 0 && (exists(filepath.Join(env.Dir, "go.mod")) || exists(filepath.Join(env.Dir, "go.work"))):
+		return false, nil, nil
+	}
+	targets := slices.Clone(patterns)
+	if len(filters) > 0 {
+		g, err := gate()
+		if err != nil {
+			return false, nil, err
+		}
+		sel, err := selectPackages(ctx, env, g, filters, false, stderr)
+		if err != nil {
+			return false, nil, err
+		}
+		targets = append(targets, slices.Sorted(maps.Keys(sel.set))...)
+	}
+	if len(targets) == 0 {
+		return false, nil, badUsage("--filter selected no package (fix: loosen the selectors)")
+	}
+	return true, slices.Compact(slices.Sorted(slices.Values(targets))), nil
+}
+
+func inGitRepo(dir string) bool {
+	for {
+		if exists(filepath.Join(dir, ".git")) {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
+
+func goPattern(p string) bool {
+	return strings.HasPrefix(p, ".") || strings.HasPrefix(p, "/") || strings.Contains(p, "...")
+}
+
+func pruneJS(o prune.JSOptions, out string, stdout io.Writer) error {
+	res, err := prune.PruneJS(o)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "pruned %s (%s) and %s into %s\n", plural(len(res.Packages), "workspace package"), strings.Join(res.Packages, ", "), res.Lockfile, out)
+	if o.Docker {
+		fmt.Fprintf(stdout, "%s/%s holds %s for the install, %s/%s the whole tree\n", out, prune.JSONDir, plural(len(res.JSON), "file"), out, prune.FullDir)
+	}
+	return nil
+}

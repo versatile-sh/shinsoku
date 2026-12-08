@@ -175,18 +175,23 @@ func parseBerry(data []byte) (*parsed, error) {
 		return nil, fmt.Errorf("yarn.lock __metadata has no version (fix: regenerate it with yarn 2 or later)")
 	}
 	g := &parsed{manager: kindBerry, version: ver.s, entries: map[string]lockEntry{}}
+	byDesc := map[string]string{}
 	for _, pair := range doc.pairs {
 		if pair.k == "__metadata" || strings.Contains(pair.k, "@workspace:") {
 			continue
 		}
 		g.entries[pair.k] = berryEntry(pair.k, pair.v)
+		for _, d := range berryDescs(pair.k) {
+			byDesc[d] = pair.k
+		}
 	}
 	g.resolve = func(_ port.Package, _ string, dep lockDep) (string, hitKind, error) {
-		key := berryDesc(dep.name, dep.spec)
-		if strings.Contains(key, "@workspace:") {
+		desc := berryDesc(dep.name, dep.spec)
+		if strings.Contains(desc, "@workspace:") {
 			return "", hitWorkspace, nil
 		}
-		if _, ok := g.entries[key]; !ok {
+		key, ok := byDesc[desc]
+		if !ok {
 			return "", hitMissing, nil
 		}
 		return key, hitEntry, nil
@@ -203,7 +208,7 @@ func berryEntry(key string, v yVal) lockEntry {
 		patch = resolution.s
 	}
 	return lockEntry{
-		key: key, name: yarnName(key), version: version.s, integrity: checksum.s, patch: patch,
+		key: key, name: yarnName(berryDescs(key)[0]), version: version.s, integrity: checksum.s, patch: patch,
 		deps: berryDeps(v),
 	}
 }
@@ -240,6 +245,14 @@ func berryDeps(v yVal) []lockDep {
 		}
 	}
 	return out
+}
+
+func berryDescs(key string) []string {
+	parts := strings.Split(unquoteScalar(key), ",")
+	for i, p := range parts {
+		parts[i] = strings.TrimSpace(p)
+	}
+	return parts
 }
 
 func berryDesc(name, spec string) string {

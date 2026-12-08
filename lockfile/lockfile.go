@@ -83,21 +83,7 @@ func ClosuresIn(fsys iofs.FS, manager string, w port.Workspace) (map[string]stri
 	if err != nil || data == nil {
 		return map[string]string{}, err
 	}
-	var g *parsed
-	switch format {
-	case kindNPM:
-		g, err = parseNPM(data)
-	case kindPNPM:
-		g, err = parsePNPM(data)
-	case kindYarn:
-		g, err = parseYarn(data)
-	case kindBerry:
-		g, err = parseBerry(data)
-	case kindBun:
-		g, err = parseBun(data)
-	default:
-		err = fmt.Errorf("unknown package manager %q (fix: use npm, pnpm, yarn or bun)", manager)
-	}
+	g, err := parseAs(format, data)
 	if err != nil {
 		return nil, err
 	}
@@ -113,6 +99,34 @@ func ClosuresIn(fsys iofs.FS, manager string, w port.Workspace) (map[string]stri
 		out[p.Name] = sum
 	}
 	return out, nil
+}
+
+func parseAs(format string, data []byte) (*parsed, error) {
+	switch format {
+	case kindNPM:
+		return parseNPM(data)
+	case kindPNPM:
+		return parsePNPM(data)
+	case kindYarn:
+		return parseYarn(data)
+	case kindBerry:
+		return parseBerry(data)
+	case kindBun:
+		return parseBun(data)
+	}
+	return nil, fmt.Errorf("unknown package manager %q (fix: use npm, pnpm, yarn or bun)", format)
+}
+
+func lockName(format string) string {
+	switch format {
+	case kindNPM:
+		return npmLock
+	case kindPNPM:
+		return pnpmLock
+	case kindBun:
+		return bunLock
+	}
+	return yarnLock
 }
 
 func readLock(fsys iofs.FS, manager string) ([]byte, string, error) {
