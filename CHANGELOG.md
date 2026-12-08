@@ -77,6 +77,8 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Fixed
 
+- A daemon replay ends after `shinsoku cache clear --cache-dir <dir>` (or with `cacheDir`): the replay record now stamps the entries of the configured cache folder, not of the default one.
+- `--env-mode strict` hashes `PATH`, `SHELL` and `SYSTEMROOT`, which a strict task always gets, so a changed `PATH` misses.
 - A split `go test` step that runs unsplit as one shard (one shard planned, a total under `min`, or no more packages than jobs) named no packages for its shard, so the result cache could not key it: it stored no entry and was never served.
 - The result cache no longer serves a cached pass of a task without `inputs` after a change to a file its tests read at run time (a fixture opened by a relative path outside the package): such a task's trusted hit is used only on the git tree hash its entry was stored from, and runs and is checked on any other tree.
 - Selecting steps dropped the gate's `always` list and `trust`, so `shinsoku run --since` after `--only` lost them.

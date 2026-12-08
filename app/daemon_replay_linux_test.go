@@ -37,6 +37,7 @@ type fixture struct {
 	root    string
 	home    string
 	cache   string
+	flags   []string
 	environ []string
 	stop    context.CancelFunc
 	done    chan error
@@ -48,10 +49,10 @@ type outcome struct {
 	replayed bool
 }
 
-func newFixture(t *testing.T, yml string) *fixture {
+func newFixture(t *testing.T, yml string, flags ...string) *fixture {
 	t.Helper()
 	base, _ := filepath.EvalSymlinks(t.TempDir())
-	f := &fixture{t: t, root: filepath.Join(base, "repo"), home: filepath.Join(base, "home"), cache: filepath.Join(base, "cache")}
+	f := &fixture{t: t, root: filepath.Join(base, "repo"), home: filepath.Join(base, "home"), cache: filepath.Join(base, "cache"), flags: flags}
 	f.environ = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + f.home, "XDG_RUNTIME_DIR=" + filepath.Join(base, "run"), "XDG_CONFIG_HOME=" + filepath.Join(base, "config"), "GIT_CONFIG_NOSYSTEM=1", "LANG=C"}
 	f.write("shinsoku.yml", yml)
 	f.write("in.txt", "in\n")
@@ -126,13 +127,13 @@ func (f *fixture) env(environ []string) app.Env {
 func (f *fixture) full() outcome {
 	f.t.Helper()
 	var out, errOut bytes.Buffer
-	code := app.Run(context.Background(), f.env(f.environ), []string{"run", "--ui", "stream", "--concurrency", "1"}, &out, &errOut)
+	code := app.Run(context.Background(), f.env(f.environ), append([]string{"run", "--ui", "stream", "--concurrency", "1"}, f.flags...), &out, &errOut)
 	return outcome{out: out.String() + errOut.String(), code: code}
 }
 
 func (f *fixture) runWith(environ []string) outcome {
 	f.t.Helper()
-	args := []string{"run", "--ui", "stream", "--concurrency", "1"}
+	args := append([]string{"run", "--ui", "stream", "--concurrency", "1"}, f.flags...)
 	var out, errOut bytes.Buffer
 	s := daemon.OpenIn(f.root, args, environ, app.Version, time.Now)
 	if code, ok := s.Replay(&out); ok {
@@ -266,17 +267,21 @@ func TestEveryChangeAfterARecordEndsInAScan(t *testing.T) {
 			must(f.t, fh.Close())
 			return nil
 		},
-		"cache clear": func(f *fixture) []string {
-			var out bytes.Buffer
-			if code := app.Run(context.Background(), f.env(f.environ), []string{"cache", "clear"}, &out, &out); code != 0 {
-				f.t.Fatalf("cache clear: %s", out.String())
-			}
-			return nil
-		},
+		"cache clear":                                  clearCache,
+		"cache clear of an absolute --cache-dir":       clearCache,
+		"cache clear of a --cache-dir under .shinsoku": clearCache,
+	}
+	flags := map[string]func(tmp string) []string{
+		"cache clear of an absolute --cache-dir":       func(tmp string) []string { return []string{"--cache-dir", tmp} },
+		"cache clear of a --cache-dir under .shinsoku": func(string) []string { return []string{"--cache-dir", ".shinsoku/results"} },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
-			f := newFixture(t, gateYML)
+			var extra []string
+			if flagsOf, ok := flags[name]; ok {
+				extra = flagsOf(t.TempDir())
+			}
+			f := newFixture(t, gateYML, extra...)
 			f.warm()
 			environ := mutate(f)
 			if environ == nil {
@@ -286,6 +291,25 @@ func TestEveryChangeAfterARecordEndsInAScan(t *testing.T) {
 				t.Fatalf("replayed after %s:\n%s", name, r.out)
 			}
 		})
+	}
+}
+
+func clearCache(f *fixture) []string {
+	var out bytes.Buffer
+	if code := app.Run(context.Background(), f.env(f.environ), append([]string{"cache", "clear"}, f.flags...), &out, &out); code != 0 || !strings.Contains(out.String(), "deleted 2 entries") {
+		f.t.Fatalf("cache clear (exit %d): %s", code, out.String())
+	}
+	return nil
+}
+
+func TestCacheClearWithCacheDirEndsTheReplay(t *testing.T) {
+	f := newFixture(t, gateYML, "--cache-dir", t.TempDir())
+	if r := f.warm(); !strings.Contains(r.out, "ALL CACHED") {
+		t.Fatalf("the warm replay did not serve:\n%s", r.out)
+	}
+	clearCache(f)
+	if r := f.run(); r.replayed || strings.Contains(r.out, "ALL CACHED") {
+		t.Fatalf("replayed %v after cache clear --cache-dir:\n%s", r.replayed, r.out)
 	}
 }
 
