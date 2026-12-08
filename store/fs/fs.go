@@ -27,9 +27,7 @@ type Store struct {
 
 // Create makes a new run folder named name, or name-2, name-3 and so on when the name is taken.
 func (s Store) Create(name string) (port.RunDir, error) {
-	if err := os.MkdirAll(s.Root, 0o755); err != nil {
-		return port.RunDir{}, fmt.Errorf("create %s: %w", s.Root, err)
-	}
+	rooted := false
 	for n := 1; ; n++ {
 		candidate := name
 		if n > 1 {
@@ -37,6 +35,14 @@ func (s Store) Create(name string) (port.RunDir, error) {
 		}
 		path := filepath.Join(s.Root, candidate)
 		err := os.Mkdir(path, 0o755)
+		if errors.Is(err, iofs.ErrNotExist) && !rooted {
+			if err := os.MkdirAll(s.Root, 0o755); err != nil {
+				return port.RunDir{}, fmt.Errorf("create %s: %w", s.Root, err)
+			}
+			rooted = true
+			n--
+			continue
+		}
 		if errors.Is(err, iofs.ErrExist) {
 			continue
 		}
@@ -48,6 +54,11 @@ func (s Store) Create(name string) (port.RunDir, error) {
 		}
 		return port.RunDir{Name: candidate, Path: path}, nil
 	}
+}
+
+// WriteFile writes data to the file rel of dir, as the log of a step is written.
+func (Store) WriteFile(dir port.RunDir, rel string, data []byte) error {
+	return os.WriteFile(filepath.Join(dir.Path, rel), data, 0o644)
 }
 
 // Save writes report.json of dir through a temporary file and a rename.

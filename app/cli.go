@@ -84,6 +84,7 @@ var commands = []command{
 	graphCommand,
 	watchCommand,
 	pruneCommand,
+	daemonCommand,
 }
 
 func findCommand(name string) (command, bool) {
