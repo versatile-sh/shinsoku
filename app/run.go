@@ -65,7 +65,7 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	jobs := defaultConcurrency(cpus)
 	fs.StringVar(&jobs, "concurrency", jobs, "")
 	fs.StringVar(&jobs, "jobs", jobs, "")
-	cpusText := strconv.Itoa(cpus)
+	cpusText := "0"
 	fs.StringVar(&cpusText, "cpus", cpusText, "")
 	memText := ""
 	fs.StringVar(&memText, "mem", "", "")

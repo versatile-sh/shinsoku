@@ -22,7 +22,7 @@ type Options struct {
 }
 
 // Budget limits what the running steps may cost together: CPUs cores and MemKiB of peak memory; zero means no limit.
-// A step with no Estimate, or larger than a limit, starts only when nothing else runs.
+// A step with no Estimate counts as 1 core and no memory; one larger than a limit starts only when nothing else runs.
 type Budget struct {
 	CPUs     float64
 	MemKiB   int64
@@ -215,13 +215,14 @@ func (st *state) admission(step port.Step, b Budget, expands bool) (resource.Est
 	if !b.active() || expands {
 		return resource.Estimate{}, true
 	}
-	var est resource.Estimate
-	known := false
+	est, known := resource.Estimate{CPUs: 1}, false
 	if b.Estimate != nil {
-		est, known = b.Estimate(step.ID)
+		if e, ok := b.Estimate(step.ID); ok {
+			est, known = e, true
+		}
 	}
 	const slack = 1e-9
-	if !known || (b.CPUs > 0 && est.CPUs > b.CPUs+slack) || (b.MemKiB > 0 && est.MemKiB > b.MemKiB) {
+	if known && ((b.CPUs > 0 && est.CPUs > b.CPUs+slack) || (b.MemKiB > 0 && est.MemKiB > b.MemKiB)) {
 		return est, st.running == 0
 	}
 	fitsCPU := b.CPUs <= 0 || st.used.CPUs+est.CPUs <= b.CPUs+slack

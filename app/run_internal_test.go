@@ -11,7 +11,7 @@ import (
 
 func TestRunFlagsMapToOneSpec(t *testing.T) {
 	const cpus = 8
-	base := runOptions{jobs: 4, cpus: cpus, outputLogs: logsFull, executor: "local"}
+	base := runOptions{jobs: 4, outputLogs: logsFull, executor: "local"}
 	with := func(edit func(*runOptions)) runOptions {
 		o := base
 		edit(&o)

@@ -2,6 +2,7 @@ package sched_test
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ type load struct {
 	peak    resource.Estimate
 	alone   map[string]bool
 	running int
+	maxRun  int
 	order   []string
 	costs   map[string]resource.Estimate
 }
@@ -26,6 +28,7 @@ func (l *load) run(ctx context.Context, s port.Step) port.Outcome {
 	l.mu.Lock()
 	c := l.costs[s.ID]
 	l.running++
+	l.maxRun = max(l.maxRun, l.running)
 	l.cur.CPUs += c.CPUs
 	l.cur.MemKiB += c.MemKiB
 	l.peak.CPUs = max(l.peak.CPUs, l.cur.CPUs)
@@ -85,21 +88,53 @@ func TestBudgetCapsCPUs(t *testing.T) {
 	}
 }
 
-func TestUnknownAndOversizedStepsRunAlone(t *testing.T) {
+func TestOversizedStepRunsAloneAndUnknownCountsAsOneCore(t *testing.T) {
 	l := &load{
-		alone: map[string]bool{"unknown": true, "big": true},
+		alone: map[string]bool{"big": true},
 		costs: map[string]resource.Estimate{"big": {CPUs: 1, MemKiB: 5000}, "x": {MemKiB: 10}, "y": {MemKiB: 10}},
 	}
-	delete(l.costs, "unknown")
-	g := port.Gate{Name: "check", Steps: []port.Step{step("x"), step("unknown"), step("big"), step("y")}}
-	res := sched.Scheduler{Now: clock(), Run: l.run}.Execute(t.Context(), g, sched.Options{Jobs: 4, Budget: l.budget(0, 1000)})
+	g := port.Gate{Name: "check", Steps: []port.Step{step("x"), step("unknown1"), step("unknown2"), step("big"), step("y")}}
+	res := sched.Scheduler{Now: clock(), Run: l.run}.Execute(t.Context(), g, sched.Options{Jobs: 5, Budget: l.budget(2, 1000)})
 	if res.Status != schema.StatusPassed {
 		t.Fatalf("status %s", res.Status)
 	}
-	for id, still := range l.alone {
-		if !still {
-			t.Errorf("%s ran beside another step", id)
+	if !l.alone["big"] {
+		t.Error("big ran beside another step")
+	}
+	if l.maxRun < 2 {
+		t.Errorf("at most %d running: unknown steps cost 1 core each and fit a 2 core budget together", l.maxRun)
+	}
+}
+
+func TestDefaultOptionsStartEverythingInGateOrder(t *testing.T) {
+	var mu sync.Mutex
+	var cur, peak int
+	release := make(chan struct{})
+	run := func(ctx context.Context, s port.Step) port.Outcome {
+		mu.Lock()
+		cur++
+		peak = max(peak, cur)
+		if cur == 3 {
+			close(release)
 		}
+		mu.Unlock()
+		<-release
+		mu.Lock()
+		cur--
+		mu.Unlock()
+		return port.Outcome{Status: schema.StatusPassed}
+	}
+	g := port.Gate{Name: "check", Steps: []port.Step{step("a"), step("b"), step("c"), step("d", "a")}}
+	rec := &recorder{}
+	sched.Scheduler{Now: clock(), Run: run, Observer: rec}.Execute(t.Context(), g, sched.Options{Jobs: 3})
+	var started []string
+	for _, e := range rec.events {
+		if e.kind == "start" {
+			started = append(started, e.id)
+		}
+	}
+	if peak != 3 || !slices.Equal(started, []string{"a", "b", "c", "d"}) {
+		t.Fatalf("peak %d, start order %v: want a, b, c together, then d", peak, started)
 	}
 }
 
