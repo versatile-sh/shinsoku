@@ -128,6 +128,7 @@ func (r *stepRunner) releaseTerminal() {
 }
 
 func (r *stepRunner) execute(ctx context.Context, step port.Step, inv port.Invocation) port.Outcome {
+	r.cache.markWritten()
 	var tree string
 	if step.Isolate == port.IsolateWorktree {
 		var err error

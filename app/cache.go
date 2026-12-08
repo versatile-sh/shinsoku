@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/versatile-sh/shinsoku/artifact"
@@ -95,6 +96,10 @@ type keyer struct {
 	listed     []string
 	listedErr  error
 	haveListed bool
+	always     []cache.File
+	haveAlways bool
+	plainEnv   []string
+	havePlain  bool
 }
 
 func (k *keyer) original(id string) port.Step {
@@ -148,7 +153,7 @@ func (k *keyer) ingredients(ctx context.Context, def port.Step, command, units [
 	if in.Inputs, err = k.inputFiles(ctx, tree, def); err != nil {
 		return in, fmt.Errorf("inputs: %w", err)
 	}
-	if in.Always, err = tree.Files(k.alwaysGlobs()); err != nil {
+	if in.Always, err = k.alwaysFiles(tree); err != nil {
 		return in, fmt.Errorf("always: %w", err)
 	}
 	tools := slices.Clone(k.spec.full.Tools)
@@ -181,7 +186,31 @@ func (k *keyer) ingredients(ctx context.Context, def port.Step, command, units [
 	return in, nil
 }
 
+func (k *keyer) alwaysFiles(tree fingerprint.Tree) ([]cache.File, error) {
+	if k.memo == nil || tree.Tracked != nil {
+		return tree.Files(k.alwaysGlobs())
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if !k.haveAlways {
+		files, err := tree.Files(k.alwaysGlobs())
+		if err != nil {
+			return nil, err
+		}
+		k.always, k.haveAlways = files, true
+	}
+	return k.always, nil
+}
+
 func (k *keyer) inherited(def port.Step) []string {
+	if !def.EnvStrict && len(def.Env) == 0 && len(def.PassThrough) == 0 {
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		if !k.havePlain {
+			k.plainEnv, k.havePlain = slices.Sorted(slices.Values(k.keptEnvLocked())), true
+		}
+		return k.plainEnv
+	}
 	if def.EnvStrict {
 		return fingerprint.Unset(envpat.Select(k.env.Environ, def.Declared), def.Env)
 	}
@@ -220,12 +249,15 @@ func (k *keyer) loadClosures() (map[string]string, error) {
 
 func (k *keyer) keptEnv() []string {
 	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.keptEnvLocked()
+}
+
+func (k *keyer) keptEnvLocked() []string {
 	if k.kept == nil {
 		k.kept = sync.OnceValue(func() []string { return fingerprint.Kept(k.env.Environ, k.spec.cfg.IgnoreEnv) })
 	}
-	kept := k.kept
-	k.mu.Unlock()
-	return kept()
+	return k.kept()
 }
 
 func (k *keyer) runner(env map[string]string) golist.Runner {
@@ -509,6 +541,7 @@ func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate,
 	k.memo = fingerprint.NewMemo(k.env.Now(), disk)
 	defer func() {
 		k.memo = nil
+		k.always, k.haveAlways = nil, false
 		_ = disk.Save()
 	}()
 	p := prepared{keyed: map[string]cache.Keyed{}, ingr: map[string]cache.Ingredients{}, entries: map[string]port.CacheEntry{}, decisions: map[string]schema.CacheStep{}, defs: map[string]string{}, memo: k.memo}
@@ -582,20 +615,21 @@ type part struct {
 }
 
 type resultCache struct {
-	env    Env
-	spec   *cacheSpec
-	store  port.Cache
-	keyer  *keyer
-	pre    prepared
-	start  *schema.Git
-	run    string
-	live   io.Writer
-	mu     sync.Mutex
-	units  map[string][]string
-	parts  map[string]*part
-	puts   map[string]port.CacheEntry
-	staged map[string]string
-	checks []schema.CacheCheck
+	env     Env
+	spec    *cacheSpec
+	store   port.Cache
+	keyer   *keyer
+	pre     prepared
+	start   *schema.Git
+	run     string
+	live    io.Writer
+	mu      sync.Mutex
+	units   map[string][]string
+	parts   map[string]*part
+	puts    map[string]port.CacheEntry
+	staged  map[string]string
+	checks  []schema.CacheCheck
+	written atomic.Bool
 }
 
 type earlyPrepare struct {
@@ -681,7 +715,7 @@ func (rc *resultCache) decide(ctx context.Context, step port.Step) *part {
 	if e, ok := rc.pre.entries[logicalID]; ok {
 		pt.entry, pt.hit = e, true
 	}
-	if len(def.Needs) > 0 {
+	if len(def.Needs) > 0 && rc.written.Load() {
 		in, err := rc.keyer.ingredients(ctx, def, step.Run, nil, needKeys(def, rc.pre.keyed))
 		if err != nil || cache.Key(in) != kd.Key {
 			pt.noStore = "its inputs changed after the run planned its key (a need wrote them), so its result is not stored"

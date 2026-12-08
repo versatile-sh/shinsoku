@@ -1,11 +1,14 @@
 package app_test
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/versatile-sh/shinsoku/app"
 	"github.com/versatile-sh/shinsoku/schema"
@@ -207,5 +210,97 @@ func TestATaskOutputLogsSettingAppliesUnlessTheFlagIsGiven(t *testing.T) {
 	r = cli(t, env, "run", "--output-logs", "full")
 	if !strings.Contains(r.stdout, "quiet") {
 		t.Fatalf("the flag must win:\n%s", r.stdout)
+	}
+}
+
+func TestAHitLeavesOutputsThatAlreadyMatchTheEntryUntouched(t *testing.T) {
+	p := buildProject(t, nil)
+	trust(t, p)
+	file := filepath.Join(p.dir, "dist", "a.js")
+	old := time.Now().Add(-48 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(file, old, old); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.commit(3)
+	if _, rep := p.run(t); byID(rep)["build"].Cache.Decision != schema.CacheServed {
+		t.Fatalf("%+v", byID(rep)["build"].Cache)
+	}
+	after, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) || !after.ModTime().Equal(old) {
+		t.Fatalf("an output equal to the entry was rewritten: %v -> %v", before.ModTime(), after.ModTime())
+	}
+}
+
+func TestAHitRestoresAnOutputEditedToTheSameSize(t *testing.T) {
+	p := buildProject(t, nil)
+	trust(t, p)
+	writeFiles(t, p.dir, map[string]string{"dist/a.js": "BUILT"})
+	p.commit(3)
+	if _, rep := p.run(t); byID(rep)["build"].Cache.Decision != schema.CacheServed {
+		t.Fatalf("%+v", byID(rep)["build"].Cache)
+	}
+	if got := readFile(t, p.dir, "dist/a.js"); got != "built" {
+		t.Fatalf("dist/a.js = %q", got)
+	}
+}
+
+func TestAHitRestoresAnOutputWhoseModeChanged(t *testing.T) {
+	p := buildProject(t, nil)
+	trust(t, p)
+	if err := os.Chmod(filepath.Join(p.dir, "dist", "a.js"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p.commit(3)
+	if _, rep := p.run(t); byID(rep)["build"].Cache.Decision != schema.CacheServed {
+		t.Fatalf("%+v", byID(rep)["build"].Cache)
+	}
+	if info, err := os.Stat(filepath.Join(p.dir, "dist", "a.js")); err != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("mode: %v %v", info, err)
+	}
+}
+
+func TestAHitRemovesAnExtraFileOfTheOutputSet(t *testing.T) {
+	p := buildProject(t, nil)
+	trust(t, p)
+	writeFiles(t, p.dir, map[string]string{"dist/extra.js": "x"})
+	p.commit(3)
+	if _, rep := p.run(t); byID(rep)["build"].Cache.Decision != schema.CacheServed {
+		t.Fatalf("%+v", byID(rep)["build"].Cache)
+	}
+	if _, err := os.Stat(filepath.Join(p.dir, "dist", "extra.js")); !os.IsNotExist(err) {
+		t.Fatalf("an extra output survived: %v", err)
+	}
+}
+
+func TestAServedRunDoesNotRehashTheInputsOfEveryStepThatNeedsAnother(t *testing.T) {
+	var yml strings.Builder
+	yml.WriteString("version: 1\ngates:\n  check:\n    cache: {agreements: 1}\n    steps:\n      - id: build\n        run: mkdir -p dist && printf built > dist/a.js\n        inputs: [\"src/**\"]\n        outputs: [\"dist/**\"]\n")
+	for i := range 24 {
+		fmt.Fprintf(&yml, "      - id: use%d\n        run: cat dist/a.js\n        needs: [build]\n        inputs: [\"src/**\"]\n", i)
+	}
+	files := map[string]string{".gitignore": "dist/\n"}
+	for i := range 150 {
+		files[fmt.Sprintf("src/d%d/f%d.txt", i%10, i)] = strings.Repeat("x", 64)
+	}
+	p := newCacheProject(t, yml.String(), files)
+	trust(t, p)
+	p.commit(3)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, rep := p.run(t)
+	runtime.ReadMemStats(&after)
+	if byID(rep)["use23"].Cache.Decision != schema.CacheServed {
+		t.Fatalf("%+v", byID(rep)["use23"].Cache)
+	}
+	if got := after.TotalAlloc - before.TotalAlloc; got > 12<<20 {
+		t.Fatalf("a served run allocated %d bytes", got)
 	}
 }
