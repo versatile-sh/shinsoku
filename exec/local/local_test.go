@@ -70,12 +70,9 @@ func TestRusageIsRecorded(t *testing.T) {
 }
 
 func alive(pid int) bool {
-	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-	if err != nil {
-		return false
-	}
-	fields := strings.Fields(string(data[strings.LastIndexByte(string(data), ')')+1:]))
-	return len(fields) > 0 && fields[0] != "Z" && fields[0] != "X"
+	out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+	state := strings.TrimSpace(string(out))
+	return err == nil && state != "" && state[0] != 'Z'
 }
 
 func childPID(t *testing.T, inv port.Invocation) int {
@@ -140,11 +137,8 @@ func TestBackgroundProcessesDieWithTheirStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond)
-	if err := syscall.Kill(pid, 0); err == nil {
-		_ = syscall.Kill(pid, syscall.SIGKILL)
-		t.Fatalf("background process %d outlived its passing step", pid)
-	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	waitDead(t, pid)
 }
 
 func TestAStepDiesWhenGateIsKilled(t *testing.T) {
