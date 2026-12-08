@@ -6,9 +6,12 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
-  schedule:
-    - cron: "43 3 * * *"
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run every test with the race detector and on macOS and Windows
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -65,7 +68,7 @@ jobs:
           key: lint-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
 
   test:
-    if: github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/v')
+    if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.full) || contains(github.event.pull_request.labels.*.name, 'full') || startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -89,13 +92,21 @@ jobs:
             test-${{ runner.os }}-${{ steps.go.outputs.go-version }}-
       - id: vtc
         uses: ./.github/actions/vtc
-      - name: The tests the change reaches on a pull request, every test otherwise, by vtc
+      - name: The tests the change reaches, or every test when the change is unknown, by vtc
         env:
           VTC: ${{ steps.vtc.outputs.bin }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
         run: |
           scope=(--all)
-          [ -z "$BASE_SHA" ] || scope=(--affected --force-selection --base "$BASE_SHA")
+          if [ "$EVENT" = pull_request ] && [ -n "$BASE_SHA" ]; then
+            scope=(--affected --force-selection --base "$BASE_SHA")
+          elif [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] && [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
+            && git cat-file -e "$BEFORE^{commit}" && git diff --name-only "$BEFORE" HEAD > /dev/null; then
+            scope=(--affected --force-selection --base "$BEFORE")
+          fi
           "$VTC" plan --gate pr "${scope[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
           "$VTC" run --gate pr "${scope[@]}" --ui stream
       - if: failure()
@@ -114,7 +125,7 @@ jobs:
           key: test-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
 
   race:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || contains(github.event.pull_request.labels.*.name, 'race')
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.full) || contains(github.event.pull_request.labels.*.name, 'full') || startsWith(github.ref, 'refs/tags/v') || contains(github.event.pull_request.labels.*.name, 'race') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -152,7 +163,7 @@ jobs:
           retention-days: 7
 
   portability:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || contains(github.event.pull_request.labels.*.name, 'portability')
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.full) || contains(github.event.pull_request.labels.*.name, 'full') || startsWith(github.ref, 'refs/tags/v') || contains(github.event.pull_request.labels.*.name, 'portability') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
