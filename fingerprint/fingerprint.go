@@ -50,11 +50,14 @@ type Memo struct {
 	digests map[string]string
 	read    map[string]bool
 	reals   map[string]string
+	files   map[fileKey]cache.File
 }
+
+type fileKey struct{ root, rel string }
 
 // NewMemo returns an empty Memo whose reads all start at start, backed by the digests of earlier runs in disk (nil for none).
 func NewMemo(start time.Time, disk *Digests) *Memo {
-	return &Memo{start: start, disk: disk, walks: map[string][]string{}, digests: map[string]string{}, read: map[string]bool{}, reals: map[string]string{}}
+	return &Memo{start: start, disk: disk, walks: map[string][]string{}, digests: map[string]string{}, read: map[string]bool{}, reals: map[string]string{}, files: map[fileKey]cache.File{}}
 }
 
 func (m *Memo) note(abs string) {
@@ -337,6 +340,25 @@ func (t Tree) walk(rel string, visit func(rel string) error) error {
 }
 
 func (t Tree) file(rel string) (cache.File, error) {
+	key := fileKey{t.Root, rel}
+	if m := t.Memo; m != nil {
+		m.mu.Lock()
+		f, ok := m.files[key]
+		m.mu.Unlock()
+		if ok {
+			return f, nil
+		}
+	}
+	f, err := t.readFile(rel)
+	if err == nil && t.Memo != nil {
+		t.Memo.mu.Lock()
+		t.Memo.files[key] = f
+		t.Memo.mu.Unlock()
+	}
+	return f, err
+}
+
+func (t Tree) readFile(rel string) (cache.File, error) {
 	abs := filepath.Join(t.Root, filepath.FromSlash(rel))
 	t.Memo.note(abs)
 	info, err := os.Lstat(abs)
