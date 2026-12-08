@@ -45,7 +45,7 @@ The name is Japanese, 神速 (*shinsoku*), "godlike speed".
   <img src="docs/assets/section-status-light.svg" alt="Status" width="100%">
 </picture>
 
-shinsoku is new. The race-enabled tests of this repository pass on Linux. macOS is untried and Windows is not supported. No benchmark is published, so this README states no speed.
+shinsoku is new. The race-enabled tests of this repository pass on Linux. macOS is untried; the check builds and vets it. Windows is not supported: shinsoku builds there, but `run` fails every step with "local execution needs a Unix system". No benchmark is published, so this README states no speed.
 
 <a id="how-it-works"></a>
 
@@ -105,6 +105,7 @@ shinsoku <command> [flags]
 | `cache status` | How many entries each task has, and the agreement streak. |
 | `cache clear [--task id]` | Deletes cached results of one task, or of every task. |
 | `graph [--packages]` | The task graph as DOT, Mermaid or JSON. `--packages` adds Go packages and their imports. |
+| `boundaries [--filter s] [--json]` | Checks imports that leave their package, undeclared dependencies and tag rules. See [Boundaries](#boundaries). |
 | `watch [task...] [--by package\|inputs]` | Reruns the tasks a file change reaches, until Ctrl-C. |
 | `prune <package pattern...>` | A copy of the repository with only what those Go packages need. |
 | `daemon [status\|stop] [--idle d]` | Watches the project tree so a run whose every task is served skips the scan. Opt in, Linux. |
@@ -185,8 +186,8 @@ Keys shinsoku does not act on, by what happens:
 
 | Key | Result |
 |---|---|
-| `$schema`, `tasks`, `globalDependencies`, `globalEnv`, `globalPassThroughEnv`, `envMode`, `ui`; task `dependsOn`, `inputs`, `outputs`, `outputLogs`, `cache`, `env`, `passThroughEnv`, `persistent`, `interactive`, `interruptible`, `with` | supported |
-| `extends` at the root, `futureFlags` that do not change task resolution, `tags`, `boundaries`, `remoteCache`, `daemon`, `concurrency`, `noUpdateNotifier`, `dangerouslyDisablePackageManagerCheck`; task `description`, `tags` | ignored: `run` prints one line on stderr naming each |
+| `$schema`, `tasks`, `globalDependencies`, `globalEnv`, `globalPassThroughEnv`, `envMode`, `ui`, `boundaries`; package `tags`; task `dependsOn`, `inputs`, `outputs`, `outputLogs`, `cache`, `env`, `passThroughEnv`, `persistent`, `interactive`, `interruptible`, `with` | supported |
+| `extends` at the root, `futureFlags` that do not change task resolution, root `tags` (they label the root package), `remoteCache`, `daemon`, `concurrency`, `noUpdateNotifier`, `dangerouslyDisablePackageManagerCheck`; task `description`, `tags` | ignored: `run` prints one line on stderr naming each |
 | `pipeline`, a `futureFlags` entry that changes task resolution (`affectedUsingTaskInputs`, `filterUsingTasks`, `globalConfiguration`), an unknown key, `extends` on a root task | refused at load, naming the key and the fix |
 
 A key that would change what a run does is refused rather than ignored. Pass `--concurrency` to `run`; `concurrency` in the file is not read.
@@ -245,6 +246,7 @@ A change never counts when git ignores it, when it is in `.shinsoku/`, `.git/` o
 | `turbo run --affected` | `shinsoku run --affected`: [Affected packages](#affected) |
 | `turbo ls --output=json` | `shinsoku ls --packages --json`: the workspace packages, their paths, scripts and dependencies |
 | `turbo run build` with a `build` task in `turbo.json` | a `shinsoku.json` task `build` without `command` |
+| `turbo boundaries` | `shinsoku boundaries`: [Boundaries](#boundaries) |
 | `turbo run --graph` | `shinsoku graph` and `shinsoku run --graph` |
 | `turbo watch` | `shinsoku watch` |
 | `turbo prune` | `shinsoku prune <package pattern...>` |
@@ -306,6 +308,35 @@ A rename counts both paths. A changed file reaches the package whose directory h
 `--affected` is `--filter=...[main...HEAD]` plus the staged, unstaged and untracked files: the packages with changes and the packages that depend on them. `SHINSOKU_SCM_BASE` and `SHINSOKU_SCM_HEAD` name the refs (`TURBO_SCM_BASE` and `TURBO_SCM_HEAD` work too); with a head set, only committed changes count. With no base set, the base is `main`, then `origin/main`; if neither exists the command exits 2 and names the variable to set. With `--filter`, only the packages both choose are affected.
 
 The unit is the package: any changed file of a package affects all its tasks, and a file that matches `globalDependencies`, the default `always` list, a configuration file at the root (`shinsoku.yml`, `shinsoku.json`, `turbo.json`, `turbo.jsonc`) or the root `package.json` affects every package. A changed lockfile affects the packages whose external dependency closure (the same one the cache key uses) differs between the merge base and the head, and the packages that depend on them; when the two closures cannot be compared, every package. A rename counts both paths. A shallow clone that lacks the history counts every package as affected and says so on stderr. Each task in `run --json` carries `affected` (with its `status` and `exit_code`): `changed: <files>`, `depends on changed <packages>`, `global dependency <file> changed`, `dependencies changed in <lockfile>`, or `needed by an affected task` for a task an affected task needs. `ls --affected --json` carries the same field.
+
+<a id="boundaries"></a>
+
+### Boundaries
+
+`shinsoku boundaries` reads every `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.mts` and `.cts` file of each workspace package that git tracks or does not ignore (`node_modules` never) and reports, with the file and line:
+
+| `kind` | When |
+|---|---|
+| `outside-package` | A relative, absolute or tsconfig `paths` import resolves outside the package directory. `target` is the file it reaches, and `tasks` names the cached tasks of the package whose inputs do not hash that file, so a change there would not rerun them. |
+| `undeclared-dependency` | A static import, re-export, `require()` or `import()` names a package that the package's `package.json` does not list in `dependencies`, `devDependencies`, `peerDependencies` or `optionalDependencies`. Node builtins (`fs`, `node:fs`), URLs and `#` subpath imports pass; a type-only import passes when `@types/<name>` is declared. |
+| `tag-denied` | A package with a tag has a dependency (or dependent), directly or through others, whose tag or name the tag's `deny` lists. `path` is the shortest chain of workspace edges, importer first. |
+| `tag-not-allowed` | The same, for a package that matches nothing in the tag's `allow`; a package without tags matches nothing. |
+
+A comment holding `@boundaries-ignore` that ends on the line before an import, or before it on its own line, skips that import. Tags are the `tags` of a package `turbo.json` (or `turbo.jsonc`). The rules are the `boundaries` key of the root `shinsoku.json` or `turbo.json`, in Turborepo's shape:
+
+```json
+{
+  "boundaries": {
+    "implicitDependencies": ["virtual-env"],
+    "tags": {
+      "public": {"dependencies": {"deny": ["internal"]}},
+      "internal": {"dependents": {"allow": ["public", "@repo/admin"]}}
+    }
+  }
+}
+```
+
+`allow` and `deny` take tags or package names; `"allow": []` allows nothing. `implicitDependencies` are packages any package may import without declaring them. An unknown key or a value of the wrong shape stops the load, for `run` too. A tsconfig `paths` alias is read from the package's own `tsconfig.json` (`extends` is not followed). `--filter` checks only the packages it selects. Exit 0 when there is no violation, 1 when there is one or more, 2 for a usage or configuration error. `--json` prints `{"schema": 1, "files", "packages", "violations": [...]}`; a field is only ever added under the same schema. The violations agree with `turbo boundaries` (checked against Turborepo 2.11.14 with `mise run turbo-diff`).
 
 <a id="isolation"></a>
 

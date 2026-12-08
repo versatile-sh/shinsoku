@@ -178,9 +178,52 @@ func TestAPackageFileRulesFailWithTheFix(t *testing.T) {
 	}
 }
 
-func TestAPackageTagsAreIgnoredWithANotice(t *testing.T) {
+func TestAPackageTagsAreReadForBoundariesWithoutANotice(t *testing.T) {
 	pc := packageOf(t, `{"extends": ["//"], "tags": ["ui"]}`)
-	if len(pc.Notices) != 1 || !strings.HasPrefix(pc.Notices[0], "apps/web/turbo.json: key tags is ignored") {
+	if len(pc.Notices) != 0 {
 		t.Errorf("notices %q", pc.Notices)
+	}
+	tags, err := jsonfile.PackageTags([]byte(`{"extends": ["//"], "tags": ["ui", "internal"],}`))
+	if err != nil || !slices.Equal(tags, []string{"ui", "internal"}) {
+		t.Errorf("tags %v, %v", tags, err)
+	}
+	if _, err := jsonfile.PackageTasks([]byte(`{"tasks":{}}`), "apps/web/turbo.json", []byte(`{"extends": ["//"], "tags": "ui"}`)); err == nil || !strings.Contains(err.Error(), "tags must be a list of strings") {
+		t.Errorf("tags as a string: %v", err)
+	}
+}
+
+func TestBoundariesReadTagRulesAndRefuseAnUnknownKey(t *testing.T) {
+	r, err := jsonfile.Boundaries([]byte(`{
+  // rules
+  "tasks": {},
+  "boundaries": {
+    "implicitDependencies": ["env"],
+    "tags": {
+      "public": {"dependencies": {"allow": ["public"], "deny": ["internal", "@repo/x"]}},
+      "internal": {"dependents": {"allow": []}},
+    },
+  },
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, in := r.Tags["public"], r.Tags["internal"]
+	if !slices.Equal(r.Implicit, []string{"env"}) || !pub.Dependencies.HasAllow || !slices.Equal(pub.Dependencies.Deny, []string{"@repo/x", "internal"}) || pub.Dependents.HasAllow {
+		t.Errorf("rules %+v", r)
+	}
+	if !in.Dependents.HasAllow || len(in.Dependents.Allow) != 0 {
+		t.Errorf("an empty allow list allows nothing: %+v", in)
+	}
+	for _, bad := range []string{
+		`{"tasks": {}, "boundaries": {"tag": {}}}`,
+		`{"tasks": {}, "boundaries": {"tags": {"x": {"dependencies": {"only": []}}}}}`,
+		`{"tasks": {}, "boundaries": {"tags": {"x": {"dependents": {"deny": "y"}}}}}`,
+	} {
+		if _, err := jsonfile.Boundaries([]byte(bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+		if _, err := jsonfile.Parse("turbo.json", []byte(bad)); err == nil {
+			t.Errorf("run would load %s", bad)
+		}
 	}
 }
