@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -29,6 +30,7 @@ type usage struct {
 	used     int64
 	reserved int64
 	sizes    map[string]int64
+	pending  map[string]int
 }
 
 func cost(size int64) int64 { return (max(size, 1)+block-1)/block*block + block }
@@ -209,7 +211,7 @@ func (s Server) write(w http.ResponseWriter, r *http.Request, hash string) {
 	if !s.reserve(w, root, hash, cost(want)) {
 		return
 	}
-	defer s.release(cost(want))
+	defer s.release(hash, cost(want))
 	var nonce [8]byte
 	_, _ = rand.Read(nonce[:])
 	tmpName := hash + "." + hex.EncodeToString(nonce[:]) + ".tmp"
@@ -242,7 +244,7 @@ func (s Server) write(w http.ResponseWriter, r *http.Request, hash string) {
 		fail(w, http.StatusInternalServerError, "cannot write the store")
 		return
 	}
-	u := usages[s.Dir]
+	u := usages[s.storeKey()]
 	if old, found := u.sizes[hash]; found {
 		u.used -= cost(old)
 	}
@@ -265,7 +267,7 @@ func (s Server) reserve(w http.ResponseWriter, root *os.Root, hash string, size 
 		return false
 	}
 	free := int64(0)
-	if old, found := u.sizes[hash]; found {
+	if old, found := u.sizes[hash]; found && u.pending[hash] == 0 {
 		free = cost(old)
 	}
 	if s.MaxStore > 0 && u.used-free+u.reserved+size > s.MaxStore {
@@ -273,17 +275,45 @@ func (s Server) reserve(w http.ResponseWriter, root *os.Root, hash string, size 
 		return false
 	}
 	u.reserved += size
+	u.pending[hash]++
 	return true
 }
 
-func (s Server) release(size int64) {
+func (s Server) release(hash string, size int64) {
 	storeMu.Lock()
 	defer storeMu.Unlock()
-	usages[s.Dir].reserved -= size
+	u := usages[s.storeKey()]
+	u.reserved -= size
+	if u.pending[hash]--; u.pending[hash] == 0 {
+		delete(u.pending, hash)
+	}
+}
+
+func (s Server) storeKey() string {
+	if abs, err := filepath.Abs(s.Dir); err == nil {
+		return abs
+	}
+	return filepath.Clean(s.Dir)
+}
+
+// Prepare creates Dir, deletes the temporary files an earlier run left in it and counts its artifacts toward MaxStore.
+func (s Server) Prepare() error {
+	if err := os.MkdirAll(s.Dir, 0o750); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(s.Dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	storeMu.Lock()
+	defer storeMu.Unlock()
+	_, err = s.usage(root)
+	return err
 }
 
 func (s Server) usage(root *os.Root) (*usage, error) {
-	if u := usages[s.Dir]; u != nil {
+	if u := usages[s.storeKey()]; u != nil {
 		return u, nil
 	}
 	d, err := root.Open(".")
@@ -295,7 +325,7 @@ func (s Server) usage(root *os.Root) (*usage, error) {
 	if err != nil {
 		return nil, err
 	}
-	u := &usage{sizes: map[string]int64{}}
+	u := &usage{sizes: map[string]int64{}, pending: map[string]int{}}
 	for _, e := range entries {
 		name := e.Name()
 		if strings.HasSuffix(name, ".tmp") || strings.HasSuffix(name, ".tmp.meta") {
@@ -312,7 +342,7 @@ func (s Server) usage(root *os.Root) (*usage, error) {
 		}
 		u.sizes[hash], u.used = info.Size(), u.used+cost(info.Size())
 	}
-	usages[s.Dir] = u
+	usages[s.storeKey()] = u
 	return u, nil
 }
 
