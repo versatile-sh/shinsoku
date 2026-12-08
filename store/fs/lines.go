@@ -45,6 +45,14 @@ func loadLines[T any](path string) ([]T, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read ledger: %w", err)
 	}
+	out, err := parseLines[T](data)
+	if err != nil {
+		return nil, fmt.Errorf("%s %w", path, err)
+	}
+	return out, nil
+}
+
+func parseLines[T any](data []byte) ([]T, error) {
 	var out []T
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 0, 64<<10), 16<<20)
@@ -54,7 +62,7 @@ func loadLines[T any](path string) ([]T, error) {
 		}
 		var v T
 		if err := json.Unmarshal(sc.Bytes(), &v); err != nil {
-			return nil, fmt.Errorf("%s line %d: %w (fix: remove the broken line)", path, n, err)
+			return nil, fmt.Errorf("line %d: %w (fix: remove the broken line)", n, err)
 		}
 		out = append(out, v)
 	}

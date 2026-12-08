@@ -69,6 +69,7 @@ type keyer struct {
 	tools   map[string]cache.Tool
 	lists   map[string]golist.Closure
 	memo    *fingerprint.Memo
+	kept    func() []string
 }
 
 func (k *keyer) original(id string) port.Step {
@@ -146,8 +147,18 @@ func (k *keyer) ingredients(ctx context.Context, def port.Step, command, units [
 		}
 		in.Tools = append(in.Tools, tool)
 	}
-	in.Inherited = fingerprint.Inherited(k.env.Environ, def.Env, k.spec.cfg.IgnoreEnv)
+	in.Inherited = fingerprint.Unset(k.keptEnv(), def.Env)
 	return in, nil
+}
+
+func (k *keyer) keptEnv() []string {
+	k.mu.Lock()
+	if k.kept == nil {
+		k.kept = sync.OnceValue(func() []string { return fingerprint.Kept(k.env.Environ, k.spec.cfg.IgnoreEnv) })
+	}
+	kept := k.kept
+	k.mu.Unlock()
+	return kept()
 }
 
 func (k *keyer) runner(env map[string]string) golist.Runner {
@@ -253,14 +264,14 @@ func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate,
 		_ = disk.Save()
 	}()
 	p := prepared{keyed: map[string]cache.Keyed{}, ingr: map[string]cache.Ingredients{}, entries: map[string]port.CacheEntry{}, decisions: map[string]schema.CacheStep{}, defs: map[string]string{}, memo: k.memo}
-	checks, err := k.env.cacheLedger().Load()
+	fold, err := k.env.cacheLedger().Fold()
 	if err != nil {
 		return p, err
 	}
 	for _, s := range k.spec.full.Steps {
 		p.defs[s.ID] = fingerprint.Definition(s)
 	}
-	p.streaks = cache.Streaks(checks, k.spec.full.Name, p.defs)
+	p.streaks = fold.Streaks(k.spec.full.Name, p.defs)
 	var order []port.Step
 	for _, w := range plan.Waves(run) {
 		order = append(order, w.Steps...)

@@ -509,16 +509,19 @@ var Volatile = []string{
 // Inherited returns the variables of environ that are not in env (the step sets those), Volatile or ignore, as KEY=VALUE.
 // The values only ever reach a hash.
 func Inherited(environ []string, env map[string]string, ignore []string) []string {
+	return Unset(Kept(environ, ignore), env)
+}
+
+// Kept returns the variables of environ that Volatile and ignore do not name, sorted, for Unset to narrow per step.
+func Kept(environ []string, ignore []string) []string {
+	patterns := slices.Concat(Volatile, ignore)
 	var out []string
 	for _, kv := range environ {
 		name, _, ok := strings.Cut(kv, "=")
 		if !ok || name == "" {
 			continue
 		}
-		if _, set := env[name]; set {
-			continue
-		}
-		if slices.ContainsFunc(slices.Concat(Volatile, ignore), func(p string) bool {
+		if slices.ContainsFunc(patterns, func(p string) bool {
 			m, err := path.Match(p, name)
 			return err == nil && m
 		}) {
@@ -527,6 +530,18 @@ func Inherited(environ []string, env map[string]string, ignore []string) []strin
 		out = append(out, kv)
 	}
 	slices.Sort(out)
+	return out
+}
+
+// Unset returns the variables of kept that env does not set, in order.
+func Unset(kept []string, env map[string]string) []string {
+	var out []string
+	for _, kv := range kept {
+		name, _, _ := strings.Cut(kv, "=")
+		if _, set := env[name]; !set {
+			out = append(out, kv)
+		}
+	}
 	return out
 }
 

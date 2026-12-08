@@ -8,5 +8,6 @@ import (
 )
 
 func main() {
+	smallPages()
 	os.Exit(app.Main(os.Args[1:], os.Stdout, os.Stderr))
 }
