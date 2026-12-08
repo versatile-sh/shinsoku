@@ -70,12 +70,16 @@ func Prune(ctx context.Context, r golist.Runner, o Options) (Result, error) {
 	if err := check(o); err != nil {
 		return Result{}, err
 	}
-	src, err := os.OpenRoot(o.Root)
+	root, err := filepath.EvalSymlinks(o.Root)
+	if err != nil {
+		return Result{}, err
+	}
+	src, err := os.OpenRoot(root)
 	if err != nil {
 		return Result{}, err
 	}
 	defer src.Close()
-	c := &collector{root: o.Root, src: src, files: map[string]bool{}, trees: map[string]bool{}, pkgs: map[string]bool{}}
+	c := &collector{root: root, src: src, files: map[string]bool{}, trees: map[string]bool{}, pkgs: map[string]bool{}}
 	for _, t := range o.Tasks {
 		if err := c.task(ctx, r, t); err != nil {
 			return Result{}, fmt.Errorf("task %q: %w", t.ID, err)
