@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="2" failures="0" errors="0" skipped="1" time="0.003">
+  <testsuite name="example.com/pass" tests="2" failures="0" errors="0" skipped="1" time="0.003">
+    <testcase classname="example.com/pass" name="TestAdd" time="0"/>
+    <testcase classname="example.com/pass" name="TestSkip" time="0">
+      <skipped message="pass_test.go:12: later">=== RUN   TestSkip&#xA;    pass_test.go:12: later&#xA;--- SKIP: TestSkip (0.00s)&#xA;</skipped>
+    </testcase>
+  </testsuite>
+</testsuites>

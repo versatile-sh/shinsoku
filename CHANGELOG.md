@@ -6,6 +6,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Added
 
+- `shinsoku run --cpus <n>` and `--mem <size>`, opt in (default: no budget, tasks start as before): a task starts only when the cores and peak memory it used in the last five passed runs (p75) fit the budget the running tasks leave; a task with no record counts as 1 core and no memory; one above the budget runs alone; the jobs limit still applies and no ready task waits behind more than twice the jobs limit starts.
 - `shinsoku graph` and `shinsoku run --graph[=file]`: the task graph as Graphviz DOT, Mermaid or JSON, with the Go packages and their imports on request; `shinsoku watch [task...]`: reruns the tasks a file change reaches until Ctrl-C; `shinsoku prune <package pattern...> [--docker] [--out-dir]`: a copy of the repository with only what those Go packages need.
 - `shinsoku.yml` (version 1): gates of steps with `run` (one command or a list), `needs`, `locks`, `env`, `dir` and `timeout`; unknown keys, duplicate ids, unknown needs and cycles are rejected at load with the file, the step and the fix.
 - `shinsoku init`: writes `shinsoku.yml` from a mise task (`--from mise:<task>`, each top-level `run` entry becomes a step chained in file order, task entries are expanded to their leaf commands, `depends` become `needs`, `set -e` keeps mise's errexit for commands with `;` or a newline), or a commented starter file; writes `.shinsoku/.gitignore` and never edits the project's `.gitignore`.

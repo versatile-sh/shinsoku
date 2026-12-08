@@ -38,65 +38,72 @@ func (Format) Encode(cfg port.Config) ([]byte, error) { return Encode(cfg) }
 // Starter implements port.ConfigFormat.
 func (Format) Starter() []byte { return Starter() }
 
-var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "trust", "cache", "tools"}
+var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "trust", "cache", "tools", "ui"}
 
 var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "env", "dir", "locks", "isolate", "timeout", "split", "select"}
 
 // Parse reads shinsoku.json content; path is only used in messages. Any broken rule fails the whole file.
 func Parse(path string, data []byte) (port.Config, error) {
-	g, err := parse(data)
+	g, ui, err := parse(data)
 	if err != nil {
 		return port.Config{}, fmt.Errorf("%s: %w", path, invalidError{err})
 	}
-	return port.Config{Gates: []port.Gate{g}}, nil
+	return port.Config{Gates: []port.Gate{g}, UI: ui}, nil
 }
 
-func parse(data []byte) (port.Gate, error) {
-	top, _, err := object(data, "the file", topKeys, "the file takes $schema, tasks, globalDependencies, globalEnv (or env), trust, cache and tools")
+func parse(data []byte) (port.Gate, string, error) {
+	top, _, err := object(data, "the file", topKeys, "the file takes $schema, tasks, globalDependencies, globalEnv (or env), trust, cache, tools and ui")
 	if err != nil {
-		return port.Gate{}, err
+		return port.Gate{}, "", err
+	}
+	var ui string
+	if err := decode(top["ui"], &ui, "ui", "stream or tui"); err != nil {
+		return port.Gate{}, "", err
+	}
+	if err := plan.ValidateUI(ui); err != nil {
+		return port.Gate{}, "", err
 	}
 	g := port.Gate{Name: Gate}
 	if err := decode(top["globalDependencies"], &g.Always, "globalDependencies", "a list of globs"); err != nil {
-		return port.Gate{}, err
+		return port.Gate{}, "", err
 	}
 	env, err := gateEnv(top)
 	if err != nil {
-		return port.Gate{}, err
+		return port.Gate{}, "", err
 	}
 	trustSet := top["trust"] != nil
 	if trustSet {
 		if g.Trust, err = trust(top["trust"]); err != nil {
-			return port.Gate{}, err
+			return port.Gate{}, "", err
 		}
 	}
 	if top["cache"] != nil {
 		if g.Cache, err = cacheConfig(top["cache"]); err != nil {
-			return port.Gate{}, err
+			return port.Gate{}, "", err
 		}
 	}
 	if err := decode(top["tools"], &g.Tools, "tools", "a list of commands"); err != nil {
-		return port.Gate{}, err
+		return port.Gate{}, "", err
 	}
 	if top["tasks"] == nil {
-		return port.Gate{}, errors.New(`no tasks (fix: add "tasks": {"test": {"command": "go test ./..."}})`)
+		return port.Gate{}, "", errors.New(`no tasks (fix: add "tasks": {"test": {"command": "go test ./..."}})`)
 	}
 	tasks, order, err := object(top["tasks"], "tasks", nil, "")
 	if err != nil {
-		return port.Gate{}, err
+		return port.Gate{}, "", err
 	}
 	for _, id := range order {
 		s, err := task(id, tasks[id])
 		if err != nil {
-			return port.Gate{}, err
+			return port.Gate{}, "", err
 		}
 		s.Env = plan.MergeEnv(env, s.Env)
 		g.Steps = append(g.Steps, s)
 	}
 	if err := plan.ValidateFile(g, trustSet); err != nil {
-		return port.Gate{}, err
+		return port.Gate{}, "", err
 	}
-	return g, nil
+	return g, ui, nil
 }
 
 func gateEnv(top map[string]json.RawMessage) (map[string]string, error) {
@@ -439,6 +446,9 @@ func Encode(cfg port.Config) ([]byte, error) {
 	}
 	g := cfg.Gates[0]
 	var doc ordered
+	if cfg.UI != "" {
+		doc = append(doc, pair{"ui", cfg.UI})
+	}
 	if len(g.Always) > 0 {
 		doc = append(doc, pair{"globalDependencies", g.Always})
 	}

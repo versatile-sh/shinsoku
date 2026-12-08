@@ -62,9 +62,9 @@ Each feature has one state:
 
 | State | Features |
 |---|---|
-| **In `main` today** | Parallel tasks with `needs`, `locks` and per-task `TMPDIR`; run records; split `go test` steps with the completeness check; `compare`; `verify`; `init --from mise`; `isolate: worktree`; the result cache and its trust (`cache`, `--force`, `--no-cache`, `shinsoku cache status` and `clear`); `graph` and `run --graph`; `watch`; `prune` |
+| **In `main` today** | Parallel tasks with `needs`, `locks` and per-task `TMPDIR`; run records; split `go test` steps with the completeness check; `compare`; `verify`; `init --from mise`; `isolate: worktree`; the result cache and its trust (`cache`, `--force`, `--no-cache`, `shinsoku cache status` and `clear`); the interactive terminal view (`--ui=tui`); `graph` and `run --graph`; `watch`; `prune` |
 | **Merged next** | `--affected`, the selectors and `shadow` with its trust ledger; the Turborepo-style command surface (`run [task...]`, `--filter`, `--dry`, `--continue`, `ls`, `plan`); `shinsoku.json` next to `shinsoku.yml` |
-| **Being wired** | Restore of a task's outputs, remote cache and its server, interactive terminal view |
+| **Being wired** | Restore of a task's outputs, remote cache and its server |
 
 "Merged next" is implemented and tested on the branch that lands next in `main`; its commands and flags are in `shinsoku --help` there. "Being wired" is not available yet: [Being wired](#being-wired) describes it, and its names may change.
 
@@ -186,11 +186,30 @@ Every command takes `--cwd <dir>` (run as if started there: read its configurati
 | `--force` | Read no cached result: every task runs, and passing results are still stored ([Result cache](#the-result-cache-and-how-it-earns-trust)) |
 | `--no-cache` | Neither read nor store cached results |
 | `--concurrency <n\|N%>`, `--jobs` | The jobs limit; default half the CPUs. `--concurrency 1` runs one task at a time but still splits |
+| `--cpus <n>` | CPU budget in cores, default `0`: none, so without `--cpus` and `--mem` tasks start as before. With a budget, a task starts only when the cores it used in the last five passed runs (CPU time over wall time, p75) fit what the running tasks leave. A task with no passed run counts as 1 core and no memory; a task above the budget starts only when nothing else runs. The jobs limit still applies, and no ready task is passed over for more than twice the jobs limit starts. Flag only: `shinsoku.yml` and `shinsoku.json` take no `cpus` key yet |
+| `--mem <size>` | Memory budget such as `512M` or `2G`, default none: the same rule with the p75 peak memory of the last five passed runs; a task with no record counts as no memory |
 | `--serial` | The reference run: one task at a time, in file order, split tasks unsplit. Refuses `--affected` and `--filter` |
 | `--continue[=false]` | Default on: keep going after a failure so one run reports every failing task; tasks that depend on a failed one are skipped. `--continue=false` (also `never`, or `--fail-fast`) stops at the first failure. `dependencies-successful` is today's default; `always` is refused |
 | `--output-logs full\|errors-only\|none` | What the live lines print: everything (default), only failures, or only the final line. Logs on disk and the report are the same either way |
+| `--ui tui\|stream` | What the run shows. `tui` is the interactive view of the tasks and their logs (keys below this table); `stream` prints the start and end line of each task. The default is `tui` on a terminal, and `stream` when stdout or stdin is not a terminal or `CI` is set. `--ui=tui` where no terminal is available prints one warning line on stderr and runs as `stream`; so does `--json`. The exit code and the run record are the same in both. `shinsoku.yml` and `shinsoku.json` may set `ui` at the top level; the flag wins |
 | `--summarize` | Print the path of the run's `report.json` at the end |
 | `--label <text>`, `--allow-dirty`, `--keep-tmp`, `--json`, `--executor local` | Name the run; run isolated tasks on a dirty tree ([Isolation](#isolation)); keep the `TMPDIR` of failed tasks; print the report as JSON; the executor |
+
+**Terminal view.** With `--ui=tui` the run opens a full-screen view: the tasks with their state and time on the left, the log of the selected task beside it, and the shards of a split task under it. A run that passes closes the view and prints the summary; any other run keeps it open until `q`. Colour follows `NO_COLOR`. Keys:
+
+| Key | Does |
+|---|---|
+| up and down, `k` and `j` | Select a task; scroll the log when it has focus |
+| right, left, `l`, `h`, space | Expand or collapse a split task |
+| `enter`, `esc` | Move focus to the log, and back to the list |
+| `pgup`, `pgdn`, `home`, `end` | Scroll the log |
+| `f` | Follow the end of the log |
+| `/` | Filter the tasks by text; `enter` keeps the filter, `esc` clears it |
+| `e` | Show only failed tasks |
+| `o` | Show the path of the full log |
+| `c` | Cancel the run, after `y` |
+| `q`, `ctrl-c` | Quit; a running run is cancelled first |
+| `?` | Show the keys |
 
 **Graph, watch and prune.**
 
@@ -296,6 +315,7 @@ Both give the same plan: `shinsoku run --dry=json` prints identical output for t
 | `globalDependencies` | Files that reach every task (`always`) |
 | `trust` | `{"agreements": N}`, as in `shinsoku.yml` |
 | `cache` (top level), `tools` | `{"agreements": N, "store": "fs", "ignore-env": [...]}` and a list of commands, as `cache` and `tools` in `shinsoku.yml` |
+| `ui` | `"stream"` or `"tui"`, as `ui` in `shinsoku.yml` |
 | `dir`, `locks`, `isolate`, `timeout`, `split`, `select` | As in `shinsoku.yml`. Split and select options take a string, a list, a number or a boolean |
 | `outputs` | As in `shinsoku.yml`: the globs of the files the task makes for the tasks that depend on it |
 | `cache` (task) | `false` keeps the task out of the result cache, as `cache: false` in `shinsoku.yml`; `true` is the default |
@@ -341,6 +361,7 @@ gates:
 | Key | Meaning |
 |---|---|
 | `version` | Always `1` |
+| `ui` | Optional, at the top: `stream` or `tui`, the default of `--ui` ([Usage](#usage)) |
 | `gates` | Named gates; each has `steps`, a list run in file order when serial, an optional `env` given to every step under the step's own `env` (the step's value wins), optionally `always` and `trust` ([Selection](#selection-and-how-it-earns-trust)), and `cache` and `tools` ([Result cache](#the-result-cache-and-how-it-earns-trust)) |
 | `id` | Unique in the gate: letters, digits, `.`, `_`, `:` and `-`. Names the log file |
 | `run` | One shell command, or a list run in order that stops at the first failure. Each runs with `sh -c` |
@@ -380,8 +401,10 @@ Every step gets its own empty `TMPDIR` outside the project, `<system temp>/shins
 | `--dry`, `--dry=json` | `--dry`, `--dry-run` and `--dry=json` print the plan and run nothing; `shinsoku plan` is `run --dry` |
 | `--force` | Reads no cached result; passing results are still stored. `--no-cache` neither reads nor stores |
 | `--concurrency <n\|N%>` | A count or a percentage of the CPUs, default half of them; `--jobs` is an alias |
+| `--cpus <n>`, `--mem <size>` | CPU and memory budgets, as in `run`; they read the cores and peak memory of earlier runs under `.shinsoku/runs` |
 | `--continue` | On by default: a failure skips only the tasks that need it. `--continue=false` or `--fail-fast` stops at the first failure |
 | `--output-logs` | `full`, `errors-only`, `none` |
+| `--ui tui\|stream` | `--ui stream` and `--ui tui`, as Turborepo; `tui` is the default on a terminal |
 | `--summarize`, `--cwd` | `--summarize` prints the path of the run's `report.json`; `--cwd <dir>` runs as if started in `<dir>` |
 | `turbo run --graph` | `shinsoku run --graph[=file]`, as DOT, Mermaid or JSON; `shinsoku graph --packages` adds the Go package level. No HTML |
 | `turbo watch <task>` | `shinsoku watch [task...]`: polling, a debounce, git-ignored files and `.shinsoku/` skipped |
@@ -426,7 +449,6 @@ Not available yet. The names of commands, options and variables below may change
 |---|---|
 | **Outputs** | A task declares the files it makes (`outputs`); on a hit they are put back from a deterministic archive, and `shadow` proves a real run's outputs against the stored ones. |
 | **Remote cache and server** | A store that shares results between machines and CI jobs through the Turborepo Remote Cache HTTP API, read after the local one, and a small server (`shinsoku cache serve`) with separate read and write tokens. Entries can be signed (HMAC-SHA256), the token is read from the environment only, and a failing server is a miss, never a failed task. Write access to a shared cache is like push access to the default branch: it can make every reader believe a task passed. |
-| **Terminal view** | An interactive view of the tasks of a run and their logs. Keys: up and down or `k` and `j` select, `enter` and `esc` move between the list and the log, `/` filters by text, `e` shows only failed tasks, `o` shows the path of the full log, `c` cancels the run after `y`, `q` quits, `?` shows the keys. |
 
 Once the remote cache is in, shinsoku can make network calls when you configure it. Today it makes none.
 

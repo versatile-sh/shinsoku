@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="4" failures="3" errors="0" skipped="0" time="0.003">
+  <testsuite name="example.com/fail" tests="4" failures="3" errors="0" skipped="0" time="0.003">
+    <testcase classname="example.com/fail" name="TestFail" time="0">
+      <failure message="fail_test.go:6: values differ" type="failure">=== RUN   TestFail&#xA;    fail_test.go:6: values differ&#xA;--- FAIL: TestFail (0.00s)&#xA;</failure>
+    </testcase>
+    <testcase classname="example.com/fail" name="TestPar" time="0">
+      <failure message="--- FAIL: TestPar (0.00s)" type="failure">=== RUN   TestPar&#xA;=== PAUSE TestPar&#xA;=== CONT  TestPar&#xA;--- FAIL: TestPar (0.00s)&#xA;</failure>
+    </testcase>
+    <testcase classname="example.com/fail" name="TestPar/a" time="0"/>
+    <testcase classname="example.com/fail" name="TestPar/b" time="0">
+      <failure message="fail_test.go:15: subtest broke" type="failure">=== RUN   TestPar/b&#xA;=== PAUSE TestPar/b&#xA;=== CONT  TestPar/b&#xA;    fail_test.go:15: subtest broke&#xA;--- FAIL: TestPar/b (0.00s)&#xA;</failure>
+    </testcase>
+  </testsuite>
+</testsuites>

@@ -1,0 +1,3 @@
+  --shard <shard>                  shard current/all, for example 3/5
+  --test-list <file>               path to a file containing a list of tests to run
+  --test-list-invert <file>        path to a file containing a list of tests to skip
