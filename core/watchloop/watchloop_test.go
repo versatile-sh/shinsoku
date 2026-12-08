@@ -298,6 +298,32 @@ func TestASameContentRevertWhileARunReadsThePathRestartsIt(t *testing.T) {
 	}
 }
 
+func TestAFailedTaskRerunsWholeUntilItPasses(t *testing.T) {
+	cfg := config()
+	cfg.Select = selectSteps
+	s := begin(t, cfg)
+	s.loop.Handle(watchloop.Changed{Paths: []string{"ui/a.ts"}, At: at(0)})
+	s.loop.Handle(watchloop.Tick{At: at(200)})
+	s.expect(s.loop.Handle(watchloop.Finished{Task: "api", Run: 3, Failed: true}))
+	s.loop.Handle(watchloop.Changed{Paths: []string{"web/b.ts"}, At: at(300)})
+	s.expect(s.loop.Handle(watchloop.Tick{At: at(500)}), watchloop.Start{Task: "api", Run: 4, Reason: "web/b.ts changed"})
+	s.expect(s.loop.Handle(watchloop.Finished{Task: "api", Run: 4}))
+	s.loop.Handle(watchloop.Changed{Paths: []string{"web/c.ts"}, At: at(600)})
+	s.expect(s.loop.Handle(watchloop.Tick{At: at(800)}), watchloop.Start{Task: "api", Run: 5, Reason: "web/c.ts changed", Steps: []string{"web#build"}})
+}
+
+func TestAChangeDuringAReloadWaitsForTheReloadedConfig(t *testing.T) {
+	s := begin(t, config())
+	s.loop.Handle(watchloop.Changed{Paths: []string{"shinsoku.yml"}, At: at(0)})
+	s.loop.Handle(watchloop.Tick{At: at(200)})
+	s.loop.Handle(watchloop.Changed{Paths: []string{"api/a.go"}, At: at(250)})
+	s.expect(s.loop.Handle(watchloop.Tick{At: at(450)}), watchloop.Wake{At: at(650)})
+	got := s.loop.Handle(watchloop.Reloaded{Config: config()})
+	if want := []string{"api", "web"}; !slices.Equal(starts(got), want) {
+		t.Fatalf("started %v, want %v", starts(got), want)
+	}
+}
+
 func TestALostChangeReloadsAndRerunsEverything(t *testing.T) {
 	s := begin(t, config())
 	s.loop.Handle(watchloop.Changed{Paths: []string{port.Lost}, At: at(0)})

@@ -16,6 +16,7 @@ import (
 const watchNPM = `#!/bin/sh
 [ "$1" = run ] || exit 9
 echo "$(basename "$PWD") $2" >> "$ORDER_LOG"
+if [ "$2" = lint ] && [ -e FAIL ]; then exit 1; fi
 if [ "$2" = build ]; then mkdir -p dist && date +%s%N > dist/out.txt; fi
 `
 
@@ -82,6 +83,16 @@ func (w *watching) finished() int {
 	n := 0
 	for line := range strings.Lines(w.out.String()) {
 		if unit, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "ok       "); ok && !strings.Contains(unit, "  ") {
+			n++
+		}
+	}
+	return n
+}
+
+func (w *watching) failed() int {
+	n := 0
+	for line := range strings.Lines(w.out.String()) {
+		if strings.HasPrefix(line, "FAIL     ") && strings.HasSuffix(line, "  a step failed\n") {
 			n++
 		}
 	}
@@ -164,6 +175,24 @@ func TestWatchRerunsAPackageTaskWhoseInputsReachARootFile(t *testing.T) {
 			got := w.edit("tsconfig.base.json", `{"strict":true}`+"\n", 1)
 			sameSet(t, "an edit of a root file a build input names", got, []string{"ui:build", "ui:lint", "web:build", "web:lint"})
 		})
+	}
+}
+
+func TestWatchRerunsAFailedStepOnAChangeThatDoesNotReachIt(t *testing.T) {
+	dir, extra := watchWorkspace(t, "", "")
+	writeFiles(t, dir, map[string]string{"packages/ui/FAIL": "1\n"})
+	w := startWatch(t, dir, extra)
+	waitFor(t, "the first runs", func() bool { return w.finished() >= 1 && w.failed() >= 1 })
+	if err := os.Truncate(strings.TrimPrefix(w.extra[1], "ORDER_LOG="), 0); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, dir, map[string]string{"apps/web/src/index.ts": "2\n"})
+	waitFor(t, "the run after an edit in web", func() bool { return w.failed() >= 2 })
+	if got := w.log(); !slices.Contains(got, "ui:lint") {
+		t.Fatalf("an edit in web after ui:lint failed reran %v, want ui:lint again: a red step never turns ok unseen\n%s", got, w.out.String())
+	}
+	if strings.Contains(w.out.String(), "ok       @acme/ui#lint web#lint\n") {
+		t.Fatalf("the unit was reported ok while ui:lint is red:\n%s", w.out.String())
 	}
 }
 

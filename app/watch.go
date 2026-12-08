@@ -116,6 +116,9 @@ func watchConfig(ctx context.Context, env Env, name string, tasks []string, debo
 	if len(tasks) == 0 {
 		tasks = sinks(g)
 	}
+	if len(tasks) == 0 {
+		return watchloop.Config{}, fmt.Errorf("watch: gate %s has no task to watch", g.Name)
+	}
 	closures := map[string][]string{}
 	for _, t := range tasks {
 		if err := knownTask(g, cfg, t); err != nil {

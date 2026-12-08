@@ -76,14 +76,14 @@ func TestContentHashesDropOnlyARewriteWithTheSameContent(t *testing.T) {
 	}
 }
 
-func TestStepLocksRunAPersistentUnitsNeedsUnderTheLockThenTheServerAlone(t *testing.T) {
+func TestStepLocksRunAPersistentUnitsNeedsUnderTheLockThenTheServerUnderItsOwn(t *testing.T) {
 	g := port.Gate{Steps: []port.Step{{ID: "build"}, {ID: "dev", Persistent: true, Needs: []string{"build"}}}}
 	l := &stepLocks{held: map[string]chan struct{}{}}
 	var calls [][]string
 	err := l.run(t.Context(), g, "dev", nil, func(args []string) error {
-		if len(args) > 1 && args[1] == "build" {
-			if _, err := l.acquire(canceled(t), []string{"build"}); err == nil {
-				t.Error("build was not locked while its run went on")
+		if len(args) > 1 {
+			if _, err := l.acquire(canceled(t), []string{args[1]}); err == nil {
+				t.Errorf("%s was not locked while its run went on", args[1])
 			}
 		}
 		calls = append(calls, args)

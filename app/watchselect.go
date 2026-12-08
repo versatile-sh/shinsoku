@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -25,6 +26,7 @@ const (
 	watchByPackage = "package"
 	watchByInputs  = "inputs"
 	maxHashed      = 64 << 20
+	maxHashedPaths = 256
 )
 
 type watchUnit struct {
@@ -38,7 +40,7 @@ type watchSelector struct {
 	by       string
 	always   affect.Patterns
 	inputs   map[string]affect.Patterns
-	outputs  []affect.Patterns
+	outputs  map[string]affect.Patterns
 	needers  map[string][]string
 	goSteps  []port.Step
 	w        port.Workspace
@@ -50,7 +52,7 @@ type watchSelector struct {
 }
 
 func newWatchSelector(env Env, g port.Gate, by string) (*watchSelector, error) {
-	s := &watchSelector{env: env, g: g, by: by, inputs: map[string]affect.Patterns{}, needers: map[string][]string{}, packages: map[string][]string{}, byID: map[string]port.Step{}}
+	s := &watchSelector{env: env, g: g, by: by, inputs: map[string]affect.Patterns{}, needers: map[string][]string{}, outputs: map[string]affect.Patterns{}, packages: map[string][]string{}, byID: map[string]port.Step{}}
 	var err error
 	if s.always, err = affect.Compile(append(slices.Clone(affect.DefaultAlways), g.Always...)); err != nil {
 		return nil, err
@@ -69,7 +71,7 @@ func newWatchSelector(env Env, g port.Gate, by string) (*watchSelector, error) {
 			if err != nil {
 				return nil, err
 			}
-			s.outputs = append(s.outputs, out)
+			s.outputs[step.ID] = out
 		}
 		for _, n := range slices.Concat(step.Needs, step.With) {
 			s.needers[n] = append(s.needers[n], step.ID)
@@ -132,10 +134,12 @@ func (s *watchSelector) reads(u watchUnit, p string) bool {
 }
 
 func (s *watchSelector) output(p string) bool {
-	return slices.ContainsFunc(s.outputs, func(o affect.Patterns) bool {
-		ok, _ := o.Match(p)
-		return ok
-	})
+	for _, o := range s.outputs {
+		if ok, _ := o.Match(p); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *watchSelector) pick(ctx context.Context, units map[string]watchUnit, paths []string) map[string][]string {
@@ -332,6 +336,9 @@ func (l *stepLocks) run(ctx context.Context, g port.Gate, unit string, steps []s
 			steps = append(steps, plan.Named(g, t)...)
 		}
 	}
+	if len(steps) == 0 {
+		return fmt.Errorf("watch: %s has no step in the configuration now loaded; the next change reruns it", unit)
+	}
 	sub, err := plan.Select(g, steps)
 	if err != nil {
 		return err
@@ -368,6 +375,11 @@ func (l *stepLocks) run(ctx context.Context, g port.Gate, unit string, steps []s
 			return err
 		}
 	}
+	release, err := l.acquire(ctx, last)
+	if err != nil {
+		return err
+	}
+	defer release()
 	return run(append([]string{"--only"}, last...))
 }
 
@@ -390,6 +402,12 @@ func (c *contentHashes) reset() {
 func (c *contentHashes) unchanged(paths []string) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if len(paths) > maxHashedPaths {
+		for _, p := range paths {
+			delete(c.seen, p)
+		}
+		return nil
+	}
 	var out []string
 	for _, p := range paths {
 		sum, ok := c.hash(p)

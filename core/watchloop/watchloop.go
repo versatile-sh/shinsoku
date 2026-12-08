@@ -51,10 +51,11 @@ type Changed struct {
 // Tick says the time At, asked for by a Wake, has come.
 type Tick struct{ At time.Time }
 
-// Finished says run Run of Task ended, whatever its outcome.
+// Finished says run Run of Task ended; Failed is true when it ended in failure, not by a cancel.
 type Finished struct {
-	Task string
-	Run  int
+	Task   string
+	Run    int
+	Failed bool
 }
 
 // Reloaded is the config read again after a Reload; Err keeps the previous config.
@@ -118,6 +119,7 @@ type Loop struct {
 	steps     map[string][]string
 	restart   map[string]string
 	again     map[string][]string
+	failed    map[string]bool
 	runs      int
 	stopping  bool
 	reloading bool
@@ -129,7 +131,7 @@ func New(cfg Config) (*Loop, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Loop{cfg: cfg, pending: map[string]bool{}, running: map[string]int{}, steps: map[string][]string{}, restart: map[string]string{}, again: map[string][]string{}}, nil
+	return &Loop{cfg: cfg, pending: map[string]bool{}, running: map[string]int{}, steps: map[string][]string{}, restart: map[string]string{}, again: map[string][]string{}, failed: map[string]bool{}}, nil
 }
 
 func normalize(cfg Config) (Config, error) {
@@ -181,6 +183,9 @@ func (l *Loop) Running() map[string]int {
 }
 
 func (l *Loop) start(task, reason string, steps []string) Action {
+	if l.failed[task] {
+		steps = nil
+	}
 	l.runs++
 	l.running[task] = l.runs
 	l.steps[task] = steps
@@ -241,6 +246,9 @@ func (l *Loop) tick(at time.Time) []Action {
 	}
 	if at.Before(l.deadline()) {
 		return []Action{Wake{At: l.deadline()}}
+	}
+	if l.reloading {
+		return []Action{Wake{At: at.Add(l.cfg.Debounce)}}
 	}
 	paths := slices.Sorted(maps.Keys(l.pending))
 	clear(l.pending)
@@ -357,6 +365,12 @@ func (l *Loop) reloaded(e Reloaded) []Action {
 func (l *Loop) finished(e Finished) []Action {
 	if run, ok := l.running[e.Task]; !ok || run != e.Run {
 		return nil
+	}
+	switch {
+	case e.Failed:
+		l.failed[e.Task] = true
+	case l.steps[e.Task] == nil:
+		delete(l.failed, e.Task)
 	}
 	delete(l.running, e.Task)
 	delete(l.steps, e.Task)

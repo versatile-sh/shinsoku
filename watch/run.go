@@ -95,7 +95,8 @@ func (d *driver) serve(ctx, wctx context.Context, watchErr <-chan error) error {
 		case f := <-d.done:
 			d.report(f)
 			delete(d.cancels, f.run)
-			actions = d.loop.Handle(watchloop.Finished{Task: f.task, Run: f.run})
+			failed := f.err != nil && !errors.Is(f.err, context.Canceled)
+			actions = d.loop.Handle(watchloop.Finished{Task: f.task, Run: f.run, Failed: failed})
 		}
 		if d.apply(wctx, actions) {
 			return d.failure
