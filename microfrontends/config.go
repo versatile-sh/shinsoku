@@ -4,6 +4,7 @@ package microfrontends
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -142,6 +143,9 @@ func ordered(raw json.RawMessage) ([]string, []json.RawMessage, error) {
 		if err := dec.Decode(&v); err != nil {
 			return nil, nil, err
 		}
+		if slices.Contains(names, t.(string)) {
+			return nil, nil, fmt.Errorf("applications names %s twice (fix: one key per application)", t)
+		}
 		names, values = append(names, t.(string)), append(values, v)
 	}
 	return names, values, nil
@@ -247,7 +251,7 @@ func (c Config) check() error {
 		return errors.New("applications is empty")
 	}
 	var defaults []string
-	seen := map[string]string{}
+	seen, at := map[string]string{}, map[string]string{}
 	for _, a := range c.Apps {
 		if a.Default {
 			defaults = append(defaults, a.Name)
@@ -256,6 +260,14 @@ func (c Config) check() error {
 			return fmt.Errorf("applications %s and %s are both the package %s (fix: one application per package)", other, a.Name, a.Package)
 		}
 		seen[a.Package] = a.Name
+		key := addressKey(a.Address)
+		if key == addressKey(net.JoinHostPort("localhost", strconv.Itoa(c.Port))) {
+			return fmt.Errorf("application %s listens on %s, the proxy's own port %d, so its requests would loop back into the proxy (fix: another development.local or options.localProxyPort)", a.Name, a.Address, c.Port)
+		}
+		if other, dup := at[key]; dup {
+			return fmt.Errorf("applications %s and %s both listen on %s, so one would serve the other's paths (fix: one address per application)", other, a.Name, a.Address)
+		}
+		at[key] = a.Name
 	}
 	switch len(defaults) {
 	case 1:
@@ -265,6 +277,43 @@ func (c Config) check() error {
 	default:
 		return fmt.Errorf("%s have no routing; exactly one application is the default (fix: add routing to all but one)", strings.Join(defaults, " and "))
 	}
+}
+
+func addressKey(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	if ip := net.ParseIP(host); strings.EqualFold(host, "localhost") || ip != nil && ip.IsLoopback() {
+		host = "loopback"
+	}
+	return strings.ToLower(host) + ":" + port
+}
+
+// Claims names the <package>#<task> steps the configuration in data serves, read leniently so a file that does
+// not parse can still say which runs it concerns.
+func Claims(data []byte) []string {
+	var top struct {
+		Applications map[string]json.RawMessage `json:"applications"`
+	}
+	if json.Unmarshal(data, &top) != nil {
+		return nil
+	}
+	var out []string
+	for name, raw := range top.Applications {
+		var a struct {
+			PackageName string `json:"packageName"`
+			Development struct {
+				Task string `json:"task"`
+			} `json:"development"`
+		}
+		if json.Unmarshal(raw, &a) != nil {
+			a.PackageName, a.Development.Task = "", ""
+		}
+		out = append(out, cmp.Or(a.PackageName, name)+"#"+cmp.Or(a.Development.Task, DefaultTask))
+	}
+	slices.Sort(out)
+	return out
 }
 
 // Route returns the application that owns path: the first, in file order, with a path pattern that matches it, or

@@ -336,12 +336,13 @@ With a persistent `dev` task, `shinsoku run dev` starts `web#dev` and `docs#dev`
 | `routing[].paths` | The paths it owns. The one application without `routing` is the default and takes every other path; there must be exactly one. |
 | `options.localProxyPort` | The proxy port, `3024` by default. It listens on `127.0.0.1`. |
 
-- A path pattern is matched segment by segment and case-sensitively against the path as sent, with empty segments and a trailing slash ignored: `/docs` matches `/docs` and `/docs/`, never `/docsx`; `:name` matches one segment; a last `:name*` matches any number and `:name+` at least one. An optional `:name?` or a regular expression is refused at load, as Turborepo's proxy refuses it. The first application, in file order, with a matching pattern takes the request.
+- A path pattern is matched segment by segment and case-sensitively against the path as sent, with empty segments and a trailing slash ignored: `/docs` matches `/docs` and `/docs/`, never `/docsx`; `:name` matches one segment; a last `:name*` matches any number and `:name+` at least one. An optional `:name?` or a regular expression is refused at load, as Turborepo's proxy refuses it. Dot segments (`/docs/../x`) are resolved before matching, and the path is passed on as sent. The first application, in file order, with a matching pattern takes the request.
 - An application that is not answering, because its task stopped or has not started, gets a 502 that names it and its task. The request never falls through to another application.
 - The development task of each application gets `TURBO_PORT` and `TURBO_MFE_PORT` set to its port and `TURBO_TASK_HAS_MFE_PROXY=true`, as under Turborepo, so a server can listen on the port the file names.
-- A taken proxy port stops the run before any task starts and names the fix.
-- Turborepo's proxy also refuses an application port outside 3000 to 9999; shinsoku accepts any port.
-- `$schema`, `version`, `options.disableOverrides`, `development.fallback`, `routing[].group`, `routing[].flag`, `assetPrefix` and `projectId` are read and ignored, with one line each on stderr; any other key is refused. Two configuration files in one workspace are refused.
+- A taken proxy port stops the run before any task starts and names the fix. So does an application on the proxy's own port, two applications on one address, or one key given twice. A request that comes back to the proxy carrying its `X-Shinsoku-Mfe-Hop` header gets a 508 instead of looping.
+- Turborepo's proxy also refuses an application port outside 3000 to 9999; shinsoku accepts any port, and any host: the file is trusted like the `package.json` scripts, and it may name a host off this machine.
+- `$schema`, `version`, `options.disableOverrides`, `development.fallback`, `routing[].group`, `routing[].flag`, `assetPrefix` and `projectId` are read and ignored, with one line each on stderr from `run` and `shinsoku microfrontends`; any other key is refused. Because `assetPrefix` is ignored, a child application's assets under that prefix reach the default application unless a `paths` entry routes them. Two configuration files in one workspace are refused.
+- A file that is refused stops only a run that includes the development task of an application it names (or of the package that holds it). Any other run, such as `run storybook` or `run dev --filter <other>`, prints one `microfrontends ignored` line on stderr and runs without the proxy.
 - The request keeps its `Host` and gains the `X-Forwarded-*` headers.
 
 <a id="boundaries"></a>

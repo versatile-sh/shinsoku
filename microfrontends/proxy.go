@@ -10,9 +10,14 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"path"
 	"strconv"
+	"strings"
 	"time"
 )
+
+// HopHeader marks a request the proxy forwarded; one that comes back carrying it is answered 508, not forwarded again.
+const HopHeader = "X-Shinsoku-Mfe-Hop"
 
 // Handler routes each request to the application that owns its path. An application that does not answer gets a
 // 502 that names it; the request never falls through to another application.
@@ -26,6 +31,7 @@ func Handler(c Config, errLog io.Writer) http.Handler {
 				r.SetURL(target)
 				r.Out.Host = r.In.Host
 				r.SetXForwarded()
+				r.Out.Header.Set(HopHeader, "1")
 			},
 			FlushInterval: -1,
 			ErrorLog:      logger,
@@ -36,7 +42,15 @@ func Handler(c Config, errLog io.Writer) http.Handler {
 		}
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		proxies[c.Route(r.URL.EscapedPath()).Name].ServeHTTP(w, r)
+		if r.Header.Get(HopHeader) != "" {
+			http.Error(w, "shinsoku microfrontends: this request already went through the proxy, so an application address points back at it", http.StatusLoopDetected)
+			return
+		}
+		p := r.URL.EscapedPath()
+		if strings.Contains(p, "/.") {
+			p = path.Clean(p)
+		}
+		proxies[c.Route(p).Name].ServeHTTP(w, r)
 	})
 }
 

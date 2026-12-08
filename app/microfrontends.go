@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	iofs "io/fs"
@@ -28,41 +29,56 @@ var microfrontendsCommand = command{
 	options: []option{{[]string{"json"}, "", "print JSON"}, cwdOption},
 }
 
-func findMicrofrontends(env Env) (microfrontends.Config, []port.Package, bool, error) {
+type mfeError struct {
+	err    error
+	claims []string
+}
+
+func (e mfeError) Error() string { return e.err.Error() }
+
+func (e mfeError) Unwrap() error { return e.err }
+
+func findMicrofrontends(env Env) (microfrontends.Config, bool, error) {
 	w, ok, err := env.Registry.Workspace.Workspace(env.Dir)
 	if err != nil || !ok {
-		return microfrontends.Config{}, nil, false, err
+		return microfrontends.Config{}, false, err
 	}
 	root, err := os.OpenRoot(env.Dir)
 	if err != nil {
-		return microfrontends.Config{}, nil, false, err
+		return microfrontends.Config{}, false, err
 	}
 	defer root.Close()
 	var found []string
+	var claims []string
+	data := map[string][]byte{}
 	for _, p := range w.Packages {
 		for _, name := range microfrontends.Files {
-			if _, err := root.Stat(path.Join(p.Dir, name)); err == nil {
-				found = append(found, path.Join(p.Dir, name))
+			file := path.Join(p.Dir, name)
+			raw, err := iofs.ReadFile(root.FS(), file)
+			if err != nil {
+				continue
+			}
+			stripped, serr := jsonfile.StripJSONC(raw)
+			if serr != nil {
+				stripped = raw
+			}
+			found, data[file] = append(found, file), stripped
+			claims = append(append(claims, p.Name+"#"+microfrontends.DefaultTask), microfrontends.Claims(stripped)...)
+			if serr != nil {
+				return microfrontends.Config{}, false, mfeError{fmt.Errorf("%s: %w", file, serr), claims}
 			}
 		}
 	}
 	switch len(found) {
 	case 0:
-		return microfrontends.Config{}, nil, false, nil
+		return microfrontends.Config{}, false, nil
 	case 1:
 	default:
-		return microfrontends.Config{}, nil, false, fmt.Errorf("the workspace has %d microfrontends files (%s), and shinsoku reads one (fix: keep one)", len(found), strings.Join(found, ", "))
+		return microfrontends.Config{}, false, mfeError{fmt.Errorf("the workspace has %d microfrontends files (%s), and shinsoku reads one (fix: keep one)", len(found), strings.Join(found, ", ")), claims}
 	}
-	data, err := iofs.ReadFile(root.FS(), found[0])
+	c, err := microfrontends.Parse(found[0], data[found[0]])
 	if err != nil {
-		return microfrontends.Config{}, nil, false, err
-	}
-	if data, err = jsonfile.StripJSONC(data); err != nil {
-		return microfrontends.Config{}, nil, false, fmt.Errorf("%s: %w", found[0], err)
-	}
-	c, err := microfrontends.Parse(found[0], data)
-	if err != nil {
-		return microfrontends.Config{}, nil, false, err
+		return microfrontends.Config{}, false, mfeError{err, claims}
 	}
 	names := map[string]bool{}
 	for _, p := range w.Packages {
@@ -70,17 +86,25 @@ func findMicrofrontends(env Env) (microfrontends.Config, []port.Package, bool, e
 	}
 	for _, a := range c.Apps {
 		if !names[a.Package] {
-			return microfrontends.Config{}, nil, false, fmt.Errorf("%s: application %s is the package %s, which is not a workspace package (fix: set packageName, one of %s)", c.File, a.Name, a.Package, strings.Join(slices.Sorted(maps.Keys(names)), ", "))
+			return microfrontends.Config{}, false, mfeError{fmt.Errorf("%s: application %s is the package %s, which is not a workspace package (fix: set packageName, one of %s)", c.File, a.Name, a.Package, strings.Join(slices.Sorted(maps.Keys(names)), ", ")), claims}
 		}
 	}
-	return c, w.Packages, true, nil
+	return c, true, nil
 }
 
 func withMicrofrontends(env Env, g port.Gate, stderr io.Writer) (port.Gate, *microfrontends.Config, error) {
 	if !slices.ContainsFunc(g.Steps, func(s port.Step) bool { return s.Persistent && s.Package != "" }) {
 		return g, nil, nil
 	}
-	c, _, ok, err := findMicrofrontends(env)
+	c, ok, err := findMicrofrontends(env)
+	var bad mfeError
+	if errors.As(err, &bad) {
+		if slices.ContainsFunc(g.Steps, func(s port.Step) bool { return s.Persistent && slices.Contains(bad.claims, s.ID) }) {
+			return g, nil, err
+		}
+		fmt.Fprintf(stderr, "shinsoku: microfrontends ignored, no application task runs: %v\n", err)
+		return g, nil, nil
+	}
 	if err != nil || !ok {
 		return g, nil, err
 	}
@@ -103,11 +127,15 @@ func withMicrofrontends(env Env, g port.Gate, stderr io.Writer) (port.Gate, *mic
 	if !served {
 		return g, nil, nil
 	}
+	printNotices(c, stderr)
+	g.Steps = steps
+	return g, &c, nil
+}
+
+func printNotices(c microfrontends.Config, stderr io.Writer) {
 	for _, n := range c.Notices {
 		fmt.Fprintf(stderr, "shinsoku: %s: %s\n", c.File, n)
 	}
-	g.Steps = steps
-	return g, &c, nil
 }
 
 func startMicrofrontends(ctx context.Context, c *microfrontends.Config, stderr io.Writer) (func(), error) {
@@ -141,7 +169,7 @@ type routeJSON struct {
 	Default bool     `json:"default,omitempty"`
 }
 
-func microfrontendsCmd(env Env, args []string, stdout io.Writer) error {
+func microfrontendsCmd(env Env, args []string, stdout, stderr io.Writer) error {
 	fs := flagSet(microfrontendsCommand)
 	asJSON := fs.Bool("json", false, "")
 	cwd := fs.String("cwd", "", "")
@@ -155,10 +183,11 @@ func microfrontendsCmd(env Env, args []string, stdout io.Writer) error {
 	if env, err = env.at(*cwd); err != nil {
 		return err
 	}
-	c, _, ok, err := findMicrofrontends(env)
+	c, ok, err := findMicrofrontends(env)
 	if err != nil {
 		return err
 	}
+	printNotices(c, stderr)
 	if !ok {
 		return badUsage(fmt.Sprintf("no microfrontends.json in a workspace package of %s", env.Dir))
 	}

@@ -198,3 +198,104 @@ func portOf(t *testing.T, addr string) string {
 	}
 	return port
 }
+
+func TestParseRefusesAmbiguousTargets(t *testing.T) {
+	for name, data := range map[string]string{
+		"the proxy port":   `{"applications": {"web": {"development": {"local": 3024}}}}`,
+		"the proxy port 2": `{"applications": {"web": {"development": {"local": "127.0.0.1:4000"}}}, "options": {"localProxyPort": 4000}}`,
+		"same address":     `{"applications": {"web": {"development": {"local": 3000}}, "docs": {"routing": [{"paths": ["/d"]}], "development": {"local": "127.0.0.1:3000"}}}}`,
+		"same key":         `{"applications": {"web": {"development": {"local": 3000}}, "web": {"packageName": "other", "routing": [{"paths": ["/d"]}], "development": {"local": 3001}}}}`,
+	} {
+		if _, err := microfrontends.Parse("m.json", []byte(data)); err == nil {
+			t.Errorf("%s: parsed", name)
+		}
+	}
+}
+
+func TestClaimsReadsABrokenFileLeniently(t *testing.T) {
+	got := microfrontends.Claims([]byte(`{"applications": {"web": {"rewrites": 1}, "docs": {"packageName": "@acme/docs", "development": {"task": "start"}}}}`))
+	if strings.Join(got, ",") != "@acme/docs#start,web#dev" {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestRouteResolvesDotSegmentsBeforeMatching(t *testing.T) {
+	web := backend(t, "web")
+	docs := backend(t, "docs")
+	c := parse(t, `{"applications": {"web": {"development": {"local": "`+web+`"}}, "docs": {"routing": [{"paths": ["/docs/:path*"]}], "development": {"local": "`+docs+`"}}}}`)
+	proxy := httptest.NewServer(microfrontends.Handler(c, io.Discard))
+	defer proxy.Close()
+	conn, err := net.Dial("tcp", strings.TrimPrefix(proxy.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	io.WriteString(conn, "GET /docs/../x HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+	b, _ := io.ReadAll(conn)
+	if !strings.Contains(string(b), "\r\n\r\nweb ") {
+		t.Fatalf("/docs/../x did not reach web:\n%s", b)
+	}
+}
+
+func TestARequestThatLoopsBackIsRefused(t *testing.T) {
+	c := parse(t, `{"applications": {"web": {"development": {"local": "`+closedAddress(t)+`"}}}}`)
+	proxy := httptest.NewServer(microfrontends.Handler(c, io.Discard))
+	defer proxy.Close()
+	req, _ := http.NewRequest(http.MethodGet, proxy.URL+"/", nil)
+	req.Header.Set(microfrontends.HopHeader, "1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusLoopDetected {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+}
+
+func TestAWebSocketUpgradePassesThrough(t *testing.T) {
+	ws := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") != "websocket" || r.Header.Get(microfrontends.HopHeader) == "" {
+			http.Error(w, "no upgrade", http.StatusBadRequest)
+			return
+		}
+		conn, rw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		io.WriteString(rw, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+		rw.Flush()
+		buf := make([]byte, 4)
+		if _, err := io.ReadFull(rw, buf); err == nil {
+			rw.Write(buf)
+			rw.Flush()
+		}
+	}))
+	defer ws.Close()
+	c := parse(t, `{"applications": {"web": {"development": {"local": "`+strings.TrimPrefix(ws.URL, "http://")+`"}}}}`)
+	proxy := httptest.NewServer(microfrontends.Handler(c, io.Discard))
+	defer proxy.Close()
+	conn, err := net.Dial("tcp", strings.TrimPrefix(proxy.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	io.WriteString(conn, "GET /_next/hmr HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+	head := make([]byte, 0, 256)
+	one := make([]byte, 1)
+	for !strings.HasSuffix(string(head), "\r\n\r\n") {
+		if _, err := conn.Read(one); err != nil {
+			t.Fatalf("reading the upgrade: %v after %q", err, head)
+		}
+		head = append(head, one[0])
+	}
+	if !strings.HasPrefix(string(head), "HTTP/1.1 101") {
+		t.Fatalf("no 101: %q", head)
+	}
+	io.WriteString(conn, "ping")
+	echo := make([]byte, 4)
+	if _, err := io.ReadFull(conn, echo); err != nil || string(echo) != "ping" {
+		t.Fatalf("echo %q %v", echo, err)
+	}
+}

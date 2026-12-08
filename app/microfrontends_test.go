@@ -69,7 +69,7 @@ func mfeProject(t *testing.T) (string, []string, string, string) {
 		t.Fatal(err)
 	}
 	bin, pids := t.TempDir(), t.TempDir()
-	npm := "#!/bin/sh\nexec \"$MFE_HELPER\" -test.run='^TestMicrofrontendsHelperApp$'\n"
+	npm := "#!/bin/sh\ntouch \"$MFE_PIDS/started-$$\"\nexec \"$MFE_HELPER\" -test.run='^TestMicrofrontendsHelperApp$'\n"
 	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte(npm), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -189,6 +189,46 @@ func TestRunRefusesAProxyPortThatIsTakenBeforeAnythingStarts(t *testing.T) {
 		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 	if entries, _ := os.ReadDir(pids); len(entries) > 0 {
-		t.Fatalf("%d applications started", len(entries))
+		t.Fatalf("%d application commands started", len(entries))
+	}
+}
+
+func brokenMFEProject(t *testing.T) (string, []string) {
+	t.Helper()
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"package.json":            `{"name":"root","private":true,"packageManager":"npm@10.9.0","workspaces":["apps/*"]}`,
+		"package-lock.json":       `{"name":"root","lockfileVersion":3,"requires":true,"packages":{}}`,
+		"apps/web/package.json":   `{"name":"web","version":"1.0.0","scripts":{"dev":"x","storybook":"x"}}`,
+		"apps/other/package.json": `{"name":"other","version":"1.0.0","scripts":{"dev":"x"}}`,
+		"shinsoku.json":           `{"tasks":{"dev":{"persistent":true,"cache":false},"storybook":{"persistent":true,"cache":false}}}`,
+		"apps/web/microfrontends.json": `{"applications":{"web":{"development":{"local":3000}},` +
+			`"marketing-site":{"routing":[{"paths":["/m/:x?"]}],"development":{"local":3001}}}}`,
+	})
+	bin, ran := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte("#!/bin/sh\ntouch \"$RAN/$(basename \"$PWD\")-$2\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir, []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "RAN=" + ran}
+}
+
+func TestABrokenMicrofrontendsFileOnlyStopsTheRunsItConcerns(t *testing.T) {
+	dir, extra := brokenMFEProject(t)
+	env := newEnv(t, dir, extra...)
+	for _, args := range [][]string{{"run", "storybook"}, {"run", "dev", "--filter", "other"}} {
+		r := cli(t, env, append(args, "--ui", "stream", "--concurrency", "2")...)
+		if r.code != app.ExitOK || !strings.Contains(r.stderr, "microfrontends ignored") {
+			t.Fatalf("%v: %d\n%s%s", args, r.code, r.stdout, r.stderr)
+		}
+	}
+	r := cli(t, env, "run", "dev", "--ui", "stream", "--concurrency", "2")
+	if r.code != app.ExitUsage || !strings.Contains(r.stderr, "/m/:x?") {
+		t.Fatalf("run dev: %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	ran, _ := os.ReadDir(strings.TrimPrefix(extra[1], "RAN="))
+	for _, e := range ran {
+		if e.Name() == "web-dev" {
+			t.Fatal("web#dev started although its microfrontends file is refused")
+		}
 	}
 }
