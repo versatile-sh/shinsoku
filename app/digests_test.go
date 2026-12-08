@@ -3,6 +3,7 @@ package app_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -10,6 +11,9 @@ import (
 )
 
 func TestAnInputEditedWithItsSizeAndModifiedTimeKeptIsNeverServedFromTheKeptDigests(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("digests are kept only where a file change time is read; Windows rehashes every input")
+	}
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	dir := t.TempDir()

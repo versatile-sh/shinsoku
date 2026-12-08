@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -65,7 +66,7 @@ func TestRestoreWritesTheStoredSetAndRemovesTheLeftoversOfTheOutputSet(t *testin
 	if read(t, root, "src/keep.js") != "not an output" {
 		t.Fatal("a file outside the output set changed")
 	}
-	if info, _ := os.Stat(filepath.Join(root, "dist", "a.js")); info.Mode().Perm() != 0o755 {
+	if info, _ := os.Stat(filepath.Join(root, "dist", "a.js")); info.Mode().Perm() != restored(0o755) {
 		t.Fatalf("mode %v", info.Mode())
 	}
 	left, _ := filepath.Glob(filepath.Join(root, "dist", ".shinsoku-restore-*"))
@@ -178,6 +179,9 @@ func TestMatchesIsTrueOnlyWhenTheDiskHoldsExactlyTheStoredSet(t *testing.T) {
 		"extra file":             func(root string) { write(t, root, "dist/extra.js", "x", 0o644) },
 		"missing file":           func(root string) { _ = os.Remove(filepath.Join(root, "dist", "sub", "c.js")) },
 	}
+	if runtime.GOOS == "windows" {
+		delete(cases, "other mode")
+	}
 	for name, damage := range cases {
 		t.Run(name, func(t *testing.T) {
 			root := setup()
@@ -223,4 +227,14 @@ func TestRestoreRefusesABackslashOrAColonInAStoredPath(t *testing.T) {
 			t.Errorf("%q: err = %v, want ErrOutside", p, err)
 		}
 	}
+}
+
+func restored(mode os.FileMode) os.FileMode {
+	if runtime.GOOS != "windows" {
+		return mode
+	}
+	if mode&0o200 != 0 {
+		return 0o666
+	}
+	return 0o444
 }

@@ -45,7 +45,7 @@ The name is Japanese, 神速 (*shinsoku*), "godlike speed".
   <img src="docs/assets/section-status-light.svg" alt="Status" width="100%">
 </picture>
 
-shinsoku is new. The race-enabled tests of this repository pass on Linux. macOS is untried; the check builds and vets it. Windows is not supported: shinsoku builds there, but `run` fails every step with "local execution needs a Unix system". No benchmark is published, so this README states no speed.
+shinsoku is new. The race-enabled tests of this repository pass on Linux, and its tests pass on Windows in CI. macOS is untried; the check builds and vets it. No benchmark is published, so this README states no speed.
 
 <a id="how-it-works"></a>
 
@@ -342,6 +342,16 @@ A comment holding `@boundaries-ignore` that ends on the line before an import, o
 </picture>
 
 `isolate: worktree` checks out `HEAD` into a temporary git worktree and runs the task there. The project needs a commit. A dirty tree is refused unless `--allow-dirty`. The worktree is removed when the task ends, unless the task failed and you kept it to inspect.
+
+### Windows
+
+- A command runs through `sh -c` when `sh` is on `PATH` (Git for Windows puts it there), otherwise through `cmd /c`.
+- Each command runs in its own job object. When it ends, times out or is cancelled, every process it started is killed, including one in the background; if shinsoku itself dies, the job dies with it. There is no graceful stop: a cancelled command is killed at once.
+- `TMPDIR`, `TEMP` and `TMP` all name the task's temporary folder. A strict-mode task also keeps `COMSPEC`, `PATHEXT`, `WINDIR` and `SYSTEMDRIVE`, and variable names match without case.
+- CPU time and peak memory are those of the whole job; peak memory is the largest committed memory of one of its processes.
+- Keys name files with `/` and hash the bytes on disk, so the same files give the same key as on Linux. A checkout with `core.autocrlf=true` has CRLF files and so other keys; `* text=auto eol=lf` in `.gitattributes` keeps LF on every system.
+- A symlink in git that is checked out as a plain file (`core.symlinks=false`) and two tracked paths that differ only by case but are one file on disk make the tree unhashable, and the run says which paths.
+- The daemon is Linux only and the interactive interface needs Linux or macOS; elsewhere the stream view is used.
 
 <a id="license"></a>
 

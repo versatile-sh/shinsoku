@@ -252,6 +252,9 @@ func TestAHitRestoresAnOutputEditedToTheSameSize(t *testing.T) {
 }
 
 func TestAHitRestoresAnOutputWhoseModeChanged(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows file mode records no executable bit")
+	}
 	p := buildProject(t, nil)
 	trust(t, p)
 	if err := os.Chmod(filepath.Join(p.dir, "dist", "a.js"), 0o644); err != nil {

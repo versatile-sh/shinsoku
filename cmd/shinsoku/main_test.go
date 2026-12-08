@@ -4,12 +4,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestTheDaemonClientInitialisesBeforeTheYAMLParser(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "shinsoku")
+	bin := filepath.Join(t.TempDir(), "shinsoku"+exeSuffix())
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
@@ -31,4 +32,11 @@ func TestTheDaemonClientInitialisesBeforeTheYAMLParser(t *testing.T) {
 	if early < 0 || yaml < 0 || early > yaml {
 		t.Fatalf("init order: early at line %d, yaml at line %d:\n%s", early, yaml, out)
 	}
+}
+
+func exeSuffix() string {
+	if runtime.GOOS == "windows" {
+		return ".exe"
+	}
+	return ""
 }
