@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"time"
 
 	"github.com/versatile-sh/shinsoku/schema"
@@ -38,7 +39,7 @@ const TurboDefault = "$TURBO_DEFAULT$"
 const TurboRoot = "$TURBO_ROOT$/"
 
 // Step is one unit of a gate, run through sh in Dir; Script marks a task of every workspace package and Package names the package of one.
-// Declared, PassThrough and EnvStrict shape the environment; Outputs, NoCache, Go and DefaultInputs shape its result and its key.
+// Persistent, Interactive, Interruptible and With shape a task that never ends; Declared, PassThrough and EnvStrict the environment; Outputs, NoCache, Go and DefaultInputs its result and key; OutputLogs sets its live lines.
 type Step struct {
 	ID            string
 	Script        bool
@@ -57,8 +58,13 @@ type Step struct {
 	Outputs       []string
 	OutputsSet    bool
 	NoCache       bool
+	OutputLogs    string
 	DefaultInputs bool
 	Go            *GoTask
+	Persistent    bool
+	Interactive   bool
+	Interruptible bool
+	With          []string
 }
 
 // SourceOptions names the nested tasks whose commands become steps, and those whose commands do not chain.
@@ -119,12 +125,13 @@ type StepSource interface {
 	Gate(ctx context.Context, root, arg string, opts SourceOptions) (Gate, error)
 }
 
-// Invocation is one step to execute, with the absolute paths it runs in and writes to.
+// Invocation is one step to execute, with the absolute paths it runs in and writes to; Stdin is the terminal an interactive step reads, nil for none.
 type Invocation struct {
 	Step   Step
 	Dir    string
 	Log    string
 	TmpDir string
+	Stdin  *os.File
 }
 
 // Outcome is how one execution ended and what the kernel accounted for it.

@@ -20,8 +20,8 @@ const (
 // ModuleFiles are the files whose change reaches every task: they can change any package.
 var ModuleFiles = []string{"go.mod", "go.sum", "go.work", "go.work.sum"}
 
-// Config is one watch session: Select maps changed paths to step ids (the affected selector), Ignored returns the
-// paths git ignores and Output reports a declared output of a task.
+// Config is one watch session: Select maps changed paths to step ids, Ignored returns the git-ignored paths, Output reports a
+// declared output and Restartable says whether a running task may restart (nil: always); one that may not keeps running.
 type Config struct {
 	Tasks       []string
 	Debounce    time.Duration
@@ -31,6 +31,7 @@ type Config struct {
 	Select      func(paths []string) []string
 	Ignored     func(paths []string) []string
 	Output      func(path string) bool
+	Restartable func(task string) bool
 }
 
 // Event is what the driver tells the loop.
@@ -266,6 +267,9 @@ func (l *Loop) rerun(task, reason string) []Action {
 	run, busy := l.running[task]
 	if !busy {
 		return []Action{l.start(task, reason)}
+	}
+	if l.cfg.Restartable != nil && !l.cfg.Restartable(task) {
+		return []Action{Note{Text: task + " keeps running: it holds a persistent task that is not interruptible (" + reason + ")"}}
 	}
 	if _, queued := l.restart[task]; queued {
 		l.restart[task] = reason

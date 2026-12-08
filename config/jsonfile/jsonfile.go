@@ -41,7 +41,7 @@ func (Format) Starter() []byte { return Starter() }
 
 var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "globalPassThroughEnv", "envMode", "cache", "cacheDir", "cacheMaxAge", "cacheMaxSize", "tools", "ui"}
 
-var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "env", "passThroughEnv", "dir", "locks", "isolate", "timeout", "go"}
+var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "outputLogs", "env", "passThroughEnv", "dir", "locks", "isolate", "timeout", "go", "persistent", "interactive", "interruptible", "with"}
 
 // Parse reads shinsoku.json content; path is only used in messages. Any broken rule fails the whole file.
 func Parse(path string, data []byte) (port.Config, error) {
@@ -174,7 +174,7 @@ func cacheConfig(raw json.RawMessage) (*port.CacheConfig, error) {
 
 func task(id string, raw json.RawMessage) (port.Step, error) {
 	where := fmt.Sprintf("task %q", id)
-	fields, _, err := object(raw, where, taskKeys, "a task takes command, dependsOn, inputs, outputs, cache, env, passThroughEnv, dir, locks, isolate, timeout and go")
+	fields, _, err := object(raw, where, taskKeys, "a task takes command, dependsOn, inputs, outputs, outputLogs, cache, env, passThroughEnv, dir, locks, isolate, timeout, go, persistent, interactive, interruptible and with")
 	if err != nil {
 		return port.Step{}, err
 	}
@@ -200,6 +200,12 @@ func task(id string, raw json.RawMessage) (port.Step, error) {
 		return port.Step{}, err
 	}
 	s.NoCache = !cache
+	if err := decode(fields["outputLogs"], &s.OutputLogs, where+" outputLogs", "full, hash-only, new-only, errors-only or none"); err != nil {
+		return port.Step{}, err
+	}
+	if !slices.Contains([]string{"", "full", "hash-only", "new-only", "errors-only", "none"}, s.OutputLogs) {
+		return port.Step{}, fmt.Errorf("%s outputLogs %q is not full, hash-only, new-only, errors-only or none", where, s.OutputLogs)
+	}
 	if s.Env, s.Declared, err = envFields(fields["env"], where+" env"); err != nil {
 		return port.Step{}, err
 	}
@@ -219,12 +225,28 @@ func task(id string, raw json.RawMessage) (port.Step, error) {
 	if s.Timeout, err = duration(fields["timeout"], where+" timeout"); err != nil {
 		return port.Step{}, err
 	}
+	if err := persistence(&s, fields, where); err != nil {
+		return port.Step{}, err
+	}
 	if fields["go"] != nil {
 		if s.Go, err = goTask(fields["go"], where); err != nil {
 			return port.Step{}, err
 		}
 	}
 	return s, nil
+}
+
+func persistence(s *port.Step, fields map[string]json.RawMessage, where string) error {
+	if err := decode(fields["persistent"], &s.Persistent, where+" persistent", "true or false"); err != nil {
+		return err
+	}
+	if err := decode(fields["interactive"], &s.Interactive, where+" interactive", "true or false"); err != nil {
+		return err
+	}
+	if err := decode(fields["interruptible"], &s.Interruptible, where+" interruptible", "true or false"); err != nil {
+		return err
+	}
+	return decode(fields["with"], &s.With, where+" with", "a list of task names")
 }
 
 func goTask(raw json.RawMessage, where string) (*port.GoTask, error) {
@@ -484,6 +506,21 @@ func taskOf(s port.Step) ordered {
 	}
 	if s.NoCache {
 		t = append(t, pair{"cache", false})
+	}
+	if s.Persistent {
+		t = append(t, pair{"persistent", true})
+	}
+	if s.Interactive {
+		t = append(t, pair{"interactive", true})
+	}
+	if s.Interruptible {
+		t = append(t, pair{"interruptible", true})
+	}
+	if len(s.With) > 0 {
+		t = append(t, pair{"with", s.With})
+	}
+	if s.OutputLogs != "" {
+		t = append(t, pair{"outputLogs", s.OutputLogs})
 	}
 	if s.Go != nil {
 		g := ordered{}

@@ -140,7 +140,7 @@ func TestParseRefusesWhatHasNoMeaningHere(t *testing.T) {
 		"passThroughEnv a map":  {`{"tasks": {"t": {"command": "y", "passThroughEnv": {"A": "b"}}}}`, `task "t" passThroughEnv must be a list of variable names`},
 		"both envs":             {`{"globalEnv": {}, "env": {}, "tasks": {"t": {"command": "y"}}}`, "both globalEnv and env are set"},
 		"unknown top key":       {`{"watch": "tui", "tasks": {"t": {"command": "y"}}}`, `unknown key "watch" in the file`},
-		"unknown task key":      {`{"tasks": {"t": {"command": "y", "persistent": true}}}`, `unknown key "persistent" in task "t"`},
+		"unknown task key":      {`{"tasks": {"t": {"command": "y", "dependencies": true}}}`, `unknown key "dependencies" in task "t"`},
 		"unknown turbo token":   {`{"tasks": {"t": {"command": "y", "inputs": ["$TURBO_NOPE$"]}}}`, "unknown $TURBO_ token"},
 		"no tasks":              {`{}`, "no tasks"},
 		"empty command":         {`{"tasks": {"t": {"command": []}}}`, "has nothing to run"},

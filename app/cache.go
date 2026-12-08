@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/versatile-sh/shinsoku/artifact"
 	"github.com/versatile-sh/shinsoku/core/affect"
 	"github.com/versatile-sh/shinsoku/core/cache"
 	"github.com/versatile-sh/shinsoku/core/envpat"
@@ -475,7 +476,7 @@ func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate,
 	}
 	for _, s := range order {
 		def := k.original(s.ID)
-		kd := cache.Keyed{Streak: p.streaks[s.ID], Undeclared: len(def.Inputs) == 0 && !def.DefaultInputs, Reason: cache.Uncacheable(k.spec.full, def, sourced(def), p.keyed)}
+		kd := cache.Keyed{Streak: p.streaks[s.ID], Undeclared: len(def.Inputs) == 0 && !def.DefaultInputs, NeedsFiles: len(def.Outputs) > 0, Reason: cache.Uncacheable(k.spec.full, def, sourced(def), p.keyed)}
 		if kd.Reason == "" {
 			in, err := k.ingredients(ctx, def, s.Run, nil, needKeys(def, p.keyed))
 			switch {
@@ -496,6 +497,8 @@ func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate,
 			}
 			if hit {
 				kd.Hit, kd.EntryTree, p.entries[s.ID] = true, e.Tree, e
+				_, canRestore := store.(port.Artifacts)
+				kd.Restorable = e.Restores && canRestore
 			}
 		}
 		p.keyed[s.ID] = kd
@@ -525,6 +528,7 @@ type part struct {
 	served   bool
 	stored   bool
 	describe []string
+	before   map[string]artifact.Stamp
 }
 
 type resultCache struct {
@@ -540,6 +544,7 @@ type resultCache struct {
 	units  map[string][]string
 	parts  map[string]*part
 	puts   map[string]port.CacheEntry
+	staged map[string]string
 	checks []schema.CacheCheck
 }
 
@@ -594,7 +599,7 @@ func openCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, rep
 		k.dirty = git.Dirty
 	}
 	pre.decide(run, spec.mode)
-	rc := &resultCache{env: env, spec: spec, store: store, keyer: k, pre: pre, start: git, run: report.Name, live: live, units: map[string][]string{}, parts: map[string]*part{}, puts: map[string]port.CacheEntry{}}
+	rc := &resultCache{env: env, spec: spec, store: store, keyer: k, pre: pre, start: git, run: report.Name, live: live, units: map[string][]string{}, parts: map[string]*part{}, puts: map[string]port.CacheEntry{}, staged: map[string]string{}}
 	mode := "write-only: passing results are stored, none is used"
 	switch {
 	case spec.mode.Read && !spec.save:
@@ -620,6 +625,9 @@ func (rc *resultCache) decide(ctx context.Context, step port.Step) *part {
 	}
 	d := rc.pre.decisions[logicalID]
 	pt.key, pt.decision, pt.reason, pt.describe = kd.Key, d.Decision, d.Reason, cache.Describe(rc.pre.ingr[logicalID])
+	if d.Decision != schema.CacheServed {
+		rc.snapshot(def, pt)
+	}
 	if e, ok := rc.pre.entries[logicalID]; ok {
 		pt.entry, pt.hit = e, true
 	}
@@ -663,11 +671,11 @@ func (r *stepRunner) fromCache(ctx context.Context, step port.Step, inv port.Inv
 	if pt.decision != schema.CacheServed {
 		return port.Outcome{}, false
 	}
-	text := fmt.Sprintf("shinsoku: served from the cache: key %s, run %s, commit %s; nothing ran\n", pt.key, pt.entry.Run, pt.entry.Commit)
-	if len(pt.entry.LogTail) > 0 {
-		text += "shinsoku: the end of that run's log:\n" + strings.Join(pt.entry.LogTail, "\n") + "\n"
+	if err := rc.restore(rc.keyer.original(step.ID), pt); err != nil {
+		pt.decision, pt.reason = schema.CacheShadow, "the hit is not used: its output files cannot be restored: "+err.Error()
+		return port.Outcome{}, false
 	}
-	if err := os.WriteFile(inv.Log, []byte(text), 0o600); err != nil {
+	if err := rc.replay(pt, inv.Log); err != nil {
 		pt.decision, pt.reason = schema.CacheShadow, "the hit is not used: "+err.Error()
 		return port.Outcome{}, false
 	}
@@ -715,9 +723,20 @@ func (r *stepRunner) toCache(ctx context.Context, step port.Step, inv port.Invoc
 		return
 	}
 	tail, _ := fs.Tail(inv.Log, logTail)
+	token := r.dir.Name + "/" + step.ID
+	files, kept, err := rc.stage(rc.keyer.original(step.ID), pt, inv.Log, token)
+	if err != nil {
+		fmt.Fprintf(rc.live, "cache    %s  not stored: %v\n", step.ID, err)
+		return
+	}
 	e := port.CacheEntry{
 		Key: pt.key, Step: pt.logical, Part: step.ID, Status: out.Status, ExitCode: out.ExitCode, WallMS: rc.env.Now().Sub(pt.start).Milliseconds(),
-		Run: r.dir.Name, RunDir: r.dir.Path, Time: rc.env.Now().UTC(), LogTail: tail,
+		Run: r.dir.Name, RunDir: r.dir.Path, Time: rc.env.Now().UTC(), LogTail: tail, HasLog: kept, Files: files, Restores: kept && len(rc.keyer.original(step.ID).Outputs) > 0,
+	}
+	if kept {
+		rc.mu.Lock()
+		rc.staged[step.ID] = token
+		rc.mu.Unlock()
 	}
 	if rc.start != nil {
 		e.Commit, e.Tree = rc.start.Head, rc.start.Tree
@@ -787,7 +806,7 @@ func (rc *resultCache) commit(report *schema.Report, end gitState) error {
 	if report.Cache.NotStored == "" && report.Status != schema.StatusCancelled {
 		for _, id := range slices.Sorted(maps.Keys(rc.puts)) {
 			e := rc.puts[id]
-			if err := rc.store.Put(e.Key, e); err != nil {
+			if err := rc.publish(id, e); err != nil {
 				fmt.Fprintf(rc.live, "cache    %s  not stored: %v\n", id, err)
 				continue
 			}
@@ -797,6 +816,7 @@ func (rc *resultCache) commit(report *schema.Report, end gitState) error {
 			}
 		}
 	}
+	rc.dropStaged()
 	if report.Cache.Stored > 0 {
 		rc.evict()
 	}

@@ -176,3 +176,35 @@ func TestAStepDiesWhenGateIsKilled(t *testing.T) {
 	_ = helper.Wait()
 	waitDead(t, pid)
 }
+
+func stdinFile(t *testing.T, text string) *os.File {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "in")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	return f
+}
+
+func TestAnInteractiveStepReadsTheInputItIsGiven(t *testing.T) {
+	inv := invocation(t, port.Step{ID: "a", Run: []string{"read line; echo got:$line"}, Persistent: true, Interactive: true})
+	inv.Stdin = stdinFile(t, "hello\n")
+	out := local.Executor{Environ: os.Environ()}.Execute(t.Context(), inv)
+	if out.Status != schema.StatusPassed || !strings.Contains(readLog(t, inv), "got:hello\n") {
+		t.Fatalf("outcome %+v\n%s", out, readLog(t, inv))
+	}
+}
+
+func TestAStepThatIsNotInteractiveGetsNoInput(t *testing.T) {
+	inv := invocation(t, port.Step{ID: "a", Run: []string{"read line; echo got:$line"}})
+	inv.Stdin = stdinFile(t, "hello\n")
+	out := local.Executor{Environ: os.Environ()}.Execute(t.Context(), inv)
+	if strings.Contains(readLog(t, inv), "got:hello") {
+		t.Fatalf("outcome %+v\n%s", out, readLog(t, inv))
+	}
+}

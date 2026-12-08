@@ -29,6 +29,9 @@ func Expand(g port.Gate, w port.Workspace) (port.Gate, error) {
 			if i := slices.IndexFunc(s.Needs, WorkspaceNeed); i >= 0 {
 				return port.Gate{}, invalid(g.Name, s.ID, fmt.Sprintf("needs %q, a task of a workspace package, and no task of this file runs a package script", s.Needs[i]), "leave out command on the task the need names, or name a task of this file")
 			}
+			if i := slices.IndexFunc(s.With, WorkspaceNeed); i >= 0 {
+				return port.Gate{}, invalid(g.Name, s.ID, fmt.Sprintf("has with %q, a task of a workspace package, and no task of this file runs a package script", s.With[i]), "leave out command on the task with names, or name a task of this file")
+			}
 		}
 		return g, nil
 	}
@@ -41,6 +44,9 @@ func Expand(g port.Gate, w port.Workspace) (port.Gate, error) {
 				return port.Gate{}, err
 			}
 			s.Needs = needs
+			if s.With, err = x.with(s, nil); err != nil {
+				return port.Gate{}, err
+			}
 			out.Steps = append(out.Steps, s)
 			continue
 		}
@@ -113,7 +119,34 @@ func (x *expander) packageStep(s port.Step, p port.Package) (port.Step, error) {
 	}
 	needs, err := x.needs(s, &p)
 	t.Needs = needs
+	if err != nil {
+		return t, err
+	}
+	t.With, err = x.with(s, &p)
 	return t, err
+}
+
+func (x *expander) with(s port.Step, own *port.Package) ([]string, error) {
+	var out []string
+	self := s.ID
+	if own != nil {
+		self = own.Name + "#" + s.ID
+	}
+	for _, w := range s.With {
+		if strings.HasPrefix(w, "^") {
+			return nil, invalid(x.g.Name, s.ID, fmt.Sprintf("has with %q, and with names a task of the same package or package#task", w), "remove the ^")
+		}
+		ids, err := x.need(s.ID, w, own)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			if !slices.Contains(out, id) && id != self {
+				out = append(out, id)
+			}
+		}
+	}
+	return out, nil
 }
 
 func (x *expander) needs(s port.Step, own *port.Package) ([]string, error) {

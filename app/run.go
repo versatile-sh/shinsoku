@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -35,6 +36,7 @@ type runOptions struct {
 	cache      string
 	cacheDir   string
 	sources    cache.Sources
+	logsFlag   bool
 	summarize  bool
 	label      string
 	allowDirty bool
@@ -54,6 +56,8 @@ const (
 	logsFull       = "full"
 	logsErrorsOnly = "errors-only"
 	logsNone       = "none"
+	logsHashOnly   = "hash-only"
+	logsNewOnly    = "new-only"
 )
 
 func parseRun(args []string, cpus int) (runOptions, error) {
@@ -86,6 +90,7 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	fs.StringVar(&o.ui, "ui", "", "")
 	fs.StringVar(&o.cwd, "cwd", "", "")
 	tasks, err := parseArgs(runCommand, fs, args)
+	fs.Visit(func(f *flag.Flag) { o.logsFlag = o.logsFlag || f.Name == "output-logs" })
 	if err != nil {
 		return runOptions{}, err
 	}
@@ -102,10 +107,21 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	return o, o.check()
 }
 
+func (o runOptions) explicitLogs() string {
+	if o.logsFlag {
+		return o.outputLogs
+	}
+	return ""
+}
+
+func validLogs(mode string) bool {
+	return slices.Contains([]string{logsFull, logsHashOnly, logsNewOnly, logsErrorsOnly, logsNone}, mode)
+}
+
 func (o runOptions) check() error {
 	switch {
-	case !slices.Contains([]string{logsFull, logsErrorsOnly, logsNone}, o.outputLogs):
-		return badUsage(fmt.Sprintf("--output-logs %q: use full, errors-only or none", o.outputLogs))
+	case !validLogs(o.outputLogs):
+		return badUsage(fmt.Sprintf("--output-logs %q: use full, hash-only, new-only, errors-only or none", o.outputLogs))
 	case o.envMode != "" && o.envMode != envLoose && o.envMode != envStrict:
 		return badUsage(fmt.Sprintf("--env-mode %q: use loose or strict", o.envMode))
 	case o.ui != "" && o.ui != term.UIStream && o.ui != term.UITUI:
@@ -147,6 +163,8 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	if env, err = env.at(o.cwd); err != nil {
 		return err
 	}
+	rec := startRecording(env, o)
+	stdout, stderr = rec.tee(stdout, stderr)
 	if o.sources.Remote.Read || o.sources.Remote.Write {
 		fmt.Fprintln(stderr, "shinsoku: no remote cache is configured, so --cache remote is ignored")
 	}
@@ -170,22 +188,26 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	if o.dry != "" {
 		return dryRun(ctx, env, scoped, cached, o, stdout, stderr)
 	}
+	if n := plan.Persistent(scoped); n > o.jobs {
+		return badUsage(fmt.Sprintf("--concurrency %d is below the %d persistent tasks selected: they run together until Ctrl-C (fix: --concurrency %d or more)", o.jobs, n, n))
+	}
 	executor, ok := env.Registry.Executors[o.executor]
 	if !ok {
 		return badUsage(fmt.Sprintf("unknown executor %q, known: %s", o.executor, strings.Join(slices.Sorted(maps.Keys(env.Registry.Executors)), ", ")))
 	}
 	spec := runSpec{
 		gate: scoped, jobs: o.jobs, failFast: o.failFast, keepTmp: o.keepTmp, label: o.label, asJSON: o.asJSON,
-		allowDirty: o.allowDirty, executor: executor, logs: o.outputLogs, summarize: o.summarize, cache: cached, affected: why,
+		allowDirty: o.allowDirty, executor: executor, logs: o.explicitLogs(), summarize: o.summarize, cache: cached, affected: why,
 	}
 	spec.ui = chooseUI(env, o, cfg, stderr)
-	report, _, err := execute(ctx, env, spec, stdout, stderr)
+	report, dir, err := execute(ctx, env, spec, stdout, stderr)
 	if err != nil {
 		return err
 	}
 	if !report.Succeeded() {
 		return errFailed
 	}
+	rec.keep(env, spec, report, dir)
 	return nil
 }
 
