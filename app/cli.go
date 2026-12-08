@@ -60,6 +60,8 @@ var runCommand = command{
 		{[]string{"log-prefix"}, "<task|none|auto>", "task and auto (default) put <package>:<task>: before each output line; none prints the lines bare"},
 		{[]string{"ui"}, "<tui|stream>", "what the run shows: tui, an interactive view of the tasks and their logs (default on a terminal), or stream, the start and\nend lines (default when stdout is not a terminal or CI is set); tui on a non-terminal falls back to stream with one warning;\nshinsoku.yml and shinsoku.json may set it as ui"},
 		{[]string{"summarize"}, "", "print the path of the run summary, report.json, which every run writes"},
+		{[]string{"profile"}, "[=name]", "write <name>.json, a Chrome trace of each task's hash, cache read, execute and cache write, and <name>.md,\na summary table, under .shinsoku/profiles unless the name is absolute (default profile-<UTC time>; nothing with --dry)"},
+		{[]string{"anon-profile"}, "[=name]", "the same with task names replaced by task-1, task-2...; no paths, commands or variables are written either way"},
 		gateOption,
 		{[]string{"label"}, "<text>", "text added to the run folder name"},
 		{[]string{"allow-dirty"}, "", "run isolate: worktree tasks on HEAD even when the tree has uncommitted changes"},

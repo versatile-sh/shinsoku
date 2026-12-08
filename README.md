@@ -132,6 +132,7 @@ shinsoku <command> [flags]
 | `--log-order stream\|grouped\|auto` | Print each task output line as it comes, or a task's output together when it ends. `auto` (default) is `grouped` when `CI` is set, else `stream`; `TURBO_LOG_ORDER` sets it when the flag is absent. |
 | `--log-prefix task\|none\|auto` | Put `<package>:<task>: ` (or `<step>: `) before each output line, or not. `auto` is `task`. |
 | `--summarize` | Point at the run directory at the end. |
+| `--profile[=name]`, `--anon-profile[=name]` | Write `<name>.json`, a Chrome trace with one event per task and phase: hash, cache read, execute, cache write; and `<name>.md`, the same times as a table. A relative name (default `profile-<UTC time>`) is kept under `.shinsoku/profiles/`, which git ignores and no input hashes, so a profiled run leaves the tree clean and the next run hits the cache; a name that climbs out of it is refused, an absolute path is used as given, and `--dry` writes nothing. Neither file holds paths, commands or variables; `--anon-profile` also replaces task names with `task-1`, `task-2`. Off, it costs nothing. |
 | `--ui tui\|stream` | An interactive view, or the task output with one line per start and end. |
 | `--gate name` | Which gate to run. The default is the first. |
 | `--label text` | A label stored on the run name. |
