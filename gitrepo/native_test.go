@@ -319,9 +319,23 @@ func TestTheInProcessReadAgreesWithGitOnRepositoryLayouts(t *testing.T) {
 	})
 }
 
+func caseInsensitive(t *testing.T) bool {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "probe"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Stat(filepath.Join(dir, "PROBE"))
+	return err == nil
+}
+
 func TestTheInProcessReadAgreesWithGitOnRandomTreesAndIgnoreRules(t *testing.T) {
 	names := []string{"a", "b", "ab", "c.go", "x", "aa.go", ".h", "b c", "go.mod", "z_test.go", "]", "1_", "a ", "A"}
 	atoms := []string{"*", "?", "**", "a", "b", "ab", ".go", "[ab]", "[!a]", "[a-c]", "x", "c", "\\a", "*a*", "a*", "[[:alpha:]]", "[]a]", "[^b]", "[[:digit:]_]", "*.go ", "\\ "}
+	key := func(p string) string { return p }
+	if caseInsensitive(t) {
+		key = strings.ToLower
+	}
 	seed := uint64(time.Now().UnixNano())
 	rng := rand.New(rand.NewPCG(seed, 7))
 	for iter := range 40 {
@@ -338,7 +352,8 @@ func TestTheInProcessReadAgreesWithGitOnRandomTreesAndIgnoreRules(t *testing.T) 
 		for p, v := range files {
 			ok := true
 			for q := range files {
-				if strings.HasPrefix(q, p+"/") || strings.HasPrefix(p, q+"/") {
+				kp, kq := key(p), key(q)
+				if strings.HasPrefix(kq, kp+"/") || strings.HasPrefix(kp, kq+"/") || (p != q && kp == kq) {
 					ok = false
 				}
 			}
