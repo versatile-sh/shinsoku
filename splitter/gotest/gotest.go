@@ -79,12 +79,12 @@ type envRunner interface {
 }
 
 type options struct {
-	packages    []string
-	flags       string
-	allowCached bool
-	cutTests    bool
-	template    string
-	wrapper     bool
+	packages []string
+	flags    string
+	cutTests bool
+	template string
+	wrapper  bool
+	min      *time.Duration
 }
 
 // DefaultCommand is the command template of a split step without command: in its split options.
@@ -121,16 +121,20 @@ func parseOptions(step port.Step) (options, string, error) {
 			}
 			if key == "tests" {
 				o.cutTests = vals[0] == "true"
-			} else {
-				o.allowCached = vals[0] == "true"
 			}
+		case "min":
+			d, err := time.ParseDuration(strings.Join(vals, ""))
+			if len(vals) != 1 || err != nil || d < 0 {
+				return options{}, "", invalid(step.ID, "has a min that is not a duration", "set min: 30s, the recorded total under which the step runs unsplit, or 0s to always split by target")
+			}
+			o.min = &d
 		case "command":
 			if len(vals) != 1 || !strings.Contains(vals[0], "{flags}") || !strings.Contains(vals[0], "{packages}") {
 				return options{}, "", invalid(step.ID, "has a command without both {flags} and {packages}", "write a template such as "+DefaultCommand+"; the command must accept -json, -run and -skip where {flags} stands")
 			}
 			o.template = strings.Join(strings.Fields(vals[0]), " ")
 		default:
-			return options{}, "", invalid(step.ID, fmt.Sprintf("has the unknown gotest option %q", key), "gotest takes packages, flags, command, tests and allow-cached")
+			return options{}, "", invalid(step.ID, fmt.Sprintf("has the unknown gotest option %q", key), "gotest takes packages, flags, command, tests, min and allow-cached")
 		}
 	}
 	prefix, wrapper, err := checkTemplate(step.ID, templateFields(o.template), o.cutTests)
@@ -166,10 +170,10 @@ func countOne(flags string) bool {
 	return s.fields(strings.Fields(flags)) == nil && s.countOne
 }
 
-// Replays reports whether go test may replay the step's results from its cache: allow-cached: true without -count=1.
+// Replays reports whether go test may replay the step's results from its cache: its flags do not end on -count=1.
 func (Splitter) Replays(step port.Step) bool {
 	o, err := parse(step)
-	return err == nil && o.allowCached && !countOne(o.flags)
+	return err == nil && !countOne(o.flags)
 }
 
 func command(template, flags string, packages []string) string {
@@ -291,13 +295,19 @@ func (s Splitter) plan(ctx context.Context, req port.SplitRequest) (*gotest.Go, 
 	if len(inner.Shards) == 0 {
 		return g, inner, port.SplitPlan{Shards: []port.Shard{{Run: whole(o, o.packages)}}, Note: emptyNote, Whole: true}, nil
 	}
+	measured := ""
+	if balanced && len(unknown) > 0 {
+		measured = fmt.Sprintf("%s never measured, so estimated: %s (a package is measured only when its shard passes)", plural(len(unknown), "package"), listed(unknown))
+	}
+	if why := cannotPay(o, req, inner, pkgs, opts.Times, unknown, balanced); why != "" {
+		one, out := unsplit(o, inner, pkgs, opts.Times, appendNote("runs unsplit as one go test, with go's own parallelism, because "+why, measured))
+		return g, one, out, nil
+	}
 	out := port.SplitPlan{Balanced: balanced, Note: note, Cut: inner.Cut, Units: port.Units{All: inner.Listing.Packages, Parts: inner.Listing.Tests}}
 	for _, sh := range inner.Shards {
 		out.Shards = append(out.Shards, port.Shard{Run: []string{sh.Command}, Estimate: sh.Cost, Units: units(sh)})
 	}
-	if balanced && len(unknown) > 0 {
-		out.Note = appendNote(out.Note, fmt.Sprintf("%s never measured, so estimated: %s (a package is measured only when its shard passes)", plural(len(unknown), "package"), listed(unknown)))
-	}
+	out.Note = appendNote(out.Note, measured)
 	for _, n := range inner.Notes {
 		out.Note = appendNote(out.Note, n)
 	}
@@ -308,6 +318,49 @@ func (s Splitter) plan(ctx context.Context, req port.SplitRequest) (*gotest.Go, 
 		out.Note = appendNote(out.Note, cutNote)
 	}
 	return g, inner, out, nil
+}
+
+const minFactor = 2
+
+func cannotPay(o options, req port.SplitRequest, inner gotest.Plan, pkgs []string, times gotest.Times, unknown []string, balanced bool) string {
+	if len(inner.Shards) == 1 {
+		return "the plan has one shard"
+	}
+	limit := minFactor * req.Step.Split.Target
+	if o.min != nil {
+		limit = *o.min
+	}
+	if total := recorded(pkgs, times); balanced && len(unknown) == 0 && total < limit {
+		return fmt.Sprintf("its recorded total %s is under the %s a split needs to pay (min)", total.Round(time.Millisecond), limit)
+	}
+	if o.min == nil && req.Step.Split.Target > 0 && len(inner.Cut) == 0 && req.Fallback > 0 && len(pkgs) <= req.Fallback {
+		return fmt.Sprintf("%s, no more than the %d jobs, and go test already runs them side by side", plural(len(pkgs), "package"), req.Fallback)
+	}
+	return ""
+}
+
+func recorded(pkgs []string, times gotest.Times) time.Duration {
+	var total time.Duration
+	for _, p := range pkgs {
+		if d, ok := times.Packages[p]; ok {
+			total += d
+			continue
+		}
+		for _, d := range times.Tests[p] {
+			total += d
+		}
+	}
+	return total
+}
+
+func unsplit(o options, inner gotest.Plan, pkgs []string, times gotest.Times, note string) (gotest.Plan, port.SplitPlan) {
+	run := command(o.template, strings.TrimSpace("-json "+o.flags), pkgs) + resultsRedirect
+	cost := recorded(pkgs, times)
+	one := gotest.Plan{Dir: inner.Dir, Patterns: inner.Patterns, Listing: gotest.Listing{Packages: pkgs, Tests: map[string][]string{}},
+		Shards: []gotest.Shard{{Packages: pkgs, Cost: cost, Command: run}}}
+	out := port.SplitPlan{Shards: []port.Shard{{Run: []string{run}, Estimate: cost}}, Balanced: true, Note: note,
+		Units: port.Units{All: pkgs, Parts: map[string][]string{}}}
+	return one, out
 }
 
 func plural(n int, noun string) string {
@@ -486,8 +539,8 @@ func quote(s string) string {
 }
 
 func appendNote(a, b string) string {
-	if a == "" {
-		return b
+	if a == "" || b == "" {
+		return a + b
 	}
 	return a + "; " + b
 }

@@ -143,7 +143,7 @@ type replayer interface {
 	Replays(step port.Step) bool
 }
 
-const replayedReason = "its split accepts results go test replays from its cache (allow-cached without -count=1), so an agreement proves nothing"
+const replayedReason = "its split runs go test without -count=1, so go test may replay results from its cache and an agreement proves nothing"
 
 func replayedProvesNothing(reg Registry, g port.Gate, steps []schema.ShadowStep) []schema.ShadowStep {
 	for i, s := range steps {

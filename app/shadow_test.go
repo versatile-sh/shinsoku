@@ -240,11 +240,11 @@ func TestShadowRefusesRunsWhoseDirtyFlagDiffers(t *testing.T) {
 }
 
 func TestShadowAgreementOnCachedResultsIsUnproven(t *testing.T) {
-	yml := strings.Replace(selectProject, `flags: "-count=1"}`, `flags: "", allow-cached: true}`, 1)
+	yml := strings.Replace(selectProject, `flags: "-count=1"}`, `flags: ""}`, 1)
 	yml = strings.Replace(yml, "run: go test -count=1 ./...", "run: go test ./...", 1)
 	env, _ := selectEnv(t, yml, []string{"docs/guide.md"}, nil)
 	r := cli(t, env, "shadow", "--since", "main", "--executor", "script")
-	if r.code != app.ExitFail || !strings.Contains(r.stdout, "UNPROVEN test") || !strings.Contains(r.stdout, "allow-cached without -count=1") || !strings.Contains(r.stdout, "AGREE  web") {
+	if r.code != app.ExitFail || !strings.Contains(r.stdout, "UNPROVEN test") || !strings.Contains(r.stdout, "without -count=1, so go test may replay") || !strings.Contains(r.stdout, "AGREE  web") {
 		t.Fatalf("shadow: %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 	if st := standings(t, env); st["test"].Streak != 0 || st["web"].Streak != 1 {

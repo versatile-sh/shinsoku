@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/doc"
 	"go/parser"
 	"go/token"
 	"path/filepath"
@@ -19,7 +20,7 @@ type testFiles struct {
 	XTestGoFiles []string
 }
 
-func (g *Go) declared(ctx context.Context, dir, pkg string) (map[string]bool, error) {
+func (g *Go) declared(ctx context.Context, dir, pkg string) ([]string, error) {
 	out, err := g.run.Run(ctx, dir, "go", "list", "-json=Dir,TestGoFiles,XTestGoFiles", pkg)
 	if err != nil {
 		return nil, fmt.Errorf("go list the test files of %s: %w", pkg, err)
@@ -28,10 +29,10 @@ func (g *Go) declared(ctx context.Context, dir, pkg string) (map[string]bool, er
 	if err := json.Unmarshal(out, &files); err != nil {
 		return nil, fmt.Errorf("go list the test files of %s: %w", pkg, err)
 	}
-	names := map[string]bool{}
+	var tests, fuzz, examples []string
 	fset := token.NewFileSet()
 	for _, name := range append(files.TestGoFiles, files.XTestGoFiles...) {
-		f, err := parser.ParseFile(fset, filepath.Join(files.Dir, name), nil, parser.SkipObjectResolution)
+		f, err := parser.ParseFile(fset, filepath.Join(files.Dir, name), nil, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
 			return nil, fmt.Errorf("parse %s: %w", name, err)
 		}
@@ -40,12 +41,34 @@ func (g *Go) declared(ctx context.Context, dir, pkg string) (map[string]bool, er
 			if !ok || fn.Recv != nil || mainFunc(fn) {
 				continue
 			}
-			if n := fn.Name.Name; isTest(n, "Test") || isTest(n, "Fuzz") || isTest(n, "Example") {
-				names[n] = true
+			switch n := fn.Name.Name; {
+			case isTest(n, "Test"):
+				tests = append(tests, n)
+			case isTest(n, "Fuzz"):
+				fuzz = append(fuzz, n)
+			}
+		}
+		for _, e := range doc.Examples(f) {
+			if e.Output != "" || e.EmptyOutput {
+				examples = append(examples, "Example"+e.Name)
 			}
 		}
 	}
-	return names, nil
+	return dedupe(tests, fuzz, examples), nil
+}
+
+func dedupe(lists ...[]string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, list := range lists {
+		for _, n := range list {
+			if !seen[n] {
+				seen[n] = true
+				out = append(out, n)
+			}
+		}
+	}
+	return out
 }
 
 func isTest(name, prefix string) bool {

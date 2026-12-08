@@ -32,7 +32,7 @@ func TestAPackageOverTheTargetStaysWholeSoParallelFailsLikeSerial(t *testing.T) 
 			dir, env := goModule(t, map[string]string{
 				"p/p_test.go":  c.test,
 				"q/q_test.go":  "package q\n\nimport \"testing\"\n\nfunc TestQ(t *testing.T) {}\n",
-				"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: test\n        run: go test " + c.flags + " ./...\n        split: {by: gotest, target: 6s, flags: \"" + c.flags + "\"}\n",
+				"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: test\n        run: go test " + c.flags + " ./...\n        split: {by: gotest, target: 6s, min: 0s, flags: \"" + c.flags + "\"}\n",
 			})
 			commitAll(t, dir, ".shinsoku/\n")
 			overTarget(t, dir)

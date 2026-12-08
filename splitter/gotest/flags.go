@@ -312,11 +312,5 @@ func splitQuoted(s string) ([]string, error) {
 
 func checkFlags(id string, o options) error {
 	s := scan{id: id, where: "flags", shell: true, cutTests: o.cutTests}
-	if err := s.fields(strings.Fields(o.flags)); err != nil {
-		return err
-	}
-	if !s.countOne && !o.allowCached {
-		return invalid(id, "has flags without -count=1, so go test may replay cached results and the shards would prove nothing and record zero times", "add -count=1 to flags and to run, or set allow-cached: true to accept cached results")
-	}
-	return nil
+	return s.fields(strings.Fields(o.flags))
 }
