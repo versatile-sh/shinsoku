@@ -260,3 +260,34 @@ func TestEncodeKeepsTheEnvDeclarationsOfATask(t *testing.T) {
 		t.Errorf("a task with values and names encoded: %v", err)
 	}
 }
+
+func TestParseReadsTheCacheLimitsAndEncodeKeepsThem(t *testing.T) {
+	cfg, err := jsonfile.Parse("shinsoku.json", []byte(`{"cache": {"agreements": 2}, "cacheDir": ".cache/shk", "cacheMaxAge": "7d", "cacheMaxSize": "2gb", "tasks": {"t": {"command": "y"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cfg.Gates[0].Cache
+	if c.Dir != ".cache/shk" || c.MaxAge != 7*24*time.Hour || c.MaxSize != 2<<30 {
+		t.Fatalf("%+v", c)
+	}
+	data, err := jsonfile.Encode(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := jsonfile.Parse("shinsoku.json", data)
+	if err != nil || !reflect.DeepEqual(again.Gates[0].Cache, c) {
+		t.Fatalf("round trip: %v %+v", err, again.Gates[0].Cache)
+	}
+}
+
+func TestParseRefusesCacheLimitsWithoutACacheAndBadValues(t *testing.T) {
+	for name, file := range map[string]string{
+		"dir without cache": `{"cacheDir": "x", "tasks": {"t": {"command": "y"}}}`,
+		"bad age":           `{"cache": {"agreements": 1}, "cacheMaxAge": "soon", "tasks": {"t": {"command": "y"}}}`,
+		"bad size":          `{"cache": {"agreements": 1}, "cacheMaxSize": "lots", "tasks": {"t": {"command": "y"}}}`,
+	} {
+		if _, err := jsonfile.Parse("shinsoku.json", []byte(file)); !errors.Is(err, port.ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

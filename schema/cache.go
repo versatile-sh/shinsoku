@@ -17,6 +17,7 @@ const (
 // Verdicts of a cache check: the real run agreed, missed, disagreed once and not again, or proved nothing.
 const (
 	CacheReadWrite = "read-write"
+	CacheRead      = "read-only"
 	CacheWrite     = "write-only"
 
 	VerdictAgree    = "agree"

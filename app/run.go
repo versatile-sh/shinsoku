@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/versatile-sh/shinsoku/core/cache"
 	"github.com/versatile-sh/shinsoku/core/plan"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/tui/term"
@@ -31,6 +32,9 @@ type runOptions struct {
 	affected   bool
 	outputLogs string
 	envMode    string
+	cache      string
+	cacheDir   string
+	sources    cache.Sources
 	summarize  bool
 	label      string
 	allowDirty bool
@@ -70,6 +74,8 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	fs.BoolVar(&o.affected, "affected", false, "")
 	fs.StringVar(&o.outputLogs, "output-logs", logsFull, "")
 	fs.StringVar(&o.envMode, "env-mode", "", "")
+	fs.StringVar(&o.cache, "cache", "local:rw", "")
+	fs.StringVar(&o.cacheDir, "cache-dir", "", "")
 	fs.BoolVar(&o.summarize, "summarize", false, "")
 	fs.StringVar(&o.gate, "gate", "", "")
 	fs.StringVar(&o.label, "label", "", "")
@@ -86,6 +92,9 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	o.tasks = tasks
 	if o.jobs, err = concurrency(jobs, cpus); err != nil {
 		return runOptions{}, err
+	}
+	if o.sources, err = cache.ParseSources(o.cache); err != nil {
+		return runOptions{}, badUsage(err.Error() + " (use local and remote with rw, r, w or nothing, for example --cache=local:r)")
 	}
 	if o.dry != "" && o.asJSON {
 		o.dry = "json"
@@ -137,6 +146,9 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	}
 	if env, err = env.at(o.cwd); err != nil {
 		return err
+	}
+	if o.sources.Remote.Read || o.sources.Remote.Write {
+		fmt.Fprintln(stderr, "shinsoku: no remote cache is configured, so --cache remote is ignored")
 	}
 	cfg, err := loadConfig(env)
 	if err != nil {

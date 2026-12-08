@@ -5,11 +5,13 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/versatile-sh/shinsoku/core/cache"
 )
 
 func TestRunFlagsMapToOneSpec(t *testing.T) {
 	const cpus = 8
-	base := runOptions{jobs: 4, outputLogs: logsFull, executor: "local"}
+	base := runOptions{jobs: 4, outputLogs: logsFull, executor: "local", cache: "local:rw", sources: cache.DefaultSources}
 	with := func(edit func(*runOptions)) runOptions {
 		o := base
 		edit(&o)
@@ -38,6 +40,9 @@ func TestRunFlagsMapToOneSpec(t *testing.T) {
 		"continue=never":      {[]string{"--continue=never"}, with(func(o *runOptions) { o.failFast = true })},
 		"fail-fast alias":     {[]string{"--fail-fast"}, with(func(o *runOptions) { o.failFast = true })},
 		"only":                {[]string{"--only", "test"}, with(func(o *runOptions) { o.only, o.tasks = true, []string{"test"} })},
+		"cache read-only":     {[]string{"--cache=local:r"}, with(func(o *runOptions) { o.cache, o.sources = "local:r", cache.Sources{Local: cache.Access{Read: true}} })},
+		"cache off":           {[]string{"--cache="}, with(func(o *runOptions) { o.cache, o.sources = "", cache.Sources{} })},
+		"cache dir":           {[]string{"--cache-dir", "c"}, with(func(o *runOptions) { o.cacheDir = "c" })},
 		"output-logs":         {[]string{"--output-logs=errors-only"}, with(func(o *runOptions) { o.outputLogs = logsErrorsOnly })},
 		"output-logs none":    {[]string{"--output-logs", "none"}, with(func(o *runOptions) { o.outputLogs = logsNone })},
 		"summarize":           {[]string{"--summarize"}, with(func(o *runOptions) { o.summarize = true })},

@@ -41,6 +41,8 @@ var runCommand = command{
 		{[]string{"force"}, "", "read no cached result: every task runs; passing results are still stored"},
 		{[]string{"no-cache"}, "", "neither read nor store cached results"},
 		{[]string{"env-mode"}, "<loose|strict>", "loose (default) gives a task every variable and hashes all but those it passes through;\nstrict gives it only PATH, SHELL, SYSTEMROOT and the env and passThroughEnv it declares, and hashes the declared ones"},
+		{[]string{"cache"}, "<local:rw,remote:r>", "what the cache may do, per source: local and remote take rw, r, w or nothing (default local:rw);\n--cache= turns the cache off; no remote cache exists yet, so remote is ignored"},
+		cacheDirRunOption,
 		{[]string{"concurrency", "jobs"}, "<n|N%>", "tasks running at once (default half the CPUs); 1 runs one at a time"},
 		{[]string{"continue"}, "[=false]", "keep going after a failure, skipping only the tasks that need it (default true);\n--continue=false stops everything at the first failure"},
 		{[]string{"fail-fast"}, "", "same as --continue=false"},
@@ -242,3 +244,5 @@ func concurrency(text string, cpus int) (int, error) {
 func defaultConcurrency(cpus int) string {
 	return strconv.Itoa(max(1, cpus/2))
 }
+
+var cacheDirRunOption = option{[]string{"cache-dir"}, "<dir>", "keep cache entries in <dir> (relative to the project) instead of the user cache folder; runs that share a dir share entries"}
