@@ -19,6 +19,7 @@ import (
 	textreport "github.com/versatile-sh/shinsoku/report/text"
 	"github.com/versatile-sh/shinsoku/schema"
 	"github.com/versatile-sh/shinsoku/store/fs"
+	"github.com/versatile-sh/shinsoku/tui/term"
 )
 
 const defaultGate = "check"
@@ -105,6 +106,7 @@ type runSpec struct {
 	reuse      *reuse
 	logs       string
 	summarize  bool
+	ui         string
 }
 
 func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Writer) (schema.Report, port.RunDir, error) {
@@ -166,7 +168,13 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 			Run:      runner.run,
 			Split:    runner,
 		}
-		res := s.Execute(ctx, g, sched.Options{Jobs: jobs, Serial: spec.serial, FailFast: spec.failFast})
+		opts := sched.Options{Jobs: jobs, Serial: spec.serial, FailFast: spec.failFast}
+		var res sched.Result
+		if spec.ui == term.UITUI {
+			res = runInTerminal(ctx, env, s, g, opts, live, liveOut(spec.asJSON, stdout, stderr), term.Config{Color: useColor(env), RunPath: shown(dir.Path), LogPath: runner.log, Shown: shown})
+		} else {
+			res = s.Execute(ctx, g, opts)
+		}
 		report.Start, report.WallMS, report.Status = res.Start.UTC(), res.Wall.Milliseconds(), res.Status
 		runner.finish(res.Steps)
 		runner.collect.save(detail, shown)

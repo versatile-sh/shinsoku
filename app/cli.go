@@ -49,6 +49,7 @@ var runCommand = command{
 		{[]string{"fail-fast"}, "", "same as --continue=false"},
 		{[]string{"only"}, "", "run only the tasks named, not the tasks they depend on"},
 		{[]string{"output-logs"}, "<mode>", "live lines: full (start and end of every task), errors-only (tasks that did not pass), none"},
+		{[]string{"ui"}, "<tui|stream>", "what the run shows: tui, an interactive view of the tasks and their logs (default on a terminal), or stream, the start and\nend lines (default when stdout is not a terminal or CI is set); tui on a non-terminal falls back to stream with one warning;\nshinsoku.yml and shinsoku.json may set it as ui"},
 		{[]string{"summarize"}, "", "print the path of the run summary, report.json, which every run writes"},
 		gateOption,
 		{[]string{"label"}, "<text>", "text added to the run folder name"},

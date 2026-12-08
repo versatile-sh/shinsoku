@@ -62,9 +62,9 @@ Each feature has one state:
 
 | State | Features |
 |---|---|
-| **In `main` today** | Parallel tasks with `needs`, `locks` and per-task `TMPDIR`; run records; split `go test` steps with the completeness check; `compare`; `verify`; `init --from mise`; `isolate: worktree` |
+| **In `main` today** | Parallel tasks with `needs`, `locks` and per-task `TMPDIR`; run records; split `go test` steps with the completeness check; `compare`; `verify`; `init --from mise`; `isolate: worktree`; the interactive terminal view (`--ui=tui`) |
 | **Merged next** | `--affected`, the selectors and `shadow` with its trust ledger; the Turborepo-style command surface (`run [task...]`, `--filter`, `--dry`, `--continue`, `ls`, `plan`); `shinsoku.json` next to `shinsoku.yml` |
-| **Being wired** | Result cache and its trust, restore of a task's outputs, remote cache and its server, graph export, watch, prune, interactive terminal view |
+| **Being wired** | Result cache and its trust, restore of a task's outputs, remote cache and its server, graph export, watch, prune |
 
 "Merged next" is implemented and tested on the branch that lands next in `main`; its commands and flags are in `shinsoku --help` there. "Being wired" is not available yet: [Being wired](#being-wired) describes it, and its names may change.
 
@@ -182,8 +182,25 @@ Every command takes `--cwd <dir>` (run as if started there: read its configurati
 | `--serial` | The reference run: one task at a time, in file order, split tasks unsplit. Refuses `--affected` and `--filter` |
 | `--continue[=false]` | Default on: keep going after a failure so one run reports every failing task; tasks that depend on a failed one are skipped. `--continue=false` (also `never`, or `--fail-fast`) stops at the first failure. `dependencies-successful` is today's default; `always` is refused |
 | `--output-logs full\|errors-only\|none` | What the live lines print: everything (default), only failures, or only the final line. Logs on disk and the report are the same either way |
+| `--ui tui\|stream` | What the run shows. `tui` is the interactive view of the tasks and their logs (keys below this table); `stream` prints the start and end line of each task. The default is `tui` on a terminal, and `stream` when stdout or stdin is not a terminal or `CI` is set. `--ui=tui` where no terminal is available prints one warning line on stderr and runs as `stream`; so does `--json`. The exit code and the run record are the same in both. `shinsoku.yml` and `shinsoku.json` may set `ui` at the top level; the flag wins |
 | `--summarize` | Print the path of the run's `report.json` at the end |
 | `--label <text>`, `--allow-dirty`, `--keep-tmp`, `--json`, `--executor local` | Name the run; run isolated tasks on a dirty tree ([Isolation](#isolation)); keep the `TMPDIR` of failed tasks; print the report as JSON; the executor |
+
+**Terminal view.** With `--ui=tui` the run opens a full-screen view: the tasks with their state and time on the left, the log of the selected task beside it, and the shards of a split task under it. A run that passes closes the view and prints the summary; any other run keeps it open until `q`. Colour follows `NO_COLOR`. Keys:
+
+| Key | Does |
+|---|---|
+| up and down, `k` and `j` | Select a task; scroll the log when it has focus |
+| right, left, `l`, `h`, space | Expand or collapse a split task |
+| `enter`, `esc` | Move focus to the log, and back to the list |
+| `pgup`, `pgdn`, `home`, `end` | Scroll the log |
+| `f` | Follow the end of the log |
+| `/` | Filter the tasks by text; `enter` keeps the filter, `esc` clears it |
+| `e` | Show only failed tasks |
+| `o` | Show the path of the full log |
+| `c` | Cancel the run, after `y` |
+| `q`, `ctrl-c` | Quit; a running run is cancelled first |
+| `?` | Show the keys |
 
 The default gate is the only one in the file, or the one called `check`; `shinsoku.json` holds one gate, always called `check`. A run is named by its folder name or its path.
 
@@ -282,6 +299,7 @@ Both give the same plan: `shinsoku run --dry=json` prints identical output for t
 | `globalEnv` or `env` (top level) | An object of variables given to every task, as the gate's `env`. Write one, not both |
 | `globalDependencies` | Files that reach every task (`always`) |
 | `trust` | `{"agreements": N}`, as in `shinsoku.yml` |
+| `ui` | `"stream"` or `"tui"`, as `ui` in `shinsoku.yml` |
 | `dir`, `locks`, `isolate`, `timeout`, `split`, `select` | As in `shinsoku.yml`. Split and select options take a string, a list, a number or a boolean |
 | `outputs`, `cache` | Accepted and ignored: shinsoku keeps no task outputs |
 | `$schema` | Accepted and ignored |
@@ -326,6 +344,7 @@ gates:
 | Key | Meaning |
 |---|---|
 | `version` | Always `1` |
+| `ui` | Optional, at the top: `stream` or `tui`, the default of `--ui` ([Usage](#usage)) |
 | `gates` | Named gates; each has `steps`, a list run in file order when serial, an optional `env` given to every step under the step's own `env` (the step's value wins), and optionally `always` and `trust` ([Selection](#selection-and-how-it-earns-trust)) |
 | `id` | Unique in the gate: letters, digits, `.`, `_`, `:` and `-`. Names the log file |
 | `run` | One shell command, or a list run in order that stops at the first failure. Each runs with `sh -c` |
@@ -364,6 +383,7 @@ Every step gets its own empty `TMPDIR` outside the project, `<system temp>/shins
 | `--concurrency <n\|N%>` | A count or a percentage of the CPUs, default half of them; `--jobs` is an alias |
 | `--continue` | On by default: a failure skips only the tasks that need it. `--continue=false` or `--fail-fast` stops at the first failure |
 | `--output-logs` | `full`, `errors-only`, `none` |
+| `--ui tui\|stream` | `--ui stream` and `--ui tui`, as Turborepo; `tui` is the default on a terminal |
 | `--summarize`, `--cwd` | `--summarize` prints the path of the run's `report.json`; `--cwd <dir>` runs as if started in `<dir>` |
 | `turbo ls` | `shinsoku ls`; `--packages` adds the Go packages of each `go test` task |
 
@@ -409,7 +429,6 @@ Not available yet. The names of commands, options and variables below may change
 | **Graph** | The task graph, and on request the Go packages with their import edges, as Graphviz DOT, Mermaid or JSON. |
 | **Watch** | Rerun the tasks a file change reaches: a 200 ms debounce, git-ignored files and declared outputs ignored, a configuration that fails to reload keeps the previous one. |
 | **Prune** | Write the smallest part of a repository that named Go tasks need, for a container build whose module layer is cached apart from the sources. |
-| **Terminal view** | An interactive view of the tasks of a run and their logs. Keys: up and down or `k` and `j` select, `enter` and `esc` move between the list and the log, `/` filters by text, `e` shows only failed tasks, `o` shows the path of the full log, `c` cancels the run after `y`, `q` quits, `?` shows the keys. |
 
 Once the remote cache is in, shinsoku can make network calls when you configure it. Today it makes none.
 
