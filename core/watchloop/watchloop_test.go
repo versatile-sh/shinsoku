@@ -9,23 +9,33 @@ import (
 	"time"
 
 	"github.com/versatile-sh/shinsoku/core/watchloop"
+	"github.com/versatile-sh/shinsoku/port"
 )
 
 var t0 = time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 
 func at(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
 
-func selectByDir(paths []string) []string {
-	var out []string
+func selectByDir(paths []string) map[string][]string {
+	out := map[string][]string{}
 	for _, p := range paths {
 		switch {
 		case strings.HasPrefix(p, "api/"):
-			out = append(out, "api")
+			out["api"] = nil
 		case strings.HasPrefix(p, "web/"):
-			out = append(out, "web")
+			out["web"] = nil
 		case strings.HasPrefix(p, "lib/"):
-			out = append(out, "api", "web")
+			out["api"], out["web"] = nil, nil
 		}
+	}
+	return out
+}
+
+func selectSteps(paths []string) map[string][]string {
+	out := map[string][]string{}
+	for _, p := range paths {
+		pkg, _, _ := strings.Cut(p, "/")
+		out["api"] = append(out["api"], pkg+"#build")
 	}
 	return out
 }
@@ -215,5 +225,112 @@ func TestNewRefusesNoTasks(t *testing.T) {
 	cfg.Tasks = nil
 	if _, err := watchloop.New(cfg); err == nil {
 		t.Fatal("New accepted a session with no task")
+	}
+}
+
+func TestARerunCarriesOnlyTheStepsTheChangeReaches(t *testing.T) {
+	cfg := config()
+	cfg.Select = selectSteps
+	s := begin(t, cfg)
+	s.loop.Handle(watchloop.Changed{Paths: []string{"ui/a.ts"}, At: at(0)})
+	s.expect(s.loop.Handle(watchloop.Tick{At: at(200)}), watchloop.Start{Task: "api", Run: 3, Reason: "ui/a.ts changed", Steps: []string{"ui#build"}})
+}
+
+func TestARestartAfterACancelKeepsTheStepsOfTheCancelledRun(t *testing.T) {
+	cfg := config()
+	cfg.Select = selectSteps
+	s := begin(t, cfg)
+	s.loop.Handle(watchloop.Changed{Paths: []string{"ui/a.ts"}, At: at(0)})
+	s.loop.Handle(watchloop.Tick{At: at(200)})
+	s.loop.Handle(watchloop.Changed{Paths: []string{"web/b.ts"}, At: at(300)})
+	s.expect(s.loop.Handle(watchloop.Tick{At: at(500)}), watchloop.Cancel{Task: "api", Run: 3})
+	s.loop.Handle(watchloop.Changed{Paths: []string{"db/c.ts"}, At: at(550)})
+	s.expect(s.loop.Handle(watchloop.Tick{At: at(750)}))
+	s.expect(s.loop.Handle(watchloop.Finished{Task: "api", Run: 3}),
+		watchloop.Start{Task: "api", Run: 4, Reason: "db/c.ts changed", Steps: []string{"db#build", "ui#build", "web#build"}})
+}
+
+func TestARestartOfAWholeRunStaysWhole(t *testing.T) {
+	cfg := config()
+	cfg.Select = selectSteps
+	l, err := watchloop.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &session{t: t, loop: l}
+	l.Begin()
+	l.Handle(watchloop.Changed{Paths: []string{"ui/a.ts"}, At: at(0)})
+	s.expect(l.Handle(watchloop.Tick{At: at(200)}), watchloop.Cancel{Task: "api", Run: 1})
+	got := l.Handle(watchloop.Finished{Task: "api", Run: 1})
+	if st, ok := got[0].(watchloop.Start); !ok || st.Steps != nil {
+		t.Fatalf("%#v, want a whole restart: the cancelled first run had not finished every step", got)
+	}
+}
+
+func TestUnchangedContentDoesNotRerun(t *testing.T) {
+	cfg := config()
+	cfg.Unchanged = func(paths []string) []string {
+		return slices.DeleteFunc(slices.Clone(paths), func(p string) bool { return p != "api/same.go" })
+	}
+	s := begin(t, cfg)
+	s.loop.Handle(watchloop.Changed{Paths: []string{"api/same.go"}, At: at(0)})
+	s.expect(s.loop.Handle(watchloop.Tick{At: at(200)}))
+	s.loop.Handle(watchloop.Changed{Paths: []string{"api/same.go", "web/x.ts"}, At: at(300)})
+	s.expect(s.loop.Handle(watchloop.Tick{At: at(500)}), watchloop.Start{Task: "web", Run: 3, Reason: "web/x.ts changed"})
+}
+
+func TestASameContentRevertWhileARunReadsThePathRestartsIt(t *testing.T) {
+	cfg := config()
+	cfg.Unchanged = func(paths []string) []string { return slices.Clone(paths) }
+	cfg.Reads = func(task, p string) bool { return task == "api" && strings.HasPrefix(p, "api/") }
+	idle := begin(t, cfg)
+	idle.loop.Handle(watchloop.Changed{Paths: []string{"api/a.go"}, At: at(0)})
+	idle.expect(idle.loop.Handle(watchloop.Tick{At: at(200)}))
+	l, err := watchloop.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Begin()
+	l.Handle(watchloop.Changed{Paths: []string{"api/a.go", "web/x.ts"}, At: at(0)})
+	got := l.Handle(watchloop.Tick{At: at(200)})
+	if want := []watchloop.Action{watchloop.Cancel{Task: "api", Run: 1}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("%#v, want only api restarted: it runs and may have read api/a.go between the edit and the revert", got)
+	}
+}
+
+func TestAFailedTaskRerunsWholeUntilItPasses(t *testing.T) {
+	cfg := config()
+	cfg.Select = selectSteps
+	s := begin(t, cfg)
+	s.loop.Handle(watchloop.Changed{Paths: []string{"ui/a.ts"}, At: at(0)})
+	s.loop.Handle(watchloop.Tick{At: at(200)})
+	s.expect(s.loop.Handle(watchloop.Finished{Task: "api", Run: 3, Failed: true}))
+	s.loop.Handle(watchloop.Changed{Paths: []string{"web/b.ts"}, At: at(300)})
+	s.expect(s.loop.Handle(watchloop.Tick{At: at(500)}), watchloop.Start{Task: "api", Run: 4, Reason: "web/b.ts changed"})
+	s.expect(s.loop.Handle(watchloop.Finished{Task: "api", Run: 4}))
+	s.loop.Handle(watchloop.Changed{Paths: []string{"web/c.ts"}, At: at(600)})
+	s.expect(s.loop.Handle(watchloop.Tick{At: at(800)}), watchloop.Start{Task: "api", Run: 5, Reason: "web/c.ts changed", Steps: []string{"web#build"}})
+}
+
+func TestAChangeDuringAReloadWaitsForTheReloadedConfig(t *testing.T) {
+	s := begin(t, config())
+	s.loop.Handle(watchloop.Changed{Paths: []string{"shinsoku.yml"}, At: at(0)})
+	s.loop.Handle(watchloop.Tick{At: at(200)})
+	s.loop.Handle(watchloop.Changed{Paths: []string{"api/a.go"}, At: at(250)})
+	s.expect(s.loop.Handle(watchloop.Tick{At: at(450)}), watchloop.Wake{At: at(650)})
+	got := s.loop.Handle(watchloop.Reloaded{Config: config()})
+	if want := []string{"api", "web"}; !slices.Equal(starts(got), want) {
+		t.Fatalf("started %v, want %v", starts(got), want)
+	}
+}
+
+func TestALostChangeReloadsAndRerunsEverything(t *testing.T) {
+	s := begin(t, config())
+	s.loop.Handle(watchloop.Changed{Paths: []string{port.Lost}, At: at(0)})
+	s.expect(s.loop.Handle(watchloop.Tick{At: at(200)}),
+		watchloop.Note{Text: "the watcher may have missed a change: reloading the config"}, watchloop.Reload{Reason: "the watcher may have missed a change"})
+	got := s.loop.Handle(watchloop.Reloaded{Config: config()})
+	if want := []string{"api", "web"}; !slices.Equal(starts(got), want) {
+		t.Fatalf("started %v, want %v", starts(got), want)
 	}
 }
