@@ -65,7 +65,7 @@ jobs:
           key: lint-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
 
   test:
-    if: github.event_name == 'pull_request'
+    if: github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -89,13 +89,15 @@ jobs:
             test-${{ runner.os }}-${{ steps.go.outputs.go-version }}-
       - id: vtc
         uses: ./.github/actions/vtc
-      - name: The tests the change reaches, by vtc
+      - name: The tests the change reaches on a pull request, every test otherwise, by vtc
         env:
           VTC: ${{ steps.vtc.outputs.bin }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          "$VTC" plan --gate pr --affected --force-selection --base "$BASE_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
-          "$VTC" run --gate pr --affected --force-selection --base "$BASE_SHA" --ui stream
+          scope=(--all)
+          [ -z "$BASE_SHA" ] || scope=(--affected --force-selection --base "$BASE_SHA")
+          "$VTC" plan --gate pr "${scope[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          "$VTC" run --gate pr "${scope[@]}" --ui stream
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -103,9 +105,16 @@ jobs:
           path: .shinsoku/runs
           include-hidden-files: true
           retention-days: 7
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: test-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
 
   race:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'race')
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || contains(github.event.pull_request.labels.*.name, 'race')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -141,13 +150,6 @@ jobs:
           path: .shinsoku/runs
           include-hidden-files: true
           retention-days: 7
-      - if: github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: race-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
 
   portability:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || contains(github.event.pull_request.labels.*.name, 'portability')
