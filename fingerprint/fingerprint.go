@@ -369,7 +369,11 @@ func (t Tree) file(rel string) (cache.File, error) {
 }
 
 func (t Tree) inside(p string) bool {
-	rel, err := filepath.Rel(t.Memo.real(t.Root), p)
+	return within(t.Memo.real(t.Root), p)
+}
+
+func within(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
@@ -490,7 +494,7 @@ func (t Tree) Go(dir string, pkgs []golist.Package) ([]cache.File, []string, err
 				}
 			}
 		}
-		if !t.inside(d) || d == filepath.Clean(t.Root) || d == filepath.Dir(d) {
+		if !(within(t.Root, d) || t.inside(t.Memo.real(d))) || d == filepath.Clean(t.Root) || d == filepath.Dir(d) {
 			break
 		}
 	}

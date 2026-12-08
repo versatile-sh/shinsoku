@@ -120,6 +120,23 @@ func TestGoHashesLocalPackagesTestdataAndModuleFilesAndNamesVersionedModules(t *
 	}
 }
 
+func TestGoFindsTheModuleFilesAboveTheTaskWhenTheRootIsASymlink(t *testing.T) {
+	target := t.TempDir()
+	write(t, target, map[string]string{"go.mod": "module m\n", "go.sum": "", "a/a.go": "package a"})
+	root := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(target, root); err != nil {
+		t.Fatal(err)
+	}
+	pkgs := []golist.Package{{ImportPath: "m/a", Dir: filepath.Join(target, "a"), GoFiles: []string{"a.go"}, Module: &golist.Module{Main: true, GoMod: filepath.Join(target, "go.mod")}}}
+	files, _, err := fingerprint.Tree{Root: root}.Go("a", pkgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a/a.go", "go.mod", "go.sum"}; !slices.Equal(paths(files), want) {
+		t.Fatalf("files %v, want %v", paths(files), want)
+	}
+}
+
 func TestInheritedDropsWhatTheStepSetsTheVolatileAndTheIgnored(t *testing.T) {
 	environ := []string{"PATH=/bin", "TERM=xterm", "TERM_PROGRAM=x", "SHLVL=2", "CI_RUN=42", "GOFLAGS=-tags=x", "STEP=outer", "INJECT_FAIL=1"}
 	got := fingerprint.Inherited(environ, map[string]string{"STEP": "inner"}, []string{"CI_*"})

@@ -84,6 +84,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Fixed
 
+- `prune` and the Go fingerprint accept a root reached through a symlink (for example `/var` on macOS): `prune` no longer calls every module outside the root, and the cache key of a Go task keeps the `go.sum` and other module files above the task folder.
 - `shinsoku cache serve` deletes the temporary files an earlier run left and counts its store when it starts, not at the first upload; two spellings of one folder in one process share one total; and concurrent uploads of one hash credit the artifact they replace once, so they cannot pass `--max-store` by its size.
 - shinsoku builds for macOS again: the file stamps of the hash cache read `Mtimespec` and `Ctimespec` there, and the native git status scan stays Linux only. On Windows it builds and `run` fails every step with "local execution needs a Unix system". The check builds and vets every package for Linux, macOS and Windows.
 - `--affected` reads the lockfile and the `package.json` files of a revision with one `git cat-file --batch` process instead of several per file, and a cancelled run returns the cancellation instead of selecting every package.
