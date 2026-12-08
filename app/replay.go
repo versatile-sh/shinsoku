@@ -28,7 +28,7 @@ type recording struct {
 }
 
 func startRecording(env Env, o runOptions) *recording {
-	if env.Session == nil || o.dry != "" || o.graph || o.asJSON || o.cwd != "" || env.Dir != env.Session.Root() {
+	if !env.Session.Quiet() || o.dry != "" || o.graph || o.asJSON || o.cwd != "" || env.Dir != env.Session.Root() {
 		return nil
 	}
 	files, ok := gitrepo.Outside(env.Dir, env.Environ)

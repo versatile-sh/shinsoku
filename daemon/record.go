@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/versatile-sh/shinsoku/port"
@@ -21,6 +23,7 @@ import (
 const (
 	recordSchema = 1
 	maxRecords   = 32
+	posSuffix    = ".pos"
 )
 
 // Stamp is the stat of one file a replay depends on; a missing file has Exists false.
@@ -103,6 +106,7 @@ func writeRecord(path string, r Record, fresh bool) error {
 		return err
 	}
 	if fresh {
+		_ = os.Remove(path + posSuffix)
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 			return err
 		}
@@ -130,27 +134,71 @@ func prune(dir, keep string) {
 	}
 	var all []aged
 	for _, e := range entries {
-		if info, err := e.Info(); err == nil && e.Name() != keep {
+		if info, err := e.Info(); err == nil && e.Name() != keep && !strings.HasSuffix(e.Name(), posSuffix) {
 			all = append(all, aged{e.Name(), info.ModTime()})
 		}
 	}
 	slices.SortFunc(all, func(a, b aged) int { return a.at.Compare(b.at) })
 	for _, a := range all[:max(0, len(all)-maxRecords+1)] {
 		_ = os.Remove(filepath.Join(dir, a.name))
+		_ = os.Remove(filepath.Join(dir, a.name+posSuffix))
 	}
 }
 
-func (r Record) fresh() bool {
+func (r Record) fresh(path string) (int64, bool) {
 	for _, s := range r.Stamps {
 		if StampOf(s.Path) != s {
-			return false
+			return 0, false
 		}
 	}
 	st := StampOf(r.Ledger)
-	return st.Exists && st.Size == r.LedgerSize
+	from := r.position(path)
+	if !st.Exists || st.Size < from || !servedOnly(r.Ledger, from, st.Size) {
+		return 0, false
+	}
+	return st.Size, true
 }
 
-func (r Record) replay(path, root string, clock port.Clock, stdout io.Writer) (int, error) {
+func (r Record) position(path string) int64 {
+	data, err := os.ReadFile(filepath.Clean(path + posSuffix))
+	if err != nil {
+		return r.LedgerSize
+	}
+	n, err := strconv.ParseInt(string(data), 10, 64)
+	if err != nil || n < r.LedgerSize {
+		return r.LedgerSize
+	}
+	return n
+}
+
+func servedOnly(ledger string, from, to int64) bool {
+	if from == to {
+		return true
+	}
+	f, err := os.Open(filepath.Clean(ledger))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	buf := make([]byte, to-from)
+	if _, err := f.ReadAt(buf, from); err != nil {
+		return false
+	}
+	if buf[len(buf)-1] != '\n' {
+		return false
+	}
+	for line := range bytes.SplitSeq(buf[:len(buf)-1], []byte{'\n'}) {
+		var c struct {
+			Verdict string `json:"verdict"`
+		}
+		if json.Unmarshal(line, &c) != nil || c.Verdict != schema.CacheServed {
+			return false
+		}
+	}
+	return true
+}
+
+func (r Record) replay(path, root string, end int64, clock port.Clock, stdout io.Writer) (int, error) {
 	now := clock()
 	store := fs.Store{Root: filepath.Join(root, ".shinsoku", "runs")}
 	dir, err := store.Create(now.UTC().Format("20060102T150405Z") + r.Suffix)
@@ -180,15 +228,15 @@ func (r Record) replay(path, root string, clock port.Clock, stdout io.Writer) (i
 		}
 		lines = append(append(lines, line...), '\n')
 	}
-	own, err := appendLedger(r.Ledger, r.LedgerSize, lines)
+	own, err := appendLedger(r.Ledger, end, lines)
 	if err != nil {
 		return 0, err
 	}
 	if own {
-		r.LedgerSize += int64(len(lines))
-		_ = writeRecord(path, r, false)
+		_ = os.WriteFile(path+posSuffix, strconv.AppendInt(nil, end+int64(len(lines)), 10), 0o600)
 	} else {
 		_ = os.Remove(path)
+		_ = os.Remove(path + posSuffix)
 	}
 	_, err = stdout.Write(bytes.ReplaceAll(r.Stdout, []byte(r.Name), []byte(dir.Name)))
 	return r.Exit, err

@@ -452,3 +452,47 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+func TestAServedRunOfAnotherProcessDoesNotEndTheReplay(t *testing.T) {
+	f := newFixture(t, gateYML)
+	f.warm()
+	f.full()
+	if r := f.run(); !r.replayed {
+		t.Fatalf("a full run that only served ended the replay:\n%s", r.out)
+	}
+	f.full()
+	f.full()
+	r := f.run()
+	if !r.replayed {
+		t.Fatalf("not replayed after more full runs:\n%s", r.out)
+	}
+	if got, want := ledgerLines(t, f)%2, 0; got != want {
+		t.Fatalf("the ledger holds a torn line count")
+	}
+}
+
+func TestAReplayDoesNotRewriteItsRecord(t *testing.T) {
+	f := newFixture(t, gateYML)
+	f.warm()
+	dir := filepath.Join(f.root, ".shinsoku", "cache", "replay")
+	entries, err := os.ReadDir(dir)
+	must(t, err)
+	var path string
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".json") {
+			path = filepath.Join(dir, e.Name())
+		}
+	}
+	before, err := os.Stat(path)
+	must(t, err)
+	for range 3 {
+		if r := f.run(); !r.replayed {
+			t.Fatalf("not replayed:\n%s", r.out)
+		}
+	}
+	after, err := os.Stat(path)
+	must(t, err)
+	if !os.SameFile(before, after) || !after.ModTime().Equal(before.ModTime()) {
+		t.Fatal("the record was rewritten by a replay")
+	}
+}
