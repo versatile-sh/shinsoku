@@ -11,6 +11,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Added
 
+- `inputs` entries `{"mode": "jit", "globs": [...]}` in `shinsoku.json` and `turbo.json`: the files are hashed when the task starts, after its needs ended, and the task and its dependents are `deferred` in the plan (`--dry=json` shows no key and the reason). `mode: "dependencyOutputs"` is refused for now.
 - `run --profile[=name]` and `--anon-profile[=name]` write `<name>.json` (Chrome trace events: hash, cache read, execute and cache write per task) and `<name>.md` (a table of the same times); the anonymous form names tasks `task-1`, `task-2`.
 - `graph --format=svg|html` and `run --graph=<file>.svg|.html` draw the task graph without Graphviz; the HTML page embeds the drawing and fetches nothing.
 - `shinsoku <task...>` is short for `shinsoku run <task...>` when the first word is not a command; a word that is neither names the commands and the tasks. `run <task...> -- <args>` appends the arguments, shell-quoted, to the command of each named task (after `--` for a package script run by npm), not of the tasks it needs, and they change that task's cache key. `-F` is short for `--filter` on `run`, `ls`, `graph`, `query`, `boundaries` and `prune`.

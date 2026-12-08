@@ -156,7 +156,7 @@ func goOptions(s port.Step) ([]string, string) {
 }
 
 func sourced(s port.Step) bool {
-	return len(s.Inputs) > 0 || s.DefaultInputs || usesGo(s)
+	return len(s.Inputs) > 0 || s.DefaultInputs || usesGo(s) || len(s.Deferred) > 0
 }
 
 func (k *keyer) alwaysGlobs() []string {
@@ -183,6 +183,9 @@ func (k *keyer) ingredients(ctx context.Context, def port.Step, command, units [
 	var err error
 	if in.Inputs, err = k.inputFiles(ctx, tree, def); err != nil {
 		return in, fmt.Errorf("inputs: %w", err)
+	}
+	if in.Inputs, err = withDeferred(tree, def, in.Inputs); err != nil {
+		return in, fmt.Errorf("jit inputs: %w", err)
 	}
 	if in.Always, err = k.alwaysFiles(tree); err != nil {
 		return in, fmt.Errorf("always: %w", err)
@@ -215,6 +218,30 @@ func (k *keyer) ingredients(ctx context.Context, def port.Step, command, units [
 	}
 	in.External = ext
 	return in, nil
+}
+
+func withDeferred(tree fingerprint.Tree, def port.Step, files []cache.File) ([]cache.File, error) {
+	if len(def.Deferred) == 0 {
+		return files, nil
+	}
+	seen := map[string]bool{}
+	for _, f := range files {
+		seen[f.Path] = true
+	}
+	for _, d := range def.Deferred {
+		more, err := tree.Files(d.Globs)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range more {
+			if !seen[f.Path] {
+				seen[f.Path] = true
+				files = append(files, f)
+			}
+		}
+	}
+	slices.SortFunc(files, func(a, b cache.File) int { return strings.Compare(a.Path, b.Path) })
+	return files, nil
 }
 
 func (k *keyer) alwaysFiles(tree fingerprint.Tree) ([]cache.File, error) {
@@ -590,7 +617,11 @@ func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate,
 	}
 	for _, s := range order {
 		def := k.original(s.ID)
-		kd := cache.Keyed{Streak: p.streaks[s.ID], Undeclared: len(def.Inputs) == 0 && !def.DefaultInputs, NeedsFiles: len(def.Outputs) > 0, Reason: cache.Uncacheable(k.spec.full, def, sourced(def), p.keyed)}
+		kd := keyedOf(def, p.streaks[s.ID])
+		kd.Reason = cache.Uncacheable(k.spec.full, def, sourced(def), p.keyed)
+		if why := cache.Deferral(def, p.keyed); kd.Reason == "" && why != "" {
+			kd.Deferred, kd.Reason = true, why
+		}
 		if kd.Reason == "" {
 			began := k.spec.prof.begin()
 			in, err := k.ingredients(ctx, def, s.Run, nil, needKeys(def, p.keyed))
@@ -604,25 +635,34 @@ func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate,
 			}
 		}
 		if kd.Key != "" && !writeOnly && k.spec.mode.Read {
-			e, hit, err := store.Get(kd.Key)
-			if err != nil {
-				fmt.Fprintf(warn, "cache    %s  the entry cannot be read, so it is a miss: %v\n", s.ID, err)
-				if k.spec.save {
-					_, _ = store.Delete(kd.Key)
-				}
-			}
-			if hit && (e.Version != port.CacheEntryVersion || (e.Remote && e.Step != s.ID)) {
-				hit = false
-			}
-			if hit {
-				kd.Hit, kd.EntryTree, kd.Unverified, p.entries[s.ID] = true, e.Tree, !e.TrustedUnder(k.spec.keyID()), e
-				_, canRestore := store.(port.Artifacts)
-				kd.Restorable = e.Restores && canRestore
+			if e, hit := lookup(store, k.spec, s.ID, &kd, warn); hit {
+				p.entries[s.ID] = e
 			}
 		}
 		p.keyed[s.ID] = kd
 	}
 	return p, nil
+}
+
+func keyedOf(def port.Step, streak int) cache.Keyed {
+	return cache.Keyed{Streak: streak, Undeclared: len(def.Inputs) == 0 && !def.DefaultInputs && len(def.Deferred) == 0, NeedsFiles: len(def.Outputs) > 0}
+}
+
+func lookup(store port.Cache, spec *cacheSpec, id string, kd *cache.Keyed, warn io.Writer) (port.CacheEntry, bool) {
+	e, hit, err := store.Get(kd.Key)
+	if err != nil {
+		fmt.Fprintf(warn, "cache    %s  the entry cannot be read, so it is a miss: %v\n", id, err)
+		if spec.save {
+			_, _ = store.Delete(kd.Key)
+		}
+	}
+	if !hit || e.Version != port.CacheEntryVersion || (e.Remote && e.Step != id) {
+		return port.CacheEntry{}, false
+	}
+	kd.Hit, kd.EntryTree, kd.Unverified = true, e.Tree, !e.TrustedUnder(spec.keyID())
+	_, canRestore := store.(port.Artifacts)
+	kd.Restorable = e.Restores && canRestore
+	return e, true
 }
 
 func needKeys(def port.Step, keyed map[string]cache.Keyed) []cache.Need {
@@ -745,6 +785,9 @@ func (rc *resultCache) decide(ctx context.Context, step port.Step) *part {
 	kd := rc.pre.keyed[logicalID]
 	pt := &part{logical: logicalID, streak: kd.Streak, start: rc.env.Now()}
 	def := rc.keyer.original(logicalID)
+	if kd.Deferred {
+		return rc.decideLate(ctx, step, def, pt)
+	}
 	if kd.Key == "" {
 		pt.decision, pt.reason = schema.CacheUncacheable, kd.Reason
 		return pt
@@ -765,6 +808,41 @@ func (rc *resultCache) decide(ctx context.Context, step port.Step) *part {
 				pt.decision, pt.reason = schema.CacheShadow, "the hit is not used: "+pt.noStore
 			}
 		}
+	}
+	return pt
+}
+
+func (rc *resultCache) decideLate(ctx context.Context, step, def port.Step, pt *part) *part {
+	needs := make([]cache.Need, 0, len(def.Needs))
+	rc.mu.Lock()
+	for _, n := range def.Needs {
+		key := rc.pre.keyed[n].Key
+		if p, ok := rc.parts[n]; ok {
+			key = p.key
+		}
+		needs = append(needs, cache.Need{ID: n, Key: key})
+	}
+	rc.mu.Unlock()
+	for _, n := range needs {
+		if n.Key == "" {
+			pt.decision, pt.reason = schema.CacheUncacheable, fmt.Sprintf("it needs %s, which has no key", n.ID)
+			return pt
+		}
+	}
+	in, err := rc.keyer.ingredients(ctx, def, step.Run, nil, needs)
+	if err != nil {
+		pt.decision, pt.reason = schema.CacheUncacheable, "cannot be hashed: "+err.Error()
+		return pt
+	}
+	late := keyedOf(def, pt.streak)
+	late.Key = cache.Key(in)
+	pt.key, pt.describe = late.Key, cache.Describe(in)
+	if rc.spec.mode.Read {
+		pt.entry, pt.hit = lookup(rc.store, rc.spec, step.ID, &late, rc.live)
+	}
+	pt.decision, pt.reason = cache.Use(late, rc.spec.mode)
+	if pt.decision != schema.CacheServed {
+		rc.snapshot(def, pt)
 	}
 	return pt
 }
