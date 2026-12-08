@@ -10,23 +10,37 @@ import (
 	"github.com/versatile-sh/shinsoku/port"
 )
 
-// Expand turns each Script step of g into one step per workspace package with that script, named package#task,
-// run by the package manager in the package directory; its inputs and outputs are globs of the package.
+// Expand turns each Script step into package#task steps, run by the package manager in the package directory; needs
+// are same-package tasks, ^task or package#task, and a package without the script passes on what its needs reach.
 func Expand(g port.Gate, w port.Workspace) (port.Gate, error) {
-	scripts := map[string]bool{}
+	x := expander{g: g, w: w, templates: map[string]port.Step{}, commands: map[string]bool{}, pkgs: map[string]port.Package{}, memo: map[string][]string{}}
 	for _, s := range g.Steps {
 		if s.Script {
-			scripts[s.ID] = true
+			x.templates[s.ID] = s
+		} else {
+			x.commands[s.ID] = true
 		}
 	}
-	if len(scripts) == 0 {
+	for _, p := range w.Packages {
+		x.pkgs[p.Name] = p
+	}
+	if len(x.templates) == 0 {
+		for _, s := range g.Steps {
+			if i := slices.IndexFunc(s.Needs, WorkspaceNeed); i >= 0 {
+				return port.Gate{}, invalid(g.Name, s.ID, fmt.Sprintf("needs %q, a task of a workspace package, and no task of this file runs a package script", s.Needs[i]), "leave out command on the task the need names, or name a task of this file")
+			}
+		}
 		return g, nil
 	}
 	out := g
 	out.Steps = nil
 	for _, s := range g.Steps {
 		if !s.Script {
-			s.Needs = expandNeeds(s.Needs, scripts, w, nil)
+			needs, err := x.needs(s, nil)
+			if err != nil {
+				return port.Gate{}, err
+			}
+			s.Needs = needs
 			out.Steps = append(out.Steps, s)
 			continue
 		}
@@ -34,11 +48,31 @@ func Expand(g port.Gate, w port.Workspace) (port.Gate, error) {
 			if _, ok := p.Scripts[s.ID]; !ok {
 				continue
 			}
-			out.Steps = append(out.Steps, packageStep(s, p, w.Manager, scripts))
+			t, err := x.packageStep(s, p)
+			if err != nil {
+				return port.Gate{}, err
+			}
+			out.Steps = append(out.Steps, t)
 		}
 	}
+	out.Tasks = map[string][]string{}
+	for task := range x.templates {
+		var ids []string
+		for _, p := range w.Packages {
+			n, err := x.node(p.Name, task)
+			if err != nil {
+				return port.Gate{}, err
+			}
+			for _, id := range n {
+				if !slices.Contains(ids, id) {
+					ids = append(ids, id)
+				}
+			}
+		}
+		out.Tasks[task] = ids
+	}
 	if len(out.Steps) == 0 {
-		return port.Gate{}, invalid(g.Name, "", "has no workspace package with a script named "+strings.Join(slices.Sorted(maps.Keys(scripts)), " or "), "add the script to a package.json, or give the task a command")
+		return port.Gate{}, invalid(g.Name, "", "has no workspace package with a script named "+strings.Join(slices.Sorted(maps.Keys(x.templates)), " or "), "add the script to a package.json, or give the task a command")
 	}
 	if err := Validate(out); err != nil {
 		return port.Gate{}, err
@@ -46,40 +80,120 @@ func Expand(g port.Gate, w port.Workspace) (port.Gate, error) {
 	return out, nil
 }
 
-func packageStep(s port.Step, p port.Package, manager string, scripts map[string]bool) port.Step {
+// WorkspaceNeed reports whether a need names a task of a workspace package: ^task or package#task.
+func WorkspaceNeed(n string) bool {
+	return strings.HasPrefix(n, "^") || strings.Contains(n, "#")
+}
+
+type expander struct {
+	g         port.Gate
+	w         port.Workspace
+	templates map[string]port.Step
+	commands  map[string]bool
+	pkgs      map[string]port.Package
+	memo      map[string][]string
+	visiting  []string
+}
+
+func (x *expander) packageStep(s port.Step, p port.Package) (port.Step, error) {
 	t := s
 	t.ID = p.Name + "#" + s.ID
 	t.Script = false
 	t.Package = p.Name
 	t.Dir = path.Join(p.Dir, s.Dir)
-	t.Run = []string{runScript(manager, s.ID)}
-	t.Needs = expandNeeds(s.Needs, scripts, port.Workspace{}, &p)
+	t.Run = []string{runScript(x.w.Manager, s.ID)}
 	t.Inputs = inPackage(p.Dir, s.Inputs)
 	if s.OutputsSet {
 		t.Outputs = inPackage(p.Dir, s.Outputs)
 	}
-	return t
+	needs, err := x.needs(s, &p)
+	t.Needs = needs
+	return t, err
 }
 
-func expandNeeds(needs []string, scripts map[string]bool, w port.Workspace, own *port.Package) []string {
+func (x *expander) needs(s port.Step, own *port.Package) ([]string, error) {
 	var out []string
-	for _, n := range needs {
-		switch {
-		case !scripts[n]:
-			out = append(out, n)
-		case own != nil:
-			if _, ok := own.Scripts[n]; ok {
-				out = append(out, own.Name+"#"+n)
-			}
-		default:
-			for _, p := range w.Packages {
-				if _, ok := p.Scripts[n]; ok {
-					out = append(out, p.Name+"#"+n)
-				}
+	for _, n := range s.Needs {
+		ids, err := x.need(s.ID, n, own)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			if !slices.Contains(out, id) {
+				out = append(out, id)
 			}
 		}
 	}
-	return out
+	return out, nil
+}
+
+func (x *expander) need(from, n string, own *port.Package) ([]string, error) {
+	fail := func(problem, fix string) ([]string, error) {
+		return nil, invalid(x.g.Name, from, fmt.Sprintf("needs %q, %s", n, problem), fix)
+	}
+	switch {
+	case strings.HasPrefix(n, "^"):
+		task := n[1:]
+		if _, ok := x.templates[task]; !ok {
+			return fail(fmt.Sprintf("and %q is not a task without command, which every package runs", task), "name a task of this file that has no command")
+		}
+		if own == nil {
+			return fail("and a task with a command belongs to no package, so it has no dependencies", "name the task without ^, or a package#task")
+		}
+		var out []string
+		for _, d := range own.Deps {
+			ids, err := x.node(d, task)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, ids...)
+		}
+		return out, nil
+	case strings.Contains(n, "#"):
+		pkg, task, _ := strings.Cut(n, "#")
+		if _, ok := x.pkgs[pkg]; !ok {
+			return fail(fmt.Sprintf("and no workspace package is named %q", pkg), "use the name field of a workspace package.json")
+		}
+		if _, ok := x.templates[task]; !ok {
+			return fail(fmt.Sprintf("and %q is not a task without command, which every package runs", task), "name a task of this file that has no command")
+		}
+		return x.node(pkg, task)
+	case x.commands[n]:
+		return []string{n}, nil
+	case own != nil:
+		return x.node(own.Name, n)
+	}
+	var out []string
+	for _, p := range x.w.Packages {
+		ids, err := x.node(p.Name, n)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ids...)
+	}
+	return out, nil
+}
+
+func (x *expander) node(pkg, task string) ([]string, error) {
+	p := x.pkgs[pkg]
+	if _, ok := p.Scripts[task]; ok {
+		return []string{pkg + "#" + task}, nil
+	}
+	key := pkg + "#" + task
+	if ids, ok := x.memo[key]; ok {
+		return ids, nil
+	}
+	if slices.Contains(x.visiting, key) {
+		return nil, invalid(x.g.Name, task, "is part of a needs cycle through packages without the script: "+strings.Join(append(x.visiting, key), " -> "), "remove one of these needs")
+	}
+	x.visiting = append(x.visiting, key)
+	ids, err := x.needs(x.templates[task], &p)
+	x.visiting = x.visiting[:len(x.visiting)-1]
+	if err != nil {
+		return nil, err
+	}
+	x.memo[key] = ids
+	return ids, nil
 }
 
 func inPackage(dir string, globs []string) []string {
@@ -117,17 +231,11 @@ func shellWord(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// Named returns the ids of g a task name on the command line means: the step of that id, or else every
-// package#name of a workspace task; empty when none.
+// Named returns the ids of g a task name on the command line means: the step of that id, or else the steps a
+// workspace task runs in every package, through the needs of packages without its script; empty when none.
 func Named(g port.Gate, name string) []string {
 	if slices.ContainsFunc(g.Steps, func(s port.Step) bool { return s.ID == name }) {
 		return []string{name}
 	}
-	var out []string
-	for _, s := range g.Steps {
-		if s.Package != "" && s.ID == s.Package+"#"+name {
-			out = append(out, s.ID)
-		}
-	}
-	return out
+	return g.Tasks[name]
 }

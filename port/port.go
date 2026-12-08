@@ -55,13 +55,14 @@ type SourceOptions struct {
 }
 
 // Gate is a named list of steps in file order.
-// A changed file matching Always reaches every step, Cache turns the result cache on and Tools are commands whose output joins every cache key.
+// Always reaches every step, Cache turns the cache on, Tools join every key; Tasks maps a workspace task to the steps it runs.
 type Gate struct {
 	Name   string
 	Steps  []Step
 	Always []string
 	Cache  *CacheConfig
 	Tools  []string
+	Tasks  map[string][]string
 }
 
 // Package is one package of a JS workspace: its name, its directory relative to the project root, its scripts

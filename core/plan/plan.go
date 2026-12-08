@@ -43,14 +43,19 @@ func validPackage(name string) bool {
 	return strings.Count(name, "/") <= 1
 }
 
-// ValidateFile is Validate for a gate as a configuration file writes it: no id holds a '#'.
+// ValidateFile is Validate for a gate as a configuration file writes it: no id holds a '#', and a need on a
+// workspace package (^task or package#task) is left for Expand, which knows the packages.
 func ValidateFile(g port.Gate) error {
-	for _, s := range g.Steps {
+	local := g
+	local.Steps = make([]port.Step, len(g.Steps))
+	for i, s := range g.Steps {
 		if strings.Contains(s.ID, "#") {
 			return invalid(g.Name, s.ID, "has a '#' in its id", "remove it; an id is a single task name")
 		}
+		s.Needs = slices.DeleteFunc(slices.Clone(s.Needs), WorkspaceNeed)
+		local.Steps[i] = s
 	}
-	return Validate(g)
+	return Validate(local)
 }
 
 // MergeEnv returns the env of a step under the env of its gate: the step's value wins.

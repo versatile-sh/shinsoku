@@ -141,11 +141,6 @@ func task(id string, raw json.RawMessage) (port.Step, error) {
 	if err := decode(fields["dependsOn"], &s.Needs, where+" dependsOn", "a list of task names"); err != nil {
 		return port.Step{}, err
 	}
-	for _, n := range s.Needs {
-		if err := dependency(id, n); err != nil {
-			return port.Step{}, err
-		}
-	}
 	if err := decode(fields["inputs"], &s.Inputs, where+" inputs", "a list of globs"); err != nil {
 		return port.Step{}, err
 	}
@@ -201,16 +196,6 @@ func goTask(raw json.RawMessage, where string) (*port.GoTask, error) {
 		return nil, err
 	}
 	return &port.GoTask{Packages: packages, Flags: flags}, nil
-}
-
-func dependency(id, need string) error {
-	switch {
-	case strings.HasPrefix(need, "^"):
-		return fmt.Errorf(`task %q dependsOn %q: "^" means the task in the workspace packages a package depends on, and a Go project here has no workspace packages (fix: name a task of this file, "%s")`, id, need, strings.TrimPrefix(need, "^"))
-	case strings.Contains(need, "#"):
-		return fmt.Errorf(`task %q dependsOn %q: "package#task" names a task of a workspace package, and a Go project here has none (fix: name a task of this file)`, id, need)
-	}
-	return nil
 }
 
 func strings1(raw json.RawMessage, where, want string) ([]string, error) {
