@@ -45,6 +45,7 @@ type cacheSpec struct {
 
 	remote *remote.Client
 	access cache.Sources
+	prof   *profiler
 }
 
 func (s *cacheSpec) keyID() string {
@@ -622,7 +623,9 @@ func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate,
 			kd.Deferred, kd.Reason = true, why
 		}
 		if kd.Reason == "" {
+			began := k.spec.prof.begin()
 			in, err := k.ingredients(ctx, def, s.Run, nil, needKeys(def, p.keyed))
+			k.spec.prof.end(s.ID, phaseHash, began)
 			switch {
 			case err != nil:
 				kd.Reason = "cannot be hashed: " + err.Error()
@@ -872,6 +875,8 @@ func (r *stepRunner) fromCache(ctx context.Context, step port.Step, inv port.Inv
 	if pt.decision != schema.CacheServed {
 		return port.Outcome{}, false
 	}
+	began := rc.spec.prof.begin()
+	defer func() { rc.spec.prof.end(step.ID, phaseCacheRead, began) }()
 	if err := rc.restore(rc.keyer.original(step.ID), pt); err != nil {
 		pt.decision, pt.reason = schema.CacheShadow, "the hit is not used: its output files cannot be restored: "+err.Error()
 		return port.Outcome{}, false
@@ -925,7 +930,9 @@ func (r *stepRunner) toCache(ctx context.Context, step port.Step, inv port.Invoc
 	}
 	tail, _ := fs.Tail(inv.Log, logTail)
 	token := r.dir.Name + "/" + step.ID
+	began := rc.spec.prof.begin()
 	files, kept, err := rc.stage(rc.keyer.original(step.ID), pt, inv.Log, token)
+	rc.spec.prof.end(step.ID, phaseCacheWrite, began)
 	if err != nil {
 		fmt.Fprintf(rc.live, "cache    %s  not stored: %v\n", step.ID, err)
 		return
