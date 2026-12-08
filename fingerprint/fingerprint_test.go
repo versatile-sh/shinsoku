@@ -144,7 +144,7 @@ func TestDefinitionChangesWithTheStepAndOnlyWithIt(t *testing.T) {
 func TestAMemoReadsEachFileOnceForEveryStepOfARun(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, map[string]string{"src/a.go": "a", "src/b.go": "b"})
-	memo := fingerprint.NewMemo(time.Now())
+	memo := fingerprint.NewMemo(time.Now(), nil)
 	tree := fingerprint.Tree{Root: root, Memo: memo}
 	first, err := tree.Files([]string{"src/**"})
 	if err != nil {

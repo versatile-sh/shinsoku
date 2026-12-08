@@ -15,3 +15,14 @@ func changeTime(info iofs.FileInfo) (time.Time, bool) {
 	}
 	return time.Unix(st.Ctim.Sec, st.Ctim.Nsec), true
 }
+
+func stampOf(info iofs.FileInfo) (stamp, bool) {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() {
+		return stamp{}, false
+	}
+	return stamp{
+		dev: st.Dev, ino: st.Ino, mode: uint64(st.Mode), size: st.Size,
+		mtime: st.Mtim.Sec*1e9 + st.Mtim.Nsec, ctime: st.Ctim.Sec*1e9 + st.Ctim.Nsec,
+	}, true
+}

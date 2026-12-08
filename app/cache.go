@@ -246,8 +246,12 @@ func (p *prepared) decide(run port.Gate, mode cache.Mode) {
 }
 
 func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate, writeOnly bool, warn io.Writer) (prepared, error) {
-	k.memo = fingerprint.NewMemo(k.env.Now())
-	defer func() { k.memo = nil }()
+	disk := fingerprint.OpenDigests(filepath.Join(k.env.Dir, stateDir, "cache", "digests"), k.env.Dir)
+	k.memo = fingerprint.NewMemo(k.env.Now(), disk)
+	defer func() {
+		k.memo = nil
+		_ = disk.Save()
+	}()
 	p := prepared{keyed: map[string]cache.Keyed{}, ingr: map[string]cache.Ingredients{}, entries: map[string]port.CacheEntry{}, decisions: map[string]schema.CacheStep{}, defs: map[string]string{}, memo: k.memo}
 	checks, err := k.env.cacheLedger().Load()
 	if err != nil {
