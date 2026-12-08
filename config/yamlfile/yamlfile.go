@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -108,7 +109,9 @@ func (d *duration) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
-var unknownField = regexp.MustCompile(`line (\d+): field (\S+) not found in type yamlfile\.(\w+)`)
+var unknownField = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`line (\d+): field (\S+) not found in type yamlfile\.(\w+)`)
+})
 
 // Parse reads shinsoku.yml content; path is only used in messages. Any broken rule fails the whole file.
 func Parse(path string, data []byte) (port.Config, error) {
@@ -192,7 +195,7 @@ func explain(err error) error {
 	}
 	msgs := make([]string, 0, len(te.Errors))
 	for _, e := range te.Errors {
-		if m := unknownField.FindStringSubmatch(e); m != nil {
+		if m := unknownField().FindStringSubmatch(e); m != nil {
 			msgs = append(msgs, fmt.Sprintf("line %s: unknown key %q in a %s (fix: %s)", m[1], m[2], kind(m[3]), allowed(m[3])))
 			continue
 		}
