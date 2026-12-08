@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -27,7 +28,7 @@ func scmRef(env Env, name string) string {
 	return ""
 }
 
-func affectedPackages(w port.Workspace, always []string, env Env, changes filter.Changes) (map[string]string, []string, error) {
+func affectedPackages(ctx context.Context, w port.Workspace, always []string, env Env, changes filter.Changes) (map[string]string, []string, error) {
 	base, head := scmRef(env, "BASE"), scmRef(env, "HEAD")
 	defaulted := base == ""
 	if defaulted {
@@ -36,9 +37,11 @@ func affectedPackages(w port.Workspace, always []string, env Env, changes filter
 	var files []string
 	var notes []string
 	shallow := false
-	read := func(from string) error {
+	from := base
+	read := func(ref string) error {
 		var err error
-		files, err = changes(filter.Range{From: from, To: head})
+		from = ref
+		files, err = changes(filter.Range{From: ref, To: head})
 		return err
 	}
 	err := read(base)
@@ -65,10 +68,16 @@ func affectedPackages(w port.Workspace, always []string, env Env, changes filter
 		}
 		return out, notes, nil
 	}
-	sel, _, err := filter.Select(w, always, []filter.Selector{{Dependents: true, Range: &filter.Range{From: base, To: head}}}, func(filter.Range) ([]string, error) { return files, nil })
+	locked, err := lockedPackages(ctx, env, w)(filter.Range{From: from, To: head}, files)
 	if err != nil {
 		return nil, nil, err
 	}
-	why, err := filter.Why(w, always, files, sel)
+	sel, _, err := filter.Select(w, always, []filter.Selector{{Dependents: true, Range: &filter.Range{From: from, To: head}}},
+		func(filter.Range) ([]string, error) { return files, nil },
+		func(filter.Range, []string) (map[string]string, error) { return locked, nil })
+	if err != nil {
+		return nil, nil, err
+	}
+	why, err := filter.Why(w, always, files, locked, sel)
 	return why, notes, err
 }

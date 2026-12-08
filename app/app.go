@@ -105,7 +105,7 @@ func Run(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) 
 	case "prune":
 		err = pruneCmd(ctx, env, args[1:], stdout, stderr)
 	case "cache":
-		err = cacheCmd(env, args[1:], stdout, stderr)
+		err = cacheCmd(ctx, env, args[1:], stdout, stderr)
 	case "daemon":
 		err = daemonCmd(ctx, env, args[1:], stdout, stderr)
 	case "report":

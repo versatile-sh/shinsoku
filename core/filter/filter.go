@@ -117,10 +117,13 @@ func parseRange(raw, text string) (Range, error) {
 // Changes returns the files changed in a range, as paths relative to the project root.
 type Changes func(Range) ([]string, error)
 
+// Locked returns the packages the changed files of a range reach through the lockfile, each with its reason; nil when none.
+type Locked func(r Range, files []string) (map[string]string, error)
+
 // Select returns the sorted names the selectors choose: the union of those without !, or every package when none,
 // minus those with !. notes say what was assumed, such as every package changed in a shallow clone.
-func Select(w port.Workspace, always []string, sels []Selector, changes Changes) (names, notes []string, err error) {
-	x := resolver{w: w, always: always, changes: changes, byName: map[string]port.Package{}, up: map[string][]string{}, ranges: map[Range][]string{}}
+func Select(w port.Workspace, always []string, sels []Selector, changes Changes, locked Locked) (names, notes []string, err error) {
+	x := resolver{w: w, always: always, changes: changes, locked: locked, byName: map[string]port.Package{}, up: map[string][]string{}, ranges: map[Range][]string{}}
 	for _, p := range w.Packages {
 		x.byName[p.Name] = p
 		for _, d := range p.Deps {
@@ -158,6 +161,7 @@ type resolver struct {
 	w       port.Workspace
 	always  []string
 	changes Changes
+	locked  Locked
 	byName  map[string]port.Package
 	up      map[string][]string
 	ranges  map[Range][]string
@@ -270,6 +274,18 @@ func (x *resolver) changedIn(r Range) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if x.locked != nil {
+		reached, err := x.locked(r, files)
+		if err != nil {
+			return nil, err
+		}
+		for n := range reached {
+			if !slices.Contains(names, n) {
+				names = append(names, n)
+			}
+		}
+		slices.Sort(names)
+	}
 	x.ranges[r] = names
 	return names, nil
 }
@@ -332,9 +348,9 @@ func wildcard(pattern, name string) bool {
 	return strings.HasSuffix(rest, parts[len(parts)-1])
 }
 
-// Why says, for each package of names, what makes it affected by the changed files: a global file, its own files, or the
+// Why says, for each package of names, what makes it affected: a global file, its own files, its locked reason, or the
 // changed packages it depends on.
-func Why(w port.Workspace, always, files, names []string) (map[string]string, error) {
+func Why(w port.Workspace, always, files []string, locked map[string]string, names []string) (map[string]string, error) {
 	global, err := affect.Compile(always)
 	if err != nil {
 		return nil, err
@@ -362,6 +378,10 @@ func Why(w port.Workspace, always, files, names []string) (map[string]string, er
 			out[n] = "changed: " + listed(f)
 			continue
 		}
+		if why, ok := locked[n]; ok {
+			out[n] = why
+			continue
+		}
 		seen, queue := map[string]bool{n: true}, []string{n}
 		var hit []string
 		for len(queue) > 0 {
@@ -369,7 +389,7 @@ func Why(w port.Workspace, always, files, names []string) (map[string]string, er
 				if !seen[d] {
 					seen[d] = true
 					queue = append(queue, d)
-					if len(own[d]) > 0 {
+					if _, ok := locked[d]; ok || len(own[d]) > 0 {
 						hit = append(hit, d)
 					}
 				}

@@ -37,6 +37,7 @@ type fixture struct {
 	root    string
 	home    string
 	cache   string
+	flags   []string
 	environ []string
 	stop    context.CancelFunc
 	done    chan error
@@ -48,10 +49,10 @@ type outcome struct {
 	replayed bool
 }
 
-func newFixture(t *testing.T, yml string) *fixture {
+func newFixture(t *testing.T, yml string, flags ...string) *fixture {
 	t.Helper()
 	base, _ := filepath.EvalSymlinks(t.TempDir())
-	f := &fixture{t: t, root: filepath.Join(base, "repo"), home: filepath.Join(base, "home"), cache: filepath.Join(base, "cache")}
+	f := &fixture{t: t, root: filepath.Join(base, "repo"), home: filepath.Join(base, "home"), cache: filepath.Join(base, "cache"), flags: flags}
 	f.environ = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + f.home, "XDG_RUNTIME_DIR=" + filepath.Join(base, "run"), "XDG_CONFIG_HOME=" + filepath.Join(base, "config"), "GIT_CONFIG_NOSYSTEM=1", "LANG=C"}
 	f.write("shinsoku.yml", yml)
 	f.write("in.txt", "in\n")
@@ -126,13 +127,13 @@ func (f *fixture) env(environ []string) app.Env {
 func (f *fixture) full() outcome {
 	f.t.Helper()
 	var out, errOut bytes.Buffer
-	code := app.Run(context.Background(), f.env(f.environ), []string{"run", "--ui", "stream", "--concurrency", "1"}, &out, &errOut)
+	code := app.Run(context.Background(), f.env(f.environ), append([]string{"run", "--ui", "stream", "--concurrency", "1"}, f.flags...), &out, &errOut)
 	return outcome{out: out.String() + errOut.String(), code: code}
 }
 
 func (f *fixture) runWith(environ []string) outcome {
 	f.t.Helper()
-	args := []string{"run", "--ui", "stream", "--concurrency", "1"}
+	args := append([]string{"run", "--ui", "stream", "--concurrency", "1"}, f.flags...)
 	var out, errOut bytes.Buffer
 	s := daemon.OpenIn(f.root, args, environ, app.Version, time.Now)
 	if code, ok := s.Replay(&out); ok {
@@ -266,17 +267,33 @@ func TestEveryChangeAfterARecordEndsInAScan(t *testing.T) {
 			must(f.t, fh.Close())
 			return nil
 		},
-		"cache clear": func(f *fixture) []string {
-			var out bytes.Buffer
-			if code := app.Run(context.Background(), f.env(f.environ), []string{"cache", "clear"}, &out, &out); code != 0 {
-				f.t.Fatalf("cache clear: %s", out.String())
+		"a ledger replaced by another of the same size": func(f *fixture) []string {
+			path := filepath.Join(f.root, ".shinsoku", "cache", "ledger.jsonl")
+			data, err := os.ReadFile(path)
+			must(f.t, err)
+			edited := bytes.Replace(data, []byte(`"verdict":"served"`), []byte(`"verdict":"absent"`), 1)
+			if bytes.Equal(edited, data) {
+				f.t.Fatalf("no served line in the ledger:\n%s", data)
 			}
+			must(f.t, os.WriteFile(path+".new", edited, 0o644))
+			must(f.t, os.Rename(path+".new", path))
 			return nil
 		},
+		"cache clear":                                  clearCache,
+		"cache clear of an absolute --cache-dir":       clearCache,
+		"cache clear of a --cache-dir under .shinsoku": clearCache,
+	}
+	flags := map[string]func(tmp string) []string{
+		"cache clear of an absolute --cache-dir":       func(tmp string) []string { return []string{"--cache-dir", tmp} },
+		"cache clear of a --cache-dir under .shinsoku": func(string) []string { return []string{"--cache-dir", ".shinsoku/results"} },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
-			f := newFixture(t, gateYML)
+			var extra []string
+			if flagsOf, ok := flags[name]; ok {
+				extra = flagsOf(t.TempDir())
+			}
+			f := newFixture(t, gateYML, extra...)
 			f.warm()
 			environ := mutate(f)
 			if environ == nil {
@@ -286,6 +303,25 @@ func TestEveryChangeAfterARecordEndsInAScan(t *testing.T) {
 				t.Fatalf("replayed after %s:\n%s", name, r.out)
 			}
 		})
+	}
+}
+
+func clearCache(f *fixture) []string {
+	var out bytes.Buffer
+	if code := app.Run(context.Background(), f.env(f.environ), append([]string{"cache", "clear"}, f.flags...), &out, &out); code != 0 || !strings.Contains(out.String(), "deleted 2 entries") {
+		f.t.Fatalf("cache clear (exit %d): %s", code, out.String())
+	}
+	return nil
+}
+
+func TestCacheClearWithCacheDirEndsTheReplay(t *testing.T) {
+	f := newFixture(t, gateYML, "--cache-dir", t.TempDir())
+	if r := f.warm(); !strings.Contains(r.out, "ALL CACHED") {
+		t.Fatalf("the warm replay did not serve:\n%s", r.out)
+	}
+	clearCache(f)
+	if r := f.run(); r.replayed || strings.Contains(r.out, "ALL CACHED") {
+		t.Fatalf("replayed %v after cache clear --cache-dir:\n%s", r.replayed, r.out)
 	}
 }
 
@@ -450,5 +486,49 @@ func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAServedRunOfAnotherProcessDoesNotEndTheReplay(t *testing.T) {
+	f := newFixture(t, gateYML)
+	f.warm()
+	f.full()
+	if r := f.run(); !r.replayed {
+		t.Fatalf("a full run that only served ended the replay:\n%s", r.out)
+	}
+	f.full()
+	f.full()
+	r := f.run()
+	if !r.replayed {
+		t.Fatalf("not replayed after more full runs:\n%s", r.out)
+	}
+	if got, want := ledgerLines(t, f)%2, 0; got != want {
+		t.Fatalf("the ledger holds a torn line count")
+	}
+}
+
+func TestAReplayDoesNotRewriteItsRecord(t *testing.T) {
+	f := newFixture(t, gateYML)
+	f.warm()
+	dir := filepath.Join(f.root, ".shinsoku", "cache", "replay")
+	entries, err := os.ReadDir(dir)
+	must(t, err)
+	var path string
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".json") {
+			path = filepath.Join(dir, e.Name())
+		}
+	}
+	before, err := os.Stat(path)
+	must(t, err)
+	for range 3 {
+		if r := f.run(); !r.replayed {
+			t.Fatalf("not replayed:\n%s", r.out)
+		}
+	}
+	after, err := os.Stat(path)
+	must(t, err)
+	if !os.SameFile(before, after) || !after.ModTime().Equal(before.ModTime()) {
+		t.Fatal("the record was rewritten by a replay")
 	}
 }

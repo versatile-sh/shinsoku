@@ -94,6 +94,11 @@ func Serve(ctx context.Context, o Options) error {
 	if err := makePrivateDir(filepath.Dir(sock)); err != nil {
 		return err
 	}
+	lock, err := lockTree(sock, o.Version)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	if err := clearStale(sock, o.Version); err != nil {
 		return err
 	}
@@ -107,7 +112,12 @@ func Serve(ctx context.Context, o Options) error {
 	if s.lfd, err = listen(sock); err != nil {
 		return err
 	}
-	defer os.Remove(sock)
+	var bound syscall.Stat_t
+	if err := syscall.Lstat(sock, &bound); err != nil {
+		_ = syscall.Close(s.lfd)
+		return err
+	}
+	defer removeOwn(sock, bound)
 	s.idle = time.AfterFunc(o.Idle, s.stop)
 	defer s.idle.Stop()
 	go s.background()
@@ -141,6 +151,31 @@ func makePrivateDir(dir string) error {
 		return fmt.Errorf("%s: %w (it must be a folder of mode 0700 owned by uid %d)", dir, err, os.Getuid())
 	}
 	return nil
+}
+
+func lockTree(sock, version string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Clean(sock+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, err
+		}
+		if _, err := call(sock, opStatus, Executable(version)); err == nil {
+			return nil, fmt.Errorf("a daemon already answers on %s (stop it: shinsoku daemon stop)", sock)
+		}
+		return nil, fmt.Errorf("a daemon of this tree holds %s.lock but does not answer on %s (stop it: shinsoku daemon stop, or end its process)", sock, sock)
+	}
+	return f, nil
+}
+
+func removeOwn(sock string, bound syscall.Stat_t) {
+	var now syscall.Stat_t
+	if syscall.Lstat(sock, &now) == nil && now.Dev == bound.Dev && now.Ino == bound.Ino {
+		_ = os.Remove(sock)
+	}
 }
 
 func clearStale(sock, version string) error {

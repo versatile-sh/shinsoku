@@ -70,6 +70,9 @@ func (s *Session) Root() string {
 	return s.root
 }
 
+// Quiet reports whether the tree was still long enough when the run began for it to keep a replay record.
+func (s *Session) Quiet() bool { return s != nil && s.first.Quiet }
+
 // Replay serves the run from its record when the tree, the files outside it and the ledger are as the record saw them.
 func (s *Session) Replay(stdout io.Writer) (int, bool) {
 	if s == nil {
@@ -77,10 +80,14 @@ func (s *Session) Replay(stdout io.Writer) (int, bool) {
 	}
 	path := RecordPath(s.root, s.key)
 	r, err := readRecord(path)
-	if err != nil || r.Token != s.first.Token || !r.fresh() {
+	if err != nil || r.Token != s.first.Token {
 		return 0, false
 	}
-	code, err := r.replay(path, s.root, s.now, stdout)
+	end, ok := r.fresh(path)
+	if !ok {
+		return 0, false
+	}
+	code, err := r.replay(path, s.root, end, s.now, stdout)
 	if err != nil {
 		return 0, false
 	}

@@ -12,9 +12,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/versatile-sh/shinsoku/artifact"
+	"github.com/versatile-sh/shinsoku/cache/remote"
 	"github.com/versatile-sh/shinsoku/core/affect"
 	"github.com/versatile-sh/shinsoku/core/cache"
 	"github.com/versatile-sh/shinsoku/core/envpat"
@@ -40,17 +42,39 @@ type cacheSpec struct {
 	cfg  port.CacheConfig
 	mode cache.Mode
 	save bool
+
+	remote *remote.Client
+	access cache.Sources
 }
 
 func newCacheSpec(g port.Gate, o runOptions) *cacheSpec {
-	if g.Cache == nil || o.noCache || (!o.sources.Local.Read && !o.sources.Local.Write) {
+	if g.Cache == nil || o.noCache || o.sources == (cache.Sources{}) {
 		return nil
 	}
 	cfg := *g.Cache
 	if o.cacheDir != "" {
 		cfg.Dir = o.cacheDir
 	}
-	return &cacheSpec{full: g, cfg: cfg, save: o.sources.Local.Write, mode: cache.Mode{Read: o.sources.Local.Read && !o.force, Agreements: g.Cache.Agreements}}
+	read := o.sources.Local.Read || o.sources.Remote.Read
+	return &cacheSpec{full: g, cfg: cfg, save: o.sources.Local.Write || o.sources.Remote.Write, mode: cache.Mode{Read: read && !o.force, Agreements: g.Cache.Agreements}, remote: o.remote, access: o.sources}
+}
+
+func (env Env) specStore(ctx context.Context, spec *cacheSpec) (port.Cache, error) {
+	store, err := env.cacheStore(spec.cfg)
+	if err != nil || spec.remote == nil {
+		return store, err
+	}
+	local, ok := store.(remote.Local)
+	if !ok {
+		return store, nil
+	}
+	return &remote.Tier{Context: func() context.Context { return ctx }, Now: env.Now, Scratch: filepath.Join(env.cacheRoot(spec.cfg), ".remote"), Local: local, Client: spec.remote, LocalRead: spec.access.Local.Read, Read: spec.access.Remote.Read, Write: spec.access.Remote.Write}, nil
+}
+
+func drainRemote(store port.Cache, w io.Writer) {
+	if t, ok := store.(*remote.Tier); ok {
+		_, _ = io.WriteString(w, t.Drain())
+	}
 }
 
 func (env Env) cacheStore(cfg port.CacheConfig) (port.Cache, error) {
@@ -95,6 +119,10 @@ type keyer struct {
 	listed     []string
 	listedErr  error
 	haveListed bool
+	always     []cache.File
+	haveAlways bool
+	plainEnv   []string
+	havePlain  bool
 }
 
 func (k *keyer) original(id string) port.Step {
@@ -148,7 +176,7 @@ func (k *keyer) ingredients(ctx context.Context, def port.Step, command, units [
 	if in.Inputs, err = k.inputFiles(ctx, tree, def); err != nil {
 		return in, fmt.Errorf("inputs: %w", err)
 	}
-	if in.Always, err = tree.Files(k.alwaysGlobs()); err != nil {
+	if in.Always, err = k.alwaysFiles(tree); err != nil {
 		return in, fmt.Errorf("always: %w", err)
 	}
 	tools := slices.Clone(k.spec.full.Tools)
@@ -181,9 +209,33 @@ func (k *keyer) ingredients(ctx context.Context, def port.Step, command, units [
 	return in, nil
 }
 
+func (k *keyer) alwaysFiles(tree fingerprint.Tree) ([]cache.File, error) {
+	if k.memo == nil || tree.Tracked != nil {
+		return tree.Files(k.alwaysGlobs())
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if !k.haveAlways {
+		files, err := tree.Files(k.alwaysGlobs())
+		if err != nil {
+			return nil, err
+		}
+		k.always, k.haveAlways = files, true
+	}
+	return k.always, nil
+}
+
 func (k *keyer) inherited(def port.Step) []string {
+	if !def.EnvStrict && len(def.Env) == 0 && len(def.PassThrough) == 0 {
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		if !k.havePlain {
+			k.plainEnv, k.havePlain = slices.Sorted(slices.Values(k.keptEnvLocked())), true
+		}
+		return k.plainEnv
+	}
 	if def.EnvStrict {
-		return fingerprint.Unset(envpat.Select(k.env.Environ, def.Declared), def.Env)
+		return fingerprint.Unset(slices.Sorted(slices.Values(envpat.Strict(k.env.Environ, def.Declared, nil))), def.Env)
 	}
 	return envpat.Without(fingerprint.Unset(k.keptEnv(), def.Env), def.PassThrough)
 }
@@ -220,12 +272,15 @@ func (k *keyer) loadClosures() (map[string]string, error) {
 
 func (k *keyer) keptEnv() []string {
 	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.keptEnvLocked()
+}
+
+func (k *keyer) keptEnvLocked() []string {
 	if k.kept == nil {
 		k.kept = sync.OnceValue(func() []string { return fingerprint.Kept(k.env.Environ, k.spec.cfg.IgnoreEnv) })
 	}
-	kept := k.kept
-	k.mu.Unlock()
-	return kept()
+	return k.kept()
 }
 
 func (k *keyer) runner(env map[string]string) golist.Runner {
@@ -509,6 +564,7 @@ func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate,
 	k.memo = fingerprint.NewMemo(k.env.Now(), disk)
 	defer func() {
 		k.memo = nil
+		k.always, k.haveAlways = nil, false
 		_ = disk.Save()
 	}()
 	p := prepared{keyed: map[string]cache.Keyed{}, ingr: map[string]cache.Ingredients{}, entries: map[string]port.CacheEntry{}, decisions: map[string]schema.CacheStep{}, defs: map[string]string{}, memo: k.memo}
@@ -545,8 +601,11 @@ func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate,
 					_, _ = store.Delete(kd.Key)
 				}
 			}
+			if hit && (e.Version != port.CacheEntryVersion || (e.Remote && e.Step != s.ID)) {
+				hit = false
+			}
 			if hit {
-				kd.Hit, kd.EntryTree, p.entries[s.ID] = true, e.Tree, e
+				kd.Hit, kd.EntryTree, kd.Unverified, p.entries[s.ID] = true, e.Tree, e.Remote && !e.Signed, e
 				_, canRestore := store.(port.Artifacts)
 				kd.Restorable = e.Restores && canRestore
 			}
@@ -582,20 +641,21 @@ type part struct {
 }
 
 type resultCache struct {
-	env    Env
-	spec   *cacheSpec
-	store  port.Cache
-	keyer  *keyer
-	pre    prepared
-	start  *schema.Git
-	run    string
-	live   io.Writer
-	mu     sync.Mutex
-	units  map[string][]string
-	parts  map[string]*part
-	puts   map[string]port.CacheEntry
-	staged map[string]string
-	checks []schema.CacheCheck
+	env     Env
+	spec    *cacheSpec
+	store   port.Cache
+	keyer   *keyer
+	pre     prepared
+	start   *schema.Git
+	run     string
+	live    io.Writer
+	mu      sync.Mutex
+	units   map[string][]string
+	parts   map[string]*part
+	puts    map[string]port.CacheEntry
+	staged  map[string]string
+	checks  []schema.CacheCheck
+	written atomic.Bool
 }
 
 type earlyPrepare struct {
@@ -611,7 +671,7 @@ func startPrepare(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, 
 	e := &earlyPrepare{done: make(chan struct{})}
 	go func() {
 		defer close(e.done)
-		if e.store, e.err = env.cacheStore(spec.cfg); e.err != nil {
+		if e.store, e.err = env.specStore(ctx, spec); e.err != nil {
 			return
 		}
 		e.k = &keyer{env: env, spec: spec, dirty: dirty, tools: map[string]cache.Tool{}, lists: map[string]golist.Closure{}}
@@ -644,6 +704,7 @@ func openCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, rep
 		}
 	}
 	_, _ = io.WriteString(live, strings.Join(warned, ""))
+	drainRemote(store, live)
 	if git != nil {
 		spec.mode.Tree = git.Tree
 		k.dirty = git.Dirty
@@ -681,7 +742,7 @@ func (rc *resultCache) decide(ctx context.Context, step port.Step) *part {
 	if e, ok := rc.pre.entries[logicalID]; ok {
 		pt.entry, pt.hit = e, true
 	}
-	if len(def.Needs) > 0 {
+	if len(def.Needs) > 0 && rc.written.Load() {
 		in, err := rc.keyer.ingredients(ctx, def, step.Run, nil, needKeys(def, rc.pre.keyed))
 		if err != nil || cache.Key(in) != kd.Key {
 			pt.noStore = "its inputs changed after the run planned its key (a need wrote them), so its result is not stored"
@@ -699,7 +760,7 @@ func (rc *resultCache) check(pt *part, part, verdict, reason string) {
 		Def: rc.pre.defs[pt.logical], Key: pt.key, Verdict: verdict, Reason: reason,
 	}
 	if pt.hit {
-		c.Origin, c.OriginTree = pt.entry.Run, pt.entry.Tree
+		c.Origin, c.OriginTree, c.Unverified = pt.entry.Run, pt.entry.Tree, pt.entry.Remote && !pt.entry.Signed
 	}
 	if rc.start != nil {
 		c.Commit, c.Tree = rc.start.Head, rc.start.Tree
@@ -780,7 +841,7 @@ func (r *stepRunner) toCache(ctx context.Context, step port.Step, inv port.Invoc
 		return
 	}
 	e := port.CacheEntry{
-		Key: pt.key, Step: pt.logical, Part: step.ID, Status: out.Status, ExitCode: out.ExitCode, WallMS: rc.env.Now().Sub(pt.start).Milliseconds(),
+		Version: port.CacheEntryVersion, Key: pt.key, Step: pt.logical, Part: step.ID, Status: out.Status, ExitCode: out.ExitCode, WallMS: rc.env.Now().Sub(pt.start).Milliseconds(),
 		Run: r.dir.Name, RunDir: r.dir.Path, Time: rc.env.Now().UTC(), LogTail: tail, HasLog: kept, Files: files, Restores: kept && len(rc.keyer.original(step.ID).Outputs) > 0,
 	}
 	if kept {
@@ -867,6 +928,7 @@ func (rc *resultCache) commit(report *schema.Report, end gitState) error {
 		}
 	}
 	rc.dropStaged()
+	drainRemote(rc.store, rc.live)
 	if report.Cache.Stored > 0 {
 		rc.evict()
 	}
@@ -974,7 +1036,7 @@ func (o cacheObserver) Finished(r schema.StepRun) {
 }
 
 func planCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, writeOnly bool, warn io.Writer) (*schema.CachePlan, error) {
-	store, err := env.cacheStore(spec.cfg)
+	store, err := env.specStore(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -983,6 +1045,7 @@ func planCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, wri
 		k.dirty, spec.mode.Tree = git.Dirty, git.Tree
 	}
 	pre, err := prepare(ctx, k, store, run, writeOnly, warn)
+	drainRemote(store, warn)
 	if err != nil {
 		return nil, err
 	}

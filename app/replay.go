@@ -28,7 +28,7 @@ type recording struct {
 }
 
 func startRecording(env Env, o runOptions) *recording {
-	if env.Session == nil || o.dry != "" || o.graph || o.asJSON || o.cwd != "" || env.Dir != env.Session.Root() {
+	if !env.Session.Quiet() || o.dry != "" || o.graph || o.asJSON || o.cwd != "" || env.Dir != env.Session.Root() {
 		return nil
 	}
 	files, ok := gitrepo.Outside(env.Dir, env.Environ)
@@ -54,16 +54,17 @@ func (r *recording) keep(env Env, spec runSpec, report schema.Report, dir port.R
 		return
 	}
 	ledger := env.cacheLedger().Path
+	before := daemon.StampOf(ledger)
 	checks, end, ok := ownChecks(ledger, r.from, report.Name)
-	if !ok {
+	if after := daemon.StampOf(ledger); !ok || !after.Exists || after.Dev != before.Dev || after.Ino != before.Ino {
 		return
 	}
 	rec := daemon.Record{
 		Name: report.Name, Suffix: runName(time.Unix(0, 0), cmp.Or(report.Git.Head, "nocommit"), report.Mode, spec.label)[len("20060102T150405Z"):],
 		Exit: ExitOK, Stdout: slices.Clone(r.out.Bytes()), Report: report, Logs: map[string][]byte{}, Checks: checks,
-		Ledger: ledger, LedgerSize: end, Stamps: slices.Clone(r.outside),
+		Ledger: ledger, LedgerDev: before.Dev, LedgerIno: before.Ino, LedgerSize: end, Stamps: slices.Clone(r.outside),
 	}
-	entries := cachefs.Cache{Root: filepath.Join(env.cache(), "shinsoku", "results", projectKey(env.Dir))}
+	entries := cachefs.Cache{Root: env.cacheRoot(spec.cache.cfg)}
 	for _, s := range report.Steps {
 		data, err := os.ReadFile(filepath.Join(dir.Path, s.Log))
 		if err != nil || !filepath.IsLocal(s.Log) {

@@ -196,3 +196,143 @@ func TestLsAffectedListsTheTasksAndWhy(t *testing.T) {
 		t.Errorf("text:\n%s", text.stdout)
 	}
 }
+
+func commitChanges(t *testing.T, dir, msg string) {
+	t.Helper()
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "commit", "-q", "-m", msg)
+}
+
+func everyPackageFor(t *testing.T, steps map[string]schema.StepRun, why string) {
+	t.Helper()
+	if got := idsOf(steps); !slices.Equal(got, []string{"a#build", "b#build", "c#build", "d#build", "web#build"}) {
+		t.Fatalf("ran %v, want every package", got)
+	}
+	for id, s := range steps {
+		if s.Affected != why {
+			t.Errorf("%s affected %q, want %q", id, s.Affected, why)
+		}
+	}
+}
+
+func TestAffectedRootTurboConfigReachesEveryPackage(t *testing.T) {
+	for _, name := range []string{"turbo.json", "turbo.jsonc"} {
+		t.Run(name, func(t *testing.T) {
+			dir, extra := filterProject(t)
+			gitIn(t, dir, "rm", "-q", "shinsoku.json", "turbo.json")
+			writeFile(t, dir, name, `{"tasks":{"build":{"dependsOn":["^build"],"cache":false}}}`)
+			commitChanges(t, dir, "turbo only")
+			writeFile(t, dir, name, `{"tasks":{"build":{"dependsOn":["^build"],"cache":false,"outputs":[]}}}`)
+			commitChanges(t, dir, "edit turbo")
+			steps := stepsOf(t, affectedRun(t, dir, append(extra, "SHINSOKU_SCM_BASE=HEAD~1")))
+			everyPackageFor(t, steps, "global dependency "+name+" changed")
+		})
+	}
+}
+
+func TestAffectedRootPackageJSONReachesEveryPackage(t *testing.T) {
+	dir, extra := filterProject(t)
+	writeFile(t, dir, "package.json", `{"name":"root","private":true,"packageManager":"npm@10.9.0","workspaces":["packages/*","apps/*"],"devDependencies":{"typescript":"5.0.0"}}`)
+	commitChanges(t, dir, "root deps")
+	steps := stepsOf(t, affectedRun(t, dir, append(extra, "SHINSOKU_SCM_BASE=HEAD~1")))
+	everyPackageFor(t, steps, "global dependency package.json changed")
+}
+
+func npmLock(leftPad, unused string) string {
+	return `{"name":"root","lockfileVersion":3,"requires":true,"packages":{"":{"name":"root"},` +
+		`"node_modules/left-pad":{"version":"` + leftPad + `","integrity":"sha512-` + leftPad + `"},` +
+		`"node_modules/is-odd":{"version":"1.0.0","integrity":"sha512-odd"},` +
+		`"node_modules/unused":{"version":"` + unused + `","integrity":"sha512-` + unused + `"}}}`
+}
+
+func lockProject(t *testing.T) (string, []string) {
+	t.Helper()
+	dir, extra := filterProject(t)
+	writeFile(t, dir, "packages/c/package.json", `{"name":"c","version":"1.0.0","scripts":{"build":"echo c"},"dependencies":{"d":"*","left-pad":"^1.0.0"}}`)
+	writeFile(t, dir, "packages/d/package.json", `{"name":"d","version":"1.0.0","scripts":{"build":"echo d"},"dependencies":{"is-odd":"^1.0.0"}}`)
+	writeFile(t, dir, "package-lock.json", npmLock("1.0.0", "1.0.0"))
+	commitChanges(t, dir, "external deps")
+	return dir, extra
+}
+
+func TestAffectedLockfileReachesThePackagesWhoseClosureChanged(t *testing.T) {
+	dir, extra := lockProject(t)
+	writeFile(t, dir, "package-lock.json", npmLock("1.0.1", "1.0.0"))
+	commitChanges(t, dir, "bump left-pad")
+	steps := stepsOf(t, affectedRun(t, dir, append(extra, "SHINSOKU_SCM_BASE=HEAD~1")))
+	if got := idsOf(steps); !slices.Equal(got, []string{"a#build", "c#build", "web#build"}) {
+		t.Fatalf("ran %v", got)
+	}
+	for id, why := range map[string]string{"c#build": "dependencies changed in package-lock.json", "a#build": "depends on changed c", "web#build": "depends on changed c"} {
+		if steps[id].Affected != why {
+			t.Errorf("%s affected %q, want %q", id, steps[id].Affected, why)
+		}
+	}
+	if got := ranSteps(t, cli(t, newEnv(t, dir, extra...), "run", "build", "--only", "--json", "--no-cache", "--filter=[HEAD~1]")); !slices.Equal(got, []string{"c#build"}) {
+		t.Errorf("--filter=[HEAD~1] ran %v", got)
+	}
+}
+
+func TestAffectedLockfileChangeNoPackageReachesAffectsNone(t *testing.T) {
+	dir, extra := lockProject(t)
+	writeFile(t, dir, "package-lock.json", npmLock("1.0.0", "2.0.0"))
+	commitChanges(t, dir, "bump unused")
+	if got := stepsOf(t, affectedRun(t, dir, append(extra, "SHINSOKU_SCM_BASE=HEAD~1"))); len(got) != 0 {
+		t.Errorf("ran %v", idsOf(got))
+	}
+}
+
+func TestAffectedUncommittedLockfileChangeCounts(t *testing.T) {
+	dir, extra := lockProject(t)
+	writeFile(t, dir, "package-lock.json", npmLock("1.0.1", "1.0.0"))
+	if got := idsOf(stepsOf(t, affectedRun(t, dir, extra))); !slices.Equal(got, []string{"a#build", "c#build", "web#build"}) {
+		t.Errorf("ran %v", got)
+	}
+}
+
+func TestAffectedLockfileThatCannotBeComparedReachesEveryPackage(t *testing.T) {
+	dir, extra := lockProject(t)
+	writeFile(t, dir, "package-lock.json", "{")
+	commitChanges(t, dir, "broken lock")
+	writeFile(t, dir, "package-lock.json", npmLock("1.0.0", "1.0.0"))
+	commitChanges(t, dir, "fixed lock")
+	steps := stepsOf(t, affectedRun(t, dir, append(extra, "SHINSOKU_SCM_BASE=HEAD~1")))
+	if got := idsOf(steps); len(got) != 5 {
+		t.Fatalf("ran %v, want every package", got)
+	}
+	if why := steps["d#build"].Affected; !strings.HasPrefix(why, "package-lock.json changed and the dependency closures cannot be compared: ") {
+		t.Errorf("d affected %q", why)
+	}
+}
+
+func pnpmLock(leftPad string) string {
+	return "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n\n  apps/web: {}\n\n  packages/a: {}\n\n  packages/b: {}\n\n" +
+		"  packages/c:\n    dependencies:\n      left-pad:\n        specifier: ^1.0.0\n        version: " + leftPad + "\n\n" +
+		"  packages/d:\n    dependencies:\n      is-odd:\n        specifier: ^1.0.0\n        version: 1.0.0\n\n" +
+		"packages:\n\n  is-odd@1.0.0:\n    resolution: {integrity: sha512-odd}\n\n" +
+		"  left-pad@" + leftPad + ":\n    resolution: {integrity: sha512-" + leftPad + "}\n\n" +
+		"snapshots:\n\n  is-odd@1.0.0: {}\n\n  left-pad@" + leftPad + ": {}\n"
+}
+
+func TestAffectedPnpmLockfileReachesThePackageWhoseClosureChanged(t *testing.T) {
+	dir, extra := lockProject(t)
+	bin := strings.SplitN(strings.TrimPrefix(extra[0], "PATH="), ":", 2)[0]
+	writeFile(t, bin, "pnpm", fakeNPM)
+	if err := os.Chmod(filepath.Join(bin, "pnpm"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, dir, "rm", "-q", "package-lock.json")
+	writeFile(t, dir, "package.json", `{"name":"root","private":true,"packageManager":"pnpm@9.12.0"}`)
+	writeFile(t, dir, "pnpm-workspace.yaml", "packages:\n  - \"packages/*\"\n  - \"apps/*\"\n")
+	writeFile(t, dir, "pnpm-lock.yaml", pnpmLock("1.0.0"))
+	commitChanges(t, dir, "pnpm")
+	writeFile(t, dir, "pnpm-lock.yaml", pnpmLock("1.0.1"))
+	commitChanges(t, dir, "bump left-pad")
+	steps := stepsOf(t, affectedRun(t, dir, append(extra, "SHINSOKU_SCM_BASE=HEAD~1")))
+	if got := idsOf(steps); !slices.Equal(got, []string{"c#build"}) {
+		t.Fatalf("ran %v, want c alone: pnpm links no workspace package without workspace: or linkWorkspacePackages", got)
+	}
+	if why := steps["c#build"].Affected; why != "dependencies changed in pnpm-lock.yaml" {
+		t.Errorf("c affected %q", why)
+	}
+}

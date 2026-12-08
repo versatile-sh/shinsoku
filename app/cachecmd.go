@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,20 +11,22 @@ import (
 	"github.com/versatile-sh/shinsoku/port"
 )
 
-func cacheCmd(env Env, args []string, stdout, stderr io.Writer) error {
+func cacheCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) error {
 	c, _ := findCommand("cache")
 	if len(args) == 0 {
-		return badUsage("cache takes status or clear (see shinsoku cache --help)")
+		return badUsage("cache takes status, clear or serve (see shinsoku cache --help)")
 	}
 	switch args[0] {
 	case "status":
 		return cacheStatusCmd(env, args[1:], stdout)
 	case "clear":
 		return cacheClearCmd(env, args[1:], stdout)
+	case "serve":
+		return cacheServeCmd(ctx, env, args[1:], stdout)
 	case "-h", "--help", "-help":
 		return helpError{c}
 	}
-	return badUsage(fmt.Sprintf("unknown cache command %q: use status or clear (see shinsoku cache --help)", args[0]))
+	return badUsage(fmt.Sprintf("unknown cache command %q: use status, clear or serve (see shinsoku cache --help)", args[0]))
 }
 
 func cacheSub(name, summary string, options ...option) command {

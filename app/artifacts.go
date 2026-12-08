@@ -6,19 +6,19 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/versatile-sh/shinsoku/artifact"
+	"github.com/versatile-sh/shinsoku/cache/remote"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/schema"
 )
 
-const logBlob = "log"
+const logBlob = remote.LogBlob
 
 const logKeep = 4 << 20
 
-func blobName(i int) string { return "f" + strconv.Itoa(i) }
+func blobName(i int) string { return remote.BlobName(i) }
 
 func (rc *resultCache) artifacts() (port.Artifacts, bool) {
 	a, ok := rc.store.(port.Artifacts)
@@ -88,9 +88,19 @@ func (rc *resultCache) restore(def port.Step, pt *part) error {
 	if !ok || !pt.entry.Restores {
 		return errors.New("the entry holds no files")
 	}
-	return artifact.Restore(rc.env.Dir, def.Outputs, pt.entry.Files, func(i int) (io.ReadCloser, error) {
-		return a.Open(pt.key, blobName(i))
-	})
+	open := func(i int) (io.ReadCloser, error) { return a.Open(pt.key, blobName(i)) }
+	if artifact.Matches(rc.env.Dir, def.Outputs, pt.entry.Files, open) {
+		return nil
+	}
+	rc.markWritten()
+	return artifact.Restore(rc.env.Dir, def.Outputs, pt.entry.Files, open)
+}
+
+func (rc *resultCache) markWritten() {
+	if rc == nil {
+		return
+	}
+	rc.written.Store(true)
 }
 
 func (rc *resultCache) replay(pt *part, dst string) error {

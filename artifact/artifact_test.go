@@ -157,3 +157,70 @@ func TestUnwrittenNamesTheFileTheRunLeftAsItWas(t *testing.T) {
 		t.Fatalf("a rewritten file is a produced one: %v", err)
 	}
 }
+
+func TestMatchesIsTrueOnlyWhenTheDiskHoldsExactlyTheStoredSet(t *testing.T) {
+	a, abody := file("dist/a.js", "built", 0o755)
+	c, cbody := file("dist/sub/c.js", "deep", 0o644)
+	files := []port.OutputFile{a, c}
+	globs := []string{"dist/**"}
+	setup := func() string {
+		root := t.TempDir()
+		write(t, root, "dist/a.js", abody, 0o755)
+		write(t, root, "dist/sub/c.js", cbody, 0o644)
+		return root
+	}
+	if !artifact.Matches(setup(), globs, files, opener([]string{abody, cbody})) {
+		t.Fatal("an identical set must match")
+	}
+	cases := map[string]func(root string){
+		"same size, other bytes": func(root string) { write(t, root, "dist/a.js", "BUILT", 0o755) },
+		"other mode":             func(root string) { write(t, root, "dist/a.js", abody, 0o644) },
+		"extra file":             func(root string) { write(t, root, "dist/extra.js", "x", 0o644) },
+		"missing file":           func(root string) { _ = os.Remove(filepath.Join(root, "dist", "sub", "c.js")) },
+	}
+	for name, damage := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := setup()
+			damage(root)
+			if artifact.Matches(root, globs, files, opener([]string{abody, cbody})) {
+				t.Fatal("a differing set must not match")
+			}
+		})
+	}
+}
+
+func TestMatchesIsFalseWhenAStoredFileIsCorrupt(t *testing.T) {
+	a, abody := file("dist/a.js", "built", 0o755)
+	root := t.TempDir()
+	write(t, root, "dist/a.js", abody, 0o755)
+	if artifact.Matches(root, []string{"dist/**"}, []port.OutputFile{a}, opener([]string{"tampered"})) {
+		t.Fatal("a corrupt stored file must not match")
+	}
+}
+
+func TestRestoreRefusesAStoredModeBeyondThePermissionBits(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "dist/keep.js", "kept", 0o644)
+	for name, mode := range map[string]uint32{"setuid": 0o4755, "setgid": 0o2755, "sticky": 0o1755, "type bits": 0o20000644} {
+		f, body := file("dist/a.js", "x", mode)
+		if err := artifact.Restore(root, []string{"dist/**"}, []port.OutputFile{f}, opener([]string{body})); !errors.Is(err, artifact.ErrMode) {
+			t.Errorf("%s: err = %v, want ErrMode", name, err)
+		}
+		if artifact.Matches(root, []string{"dist/**"}, []port.OutputFile{f}, opener([]string{body})) {
+			t.Errorf("%s: a special mode matched", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "dist", "a.js")); !os.IsNotExist(err) || read(t, root, "dist/keep.js") != "kept" {
+		t.Fatalf("a refused restore changed the disk: %v", err)
+	}
+}
+
+func TestRestoreRefusesABackslashOrAColonInAStoredPath(t *testing.T) {
+	root := t.TempDir()
+	for _, p := range []string{`dist/..\..\evil.js`, `dist/a\b.js`, "dist/c:evil.js"} {
+		f, body := file(p, "x", 0o644)
+		if err := artifact.Restore(root, []string{"dist/**"}, []port.OutputFile{f}, opener([]string{body})); !errors.Is(err, artifact.ErrOutside) {
+			t.Errorf("%q: err = %v, want ErrOutside", p, err)
+		}
+	}
+}

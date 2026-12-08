@@ -18,7 +18,7 @@ func (Repo) Changed(ctx context.Context, dir, from, to string) ([]string, error)
 	if to != "" {
 		return diffNames(ctx, dir, from+"..."+to)
 	}
-	base, err := mergeBase(ctx, dir, from)
+	base, err := mergeBase(ctx, dir, from, "HEAD")
 	if err != nil {
 		return nil, err
 	}
@@ -33,8 +33,13 @@ func (Repo) Changed(ctx context.Context, dir, from, to string) ([]string, error)
 	return unique(slices.Concat(changed, splitNUL(out))), nil
 }
 
-func mergeBase(ctx context.Context, dir, from string) (string, error) {
-	out, err := neutralGit(ctx, dir, "merge-base", from, "HEAD").Output()
+// MergeBase returns the commit from and to share, the one Changed compares with. It runs git.
+func (Repo) MergeBase(ctx context.Context, dir, from, to string) (string, error) {
+	return mergeBase(ctx, dir, from, to)
+}
+
+func mergeBase(ctx context.Context, dir, from, to string) (string, error) {
+	out, err := neutralGit(ctx, dir, "merge-base", from, to).Output()
 	if err == nil {
 		return strings.TrimSpace(string(out)), nil
 	}
