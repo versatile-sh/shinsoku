@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-# usage: measure.py <command> [args...]; prints "wall_ms cpu_ms rss_mb exit" of the child, output discarded.
+# usage: measure.py <command> [args...]; prints "wall_ms cpu_ms rss_mb exit" of the child; its output is discarded, or written to $MEASURE_OUT when set.
 import os
 import sys
 import time
 
-devnull = os.open(os.devnull, os.O_WRONLY)
+sink = os.environ.get("MEASURE_OUT")
+devnull = os.open(sink, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644) if sink else os.open(os.devnull, os.O_WRONLY)
 actions = [(os.POSIX_SPAWN_DUP2, devnull, 1), (os.POSIX_SPAWN_DUP2, devnull, 2)]
 start = time.monotonic_ns()
 pid = os.posix_spawnp(sys.argv[1], sys.argv[1:], os.environ, file_actions=actions)
