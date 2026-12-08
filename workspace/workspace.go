@@ -62,46 +62,19 @@ func Load(root string) (port.Workspace, bool, error) {
 }
 
 func load(fsys iofs.FS) (port.Workspace, bool, error) {
-	data, err := iofs.ReadFile(fsys, "package.json")
-	if errors.Is(err, iofs.ErrNotExist) {
-		return port.Workspace{}, false, nil
+	layout, ok, err := readLayout(fsys)
+	if err != nil || !ok {
+		return port.Workspace{}, false, err
 	}
+	pkgs, raw, err := packages(fsys, layout.match)
 	if err != nil {
 		return port.Workspace{}, false, err
 	}
-	var top manifest
-	if err := json.Unmarshal(data, &top); err != nil {
-		return port.Workspace{}, false, fmt.Errorf("package.json: %w", err)
-	}
-	pnpmFile, pnpmErr := iofs.ReadFile(fsys, "pnpm-workspace.yaml")
-	if pnpmErr != nil && !errors.Is(pnpmErr, iofs.ErrNotExist) {
-		return port.Workspace{}, false, pnpmErr
-	}
-	if pnpmErr != nil && len(top.Workspaces) == 0 {
-		return port.Workspace{}, false, nil
-	}
-	manager, err := detect(fsys, top, pnpmErr == nil)
-	if err != nil {
-		return port.Workspace{}, false, err
-	}
-	var globs []string
-	link := true
-	if manager == PNPM {
-		if globs, link, err = pnpmConfig(fsys, pnpmFile); err != nil {
-			return port.Workspace{}, false, err
-		}
-	} else if globs, err = workspaceGlobs(top.Workspaces); err != nil {
-		return port.Workspace{}, false, err
-	}
-	pkgs, raw, err := packages(fsys, globs)
-	if err != nil {
-		return port.Workspace{}, false, err
-	}
-	linkDeps(pkgs, raw, link)
+	linkDeps(pkgs, raw, layout.link)
 	if cycle := findCycle(pkgs); len(cycle) > 0 {
 		return port.Workspace{}, false, fmt.Errorf("workspace packages depend on each other in a cycle: %s (fix: remove one of these dependencies)", strings.Join(cycle, " -> "))
 	}
-	return port.Workspace{Manager: manager, Packages: pkgs}, true, nil
+	return port.Workspace{Manager: layout.Manager, Packages: pkgs}, true, nil
 }
 
 func detect(fsys iofs.FS, top manifest, pnpmFile bool) (string, error) {
@@ -291,11 +264,7 @@ func (m matcher) match(rel string) bool {
 	return !out
 }
 
-func packages(fsys iofs.FS, globs []string) ([]port.Package, map[string]manifest, error) {
-	m, err := compile(globs)
-	if err != nil {
-		return nil, nil, err
-	}
+func packages(fsys iofs.FS, m matcher) ([]port.Package, map[string]manifest, error) {
 	dirs := map[string]bool{}
 	for _, r := range m.roots {
 		walkDirs(fsys, r.dir, r.depth, func(rel string) {

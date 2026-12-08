@@ -109,6 +109,7 @@ shinsoku <command> [flags]
 | `boundaries [--filter s] [--json]` | Checks imports that leave their package, undeclared dependencies and tag rules. See [Boundaries](#boundaries). |
 | `watch [task...] [--by package\|inputs]` | Reruns the tasks a file change reaches, until Ctrl-C. |
 | `prune <package pattern...>`, `prune <workspace package...>` | A copy of the repository with only what those Go packages need, or a JS workspace cut down to those packages with a pruned lockfile: [Pruning a JS workspace](#prune-js). |
+| `gen [workspace\|<generator>]` | Creates a workspace package, or renders a folder of templates. See [Generators](#generators). |
 | `microfrontends [--json]` | The routing table of the workspace's `microfrontends.json`. See [Microfrontends](#microfrontends). |
 | `daemon [status\|stop] [--idle d]` | Watches the project tree so a run whose every task is served skips the scan. Opt in, Linux. |
 | `version`, `help` | The version, and the command list. |
@@ -255,6 +256,8 @@ A change never counts when git ignores it, when it is in `.shinsoku/`, `.git/` o
 | `turbo watch` | `shinsoku watch` |
 | `turbo prune <pkg> [--docker] [--production] [--out-dir] [--use-gitignore]` | `shinsoku prune <pkg> [--docker] [--production] [--out-dir] [--use-gitignore]`: [Pruning a JS workspace](#prune-js); `shinsoku prune <package pattern...>` for Go packages |
 | `turbo run --dry` | `shinsoku run --dry` |
+| `turbo gen workspace --empty` | `shinsoku gen workspace --name <name>`: [Generators](#generators) |
+| `turbo gen <generator>` | `shinsoku gen <generator>`, with a folder of templates in place of a plop file |
 | `turbo dev` with a `microfrontends.json` | `shinsoku run dev`: the same local proxy, [Microfrontends](#microfrontends) |
 | `turbo run --filter`, `turbo ls --filter` | `shinsoku run --filter`, `ls`, `graph` and `prune --filter`: [Filtering packages](#filter) |
 
@@ -343,6 +346,36 @@ A rename counts both paths. A changed file reaches the package whose directory h
 `--affected` is `--filter=...[main...HEAD]` plus the staged, unstaged and untracked files: the packages with changes and the packages that depend on them. `SHINSOKU_SCM_BASE` and `SHINSOKU_SCM_HEAD` name the refs (`TURBO_SCM_BASE` and `TURBO_SCM_HEAD` work too); with a head set, only committed changes count. With no base set, the base is `main`, then `origin/main`; if neither exists the command exits 2 and names the variable to set. With `--filter`, only the packages both choose are affected.
 
 The unit is the package: any changed file of a package affects all its tasks, and a file that matches `globalDependencies`, the default `always` list, a configuration file at the root (`shinsoku.yml`, `shinsoku.json`, `turbo.json`, `turbo.jsonc`) or the root `package.json` affects every package. A changed lockfile affects the packages whose external dependency closure (the same one the cache key uses) differs between the merge base and the head, and the packages that depend on them; when the two closures cannot be compared, every package. A rename counts both paths. A shallow clone that lacks the history counts every package as affected and says so on stderr. Each task in `run --json` carries `affected` (with its `status` and `exit_code`): `changed: <files>`, `depends on changed <packages>`, `global dependency <file> changed`, `dependencies changed in <lockfile>`, or `needed by an affected task` for a task an affected task needs. `ls --affected --json` carries the same field.
+
+<a id="generators"></a>
+
+### Generators
+
+`shinsoku gen workspace --name <name>` adds an empty package to a JS workspace: a `package.json` with `version` `0.0.0`, `private` and placeholder `dev`, `build`, `test` and `lint` scripts, and a `README.md`, the same files `turbo gen workspace --empty` writes. `--type app` puts it in the folder of the `apps/*` workspace glob, `--type package` (the default) in that of `packages/*`, else the first `<dir>/*` glob; a scoped name keeps only its last part for the folder. `--destination <dir>` chooses the folder. The root `package.json` and the lockfile are not changed; run the package manager's install to link it.
+
+A custom generator is a folder `generators/<name>/` with a `generator.json`:
+
+```json
+{
+  "description": "A library",
+  "destination": "packages/{{ name | kebab }}",
+  "prompts": [
+    {"name": "name", "message": "library name", "required": true},
+    {"name": "license", "default": "MIT"}
+  ]
+}
+```
+
+`shinsoku gen <name> --name "Data Grid" --license Apache-2.0` renders every other file of the folder under the destination (`--destination` overrides it). Each prompt is a flag; a required prompt without a flag or a default exits 2 and names the flag, and nothing prompts on the terminal. `{{ name }}` stands for the value of the prompt `name`, and `{{ name | kebab }}` for it passed through a filter: `lower`, `upper`, `kebab`, `snake`, `camel` or `pascal`, chained left to right (`{{ name | kebab | upper }}`). Placeholders are expanded in every file and folder name, so `{{ name | pascal }}.tsx` names a file. Only a file ending in `.tmpl` has its content expanded too, and it loses the suffix; other files, such as code that uses `{{`, are copied as they are. A placeholder that names no prompt, an unknown filter or a `{{` without `}}` is an error that lists them. Nothing in a template runs code: a placeholder is a name and filters, nothing else. `shinsoku gen` lists the generators.
+
+Both forms check the whole plan before writing anything:
+
+- A path that renders outside the project, an absolute path or one with `..`, is refused, and writes go through the project root, so a symlink cannot lead out of it. A `generators/` folder or generator folder that is a symbolic link is refused.
+- A file that already exists stops the command with nothing written, unless `--force`. A folder where a file goes, a file where a folder goes, or two files of the plan on one path stop it even with `--force`. `--force` replaces a symbolic link with a regular file and never writes through it, and an overwritten file takes the template's mode. A write that fails halfway removes only the files and folders it created and puts back what it replaced, content, mode and links; a file that appears after the check is never overwritten without `--force`.
+- In a JS workspace, a generated `package.json` must land in a folder the workspace globs cover and carry a name no other package, and no other file of the plan, has. After writing, the workspace is read again and each new package is shown as it joins. Outside a workspace, a `package.json` is written like any other file.
+- `--dry-run` prints the files that would be written and writes nothing; it fails where the real run would.
+
+`shinsoku gen` lists a generator whose `generator.json` does not load with its error, and warns that a `generators/workspace` folder is hidden by the built-in generator.
 
 <a id="microfrontends"></a>
 
