@@ -121,17 +121,24 @@ func check(o Options) error {
 	case len(o.Tasks) == 0:
 		return fmt.Errorf("%w: no task to prune for (fix: name at least one task)", ErrInvalid)
 	}
-	entries, err := os.ReadDir(o.Out)
-	if err != nil && !errors.Is(err, iofs.ErrNotExist) {
+	if err := checkOut(o.Out); err != nil {
 		return err
-	}
-	if len(entries) > 0 {
-		return fmt.Errorf("%w: %s is not empty (fix: remove it or pick another --out)", ErrInvalid, o.Out)
 	}
 	for _, t := range o.Tasks {
 		if len(t.Packages) == 0 {
 			return fmt.Errorf("%w: task %q covers no Go package (fix: give it package patterns)", ErrInvalid, t.ID)
 		}
+	}
+	return nil
+}
+
+func checkOut(out string) error {
+	entries, err := os.ReadDir(out)
+	if err != nil && !errors.Is(err, iofs.ErrNotExist) {
+		return err
+	}
+	if len(entries) > 0 {
+		return fmt.Errorf("%w: %s is not empty (fix: remove it or pick another --out)", ErrInvalid, out)
 	}
 	return nil
 }
