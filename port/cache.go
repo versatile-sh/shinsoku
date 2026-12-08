@@ -26,7 +26,7 @@ type CacheConfig struct {
 const CacheEntryVersion = 2
 
 // CacheEntry is the stored result of one passing step: where it came from and the end of its log. Remote marks an entry
-// fetched from a remote cache, and Signed one whose artifact passed signature verification.
+// fetched from a remote cache, and SignedBy names the signing key its artifact was verified with.
 type CacheEntry struct {
 	Version  int           `json:"version,omitempty"`
 	Key      string        `json:"key"`
@@ -45,7 +45,13 @@ type CacheEntry struct {
 	Files    []OutputFile  `json:"files,omitempty"`
 	Restores bool          `json:"restores,omitempty"`
 	Remote   bool          `json:"remote,omitempty"`
-	Signed   bool          `json:"signed,omitempty"`
+	SignedBy string        `json:"signed_by,omitempty"`
+}
+
+// TrustedUnder reports whether e may be used when keyID names the current signing key: a local entry always, a remote one
+// only when it was verified with that key.
+func (e CacheEntry) TrustedUnder(keyID string) bool {
+	return !e.Remote || (e.SignedBy != "" && e.SignedBy == keyID)
 }
 
 // OutputFile is one file of a step's declared outputs kept beside its entry: its path under the project, the digest of its content and its mode.

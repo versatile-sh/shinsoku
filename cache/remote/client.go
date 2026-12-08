@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -94,6 +95,16 @@ func status(resp *http.Response) error {
 		return fmt.Errorf("the remote cache answered HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// KeyID names a signing key without revealing it, so trust earned under one key ends when the key changes; empty for no key.
+func KeyID(key []byte) string {
+	if len(key) == 0 {
+		return ""
+	}
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte("shinsoku-remote-key-id:v1"))
+	return hex.EncodeToString(m.Sum(nil)[:16])
 }
 
 // Tag is the base64 HMAC-SHA256 of an artifact under key, bound to its hash and team.
