@@ -48,7 +48,7 @@ func TestARealTurboJSONLoadsAndNamesTheKeysItIgnores(t *testing.T) {
 func TestKeysThatChangeBehaviourAreErrorsNotWarnings(t *testing.T) {
 	cases := map[string]struct{ file, want string }{
 		"pipeline":     {`{"pipeline": {"build": {}}}`, `renamed tasks in Turborepo 2 (fix: rename the key to "tasks")`},
-		"futureFlags":  {`{"futureFlags": {"affectedUsingTaskInputs": true}, "tasks": {"b": {}}}`, "futureFlags affectedUsingTaskInputs change how Turborepo resolves tasks"},
+		"futureFlags":  {`{"futureFlags": {"filterUsingTasks": true, "x": 1}, "tasks": {"b": {}}}`, "futureFlags filterUsingTasks changes how Turborepo resolves tasks"},
 		"envMode":      {`{"envMode": "paranoid", "tasks": {"b": {}}}`, `envMode "paranoid" is not loose or strict`},
 		"unknown":      {`{"banana": 1, "tasks": {"b": {}}}`, `unknown key "banana"`},
 		"task extends": {`{"tasks": {"b": {"extends": false}}}`, `unknown key "extends" in task "b"`},
@@ -61,7 +61,14 @@ func TestKeysThatChangeBehaviourAreErrorsNotWarnings(t *testing.T) {
 	}
 }
 
-func TestAnEmptyFutureFlagsObjectIsAccepted(t *testing.T) {
+func TestFutureFlagsThatDoNotChangeTasksWarnByName(t *testing.T) {
+	cfg, err := jsonfile.Parse("turbo.json", []byte(`{"futureFlags": {"zeta": true, "longerSignatureKey": true}, "tasks": {"b": {}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Notices) != 1 || cfg.Notices[0] != "turbo.json: futureFlags longerSignatureKey, zeta are ignored: they do not change how shinsoku resolves tasks" {
+		t.Errorf("notices %q", cfg.Notices)
+	}
 	if _, err := jsonfile.Parse("turbo.json", []byte(`{"futureFlags": {}, "tasks": {"b": {}}}`)); err != nil {
 		t.Fatal(err)
 	}

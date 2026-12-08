@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -33,6 +34,8 @@ var ignoredTaskTable = []reason{
 	{"tags", "they label tasks for turbo boundaries, which shinsoku does not run"},
 }
 
+var semanticFlags = []string{"affectedUsingTaskInputs", "filterUsingTasks", "globalConfiguration"}
+
 func ignoredTop() []string { return keysOf(ignoredTopTable) }
 
 func ignoredTask() []string { return keysOf(ignoredTaskTable) }
@@ -51,21 +54,22 @@ func ignoredKeys(top map[string]json.RawMessage) ([]string, error) {
 	if top["pipeline"] != nil {
 		return nil, errors.New(`pipeline was renamed tasks in Turborepo 2 (fix: rename the key to "tasks")`)
 	}
+	var out []string
 	if raw := top["futureFlags"]; raw != nil {
 		var flags map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &flags); err != nil {
 			return nil, errors.New("futureFlags must be a JSON object")
 		}
-		if len(flags) > 0 {
-			names := make([]string, 0, len(flags))
-			for name := range flags {
-				names = append(names, name)
+		names := slices.Sorted(maps.Keys(flags))
+		for _, name := range names {
+			if slices.Contains(semanticFlags, name) {
+				return nil, fmt.Errorf("futureFlags %s changes how Turborepo resolves tasks, and shinsoku does not implement it (fix: remove the flag, or run turbo)", name)
 			}
-			slices.Sort(names)
-			return nil, fmt.Errorf("futureFlags %s change how Turborepo resolves tasks, and shinsoku has no such behaviour (fix: remove them, or run turbo)", strings.Join(names, ", "))
+		}
+		if len(names) > 0 {
+			out = append(out, fmt.Sprintf("futureFlags %s are ignored: they do not change how shinsoku resolves tasks", strings.Join(names, ", ")))
 		}
 	}
-	var out []string
 	for _, r := range ignoredTopTable {
 		if top[r.key] != nil {
 			out = append(out, fmt.Sprintf("key %s is ignored: %s", r.key, r.why))
