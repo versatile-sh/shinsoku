@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -27,6 +28,7 @@ type runOptions struct {
 	failFast   bool
 	only       bool
 	outputLogs string
+	envMode    string
 	summarize  bool
 	label      string
 	allowDirty bool
@@ -36,6 +38,11 @@ type runOptions struct {
 	ui         string
 	cwd        string
 }
+
+const (
+	envLoose  = "loose"
+	envStrict = "strict"
+)
 
 const (
 	logsFull       = "full"
@@ -58,6 +65,7 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	fs.BoolVar(&o.failFast, "fail-fast", false, "")
 	fs.BoolVar(&o.only, "only", false, "")
 	fs.StringVar(&o.outputLogs, "output-logs", logsFull, "")
+	fs.StringVar(&o.envMode, "env-mode", "", "")
 	fs.BoolVar(&o.summarize, "summarize", false, "")
 	fs.StringVar(&o.gate, "gate", "", "")
 	fs.StringVar(&o.label, "label", "", "")
@@ -85,6 +93,8 @@ func (o runOptions) check() error {
 	switch {
 	case !slices.Contains([]string{logsFull, logsErrorsOnly, logsNone}, o.outputLogs):
 		return badUsage(fmt.Sprintf("--output-logs %q: use full, errors-only or none", o.outputLogs))
+	case o.envMode != "" && o.envMode != envLoose && o.envMode != envStrict:
+		return badUsage(fmt.Sprintf("--env-mode %q: use loose or strict", o.envMode))
 	case o.ui != "" && o.ui != term.UIStream && o.ui != term.UITUI:
 		return badUsage(fmt.Sprintf("--ui %q: use tui or stream", o.ui))
 	case o.graph && o.dry != "":
@@ -132,6 +142,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	if err != nil {
 		return err
 	}
+	g = withEnvMode(g, o.envMode, env.Dir)
 	scoped, err := scope(g, cfg, o)
 	if err != nil {
 		return err
@@ -160,6 +171,19 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 		return errFailed
 	}
 	return nil
+}
+
+func withEnvMode(g port.Gate, flagMode, root string) port.Gate {
+	mode := cmp.Or(flagMode, g.EnvMode)
+	if mode != envStrict {
+		return g
+	}
+	g.Steps = slices.Clone(g.Steps)
+	for i := range g.Steps {
+		g.Steps[i].EnvStrict = true
+		g.Steps[i].Declared = slices.Concat(inferredEnv(filepath.Join(root, g.Steps[i].Dir)), g.Steps[i].Declared)
+	}
+	return g
 }
 
 func scope(g port.Gate, cfg port.Config, o runOptions) (port.Gate, error) {

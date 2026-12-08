@@ -40,6 +40,7 @@ var runCommand = command{
 		{[]string{"graph"}, "[=file]", "print the task graph of the named tasks instead of running: DOT on stdout, or written to a file\nending in .dot, .mmd or .json"},
 		{[]string{"force"}, "", "read no cached result: every task runs; passing results are still stored"},
 		{[]string{"no-cache"}, "", "neither read nor store cached results"},
+		{[]string{"env-mode"}, "<loose|strict>", "loose (default) gives a task every variable and hashes all but those it passes through;\nstrict gives it only PATH, SHELL, SYSTEMROOT and the env and passThroughEnv it declares, and hashes the declared ones"},
 		{[]string{"concurrency", "jobs"}, "<n|N%>", "tasks running at once (default half the CPUs); 1 runs one at a time"},
 		{[]string{"continue"}, "[=false]", "keep going after a failure, skipping only the tasks that need it (default true);\n--continue=false stops everything at the first failure"},
 		{[]string{"fail-fast"}, "", "same as --continue=false"},
