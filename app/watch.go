@@ -5,14 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"time"
 
-	"github.com/versatile-sh/shinsoku/core/affect"
 	"github.com/versatile-sh/shinsoku/core/plan"
 	"github.com/versatile-sh/shinsoku/core/watchloop"
+	"github.com/versatile-sh/shinsoku/daemon"
 	"github.com/versatile-sh/shinsoku/golist"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/watch"
@@ -21,12 +23,17 @@ import (
 var watchCommand = command{
 	name: "watch", args: "[task...]",
 	summary: "Run tasks, then rerun each one a file change reaches, until Ctrl-C.",
-	about: "With no task, every task no other task needs is watched, which covers the whole check. A task is rerun with the\n" +
-		"tasks it needs. A change while a task runs cancels that run and starts it again. A change of the configuration\n" +
-		"or of go.mod, go.sum, go.work or go.work.sum is read at once; files git ignores and .shinsoku/ never count.\n" +
-		"Ctrl-C stops the running tasks and exits 0.",
+	about: "With no task, every task no other task needs is watched, which covers the whole check. A change reruns only the\n" +
+		"steps it reaches, with the steps they need; tasks that share a step run as one. In a JS workspace a change in a package\n" +
+		"reruns its tasks and those of every package that depends on it (--by package), or only the tasks whose inputs it\n" +
+		"matches (--by inputs); a lockfile change reruns the packages whose locked dependencies changed. A change while a task\n" +
+		"runs cancels that run and starts it again. A change of the configuration, of go.mod, go.sum, go.work or go.work.sum,\n" +
+		"or of a package.json is read at once; files git ignores, declared outputs, files whose content did not change and\n" +
+		".shinsoku/ never count. On Linux the tree is watched with inotify, elsewhere it is scanned. Ctrl-C stops the running\n" +
+		"tasks and exits 0.",
 	options: []option{
-		{[]string{"interval"}, "<duration>", "how often the tree is scanned for changes (default 500ms)"},
+		{[]string{"by"}, "package|inputs", "what a workspace package task reruns on: any file of its package (default) or its inputs"},
+		{[]string{"interval"}, "<duration>", "how often the tree is scanned for changes where inotify is not used (default 500ms)"},
 		{[]string{"debounce"}, "<duration>", "how long the tree must stay quiet before tasks rerun (default 200ms)"},
 		gateOption,
 		cwdOption,
@@ -35,6 +42,7 @@ var watchCommand = command{
 
 func watchCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) error {
 	fs := flagSet(watchCommand)
+	by := fs.String("by", watchByPackage, "")
 	interval := fs.Duration("interval", watch.DefaultInterval, "")
 	debounce := fs.Duration("debounce", watchloop.DefaultDebounce, "")
 	name := fs.String("gate", "", "")
@@ -46,32 +54,48 @@ func watchCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	if *interval <= 0 || *debounce <= 0 {
 		return badUsage("--interval and --debounce must be above 0")
 	}
+	if *by != watchByPackage && *by != watchByInputs {
+		return badUsage(fmt.Sprintf("--by %q is not package or inputs", *by))
+	}
 	if env, err = env.at(*cwd); err != nil {
 		return err
 	}
 	out := &lockedWriter{w: stdout}
+	locks := &stepLocks{held: map[string]chan struct{}{}}
+	hashes := newContentHashes(env.Dir)
+	var gate atomic.Pointer[port.Gate]
 	load := func(ctx context.Context) (watchloop.Config, error) {
-		return watchConfig(ctx, env, *name, tasks, *debounce)
+		return watchConfig(ctx, env, *name, tasks, *debounce, *by, hashes, &gate)
 	}
 	if _, err := load(ctx); err != nil {
 		return err
 	}
+	skip := func(dir string) bool { return dir == stateDir || path.Base(dir) == "node_modules" }
+	ticker := func(d time.Duration) (<-chan time.Time, func()) {
+		t := time.NewTicker(d)
+		return t.C, t.Stop
+	}
+	var watcher port.Watcher = watch.Poller{Root: env.Dir, Interval: *interval, Skip: skip, Ticker: ticker}
+	if w, err := (daemon.Changes{Root: env.Dir, Skip: skip, Ticker: ticker, Now: env.Now}).Start(); err == nil {
+		watcher = w
+		if c, ok := w.(io.Closer); ok {
+			defer c.Close()
+		}
+	} else if !errors.Is(err, daemon.ErrUnsupported) {
+		fmt.Fprintln(out, "inotify cannot watch the tree, scanning it instead:", err)
+	}
 	session := watch.Session{
-		Watcher: watch.Poller{
-			Root: env.Dir, Interval: *interval,
-			Skip: func(dir string) bool { return dir == stateDir || path.Base(dir) == "node_modules" },
-			Ticker: func(d time.Duration) (<-chan time.Time, func()) {
-				t := time.NewTicker(d)
-				return t.C, t.Stop
-			},
-		},
-		Load: load,
-		Run: func(ctx context.Context, task string) error {
-			err := runCmd(ctx, env, []string{"--gate", *name, task}, out, out)
-			if errors.Is(err, errFailed) {
-				return errors.New("a step failed")
+		Watcher: watcher,
+		Load:    load,
+		Run: func(ctx context.Context, unit string, steps []string) error {
+			run := func(args []string) error {
+				err := runCmd(ctx, env, append([]string{"--gate", *name}, args...), out, out)
+				if errors.Is(err, errFailed) {
+					return errors.New("a step failed")
+				}
+				return err
 			}
-			return err
+			return locks.run(ctx, *gate.Load(), unit, steps, run)
 		},
 		Now: env.Now, After: time.After, Out: out,
 	}
@@ -79,7 +103,8 @@ func watchCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	return session.Watch(ctx)
 }
 
-func watchConfig(ctx context.Context, env Env, name string, tasks []string, debounce time.Duration) (watchloop.Config, error) {
+func watchConfig(ctx context.Context, env Env, name string, tasks []string, debounce time.Duration, by string, hashes *contentHashes, gate *atomic.Pointer[port.Gate]) (watchloop.Config, error) {
+	hashes.reset()
 	cfg, err := loadConfig(env)
 	if err != nil {
 		return watchloop.Config{}, err
@@ -91,22 +116,36 @@ func watchConfig(ctx context.Context, env Env, name string, tasks []string, debo
 	if len(tasks) == 0 {
 		tasks = sinks(g)
 	}
+	if len(tasks) == 0 {
+		return watchloop.Config{}, fmt.Errorf("watch: gate %s has no task to watch", g.Name)
+	}
 	closures := map[string][]string{}
 	for _, t := range tasks {
 		if err := knownTask(g, cfg, t); err != nil {
 			return watchloop.Config{}, err
 		}
-		sub, err := plan.Select(g, []string{t})
+		sub, err := plan.Select(g, plan.Named(g, t))
 		if err != nil {
 			return watchloop.Config{}, err
 		}
 		closures[t] = ids(sub)
 	}
-	out := watchloop.Config{
-		Tasks: tasks, Debounce: debounce, StateDir: stateDir, ConfigFiles: formatFiles(env),
-		Select:      func(paths []string) []string { return reached(ctx, env, g, closures, paths) },
-		Restartable: func(task string) bool { return restartable(g, closures[task]) },
+	sel, err := newWatchSelector(env, g, by)
+	if err != nil {
+		return watchloop.Config{}, err
 	}
+	units := watchUnits(g, tasks, closures)
+	out := watchloop.Config{
+		Tasks: slices.Collect(maps.Keys(units)), Debounce: debounce, StateDir: stateDir,
+		ConfigFiles: formatFiles(env),
+		Reloads:     sel.graphFile,
+		Reads:       func(unit, p string) bool { return sel.reads(units[unit], p) },
+		Select:      func(paths []string) map[string][]string { return sel.pick(ctx, units, paths) },
+		Restartable: func(unit string) bool { return restartable(g, slices.Collect(maps.Keys(units[unit].closure))) },
+		Output:      sel.output,
+		Unchanged:   hashes.unchanged,
+	}
+	gate.Store(&g)
 	if ig, ok := env.Registry.Repo.(interface {
 		Ignored(ctx context.Context, dir string, paths []string) ([]string, error)
 	}); ok {
@@ -141,67 +180,6 @@ func sinks(g port.Gate) []string {
 	for _, s := range g.Steps {
 		if !needed[s.ID] {
 			out = append(out, s.ID)
-		}
-	}
-	return out
-}
-
-func reached(ctx context.Context, env Env, g port.Gate, closures map[string][]string, paths []string) []string {
-	every := func() []string {
-		out := make([]string, 0, len(closures))
-		for t := range closures {
-			out = append(out, t)
-		}
-		return out
-	}
-	always, err := affect.Compile(append(slices.Clone(affect.DefaultAlways), g.Always...))
-	if err != nil {
-		return every()
-	}
-	hit := map[string]bool{}
-	var goSteps []port.Step
-	for _, step := range g.Steps {
-		globs, err := plan.AffectInputs(step)
-		if err != nil {
-			return every()
-		}
-		inputs, err := affect.Compile(globs)
-		if err != nil {
-			return every()
-		}
-		for _, p := range paths {
-			if ok, _ := always.Match(p); ok {
-				hit[step.ID] = true
-				break
-			}
-			if ok, _ := inputs.Match(p); ok {
-				hit[step.ID] = true
-				break
-			}
-		}
-		if step.Go != nil && !hit[step.ID] {
-			goSteps = append(goSteps, step)
-		}
-	}
-	if len(goSteps) > 0 {
-		files, err := goClosureFiles(ctx, env, goSteps)
-		if err != nil {
-			return every()
-		}
-		for _, step := range goSteps {
-			set := files[step.ID]
-			for _, p := range paths {
-				if set[p] {
-					hit[step.ID] = true
-					break
-				}
-			}
-		}
-	}
-	var out []string
-	for t, closure := range closures {
-		if slices.ContainsFunc(closure, func(id string) bool { return hit[id] }) {
-			out = append(out, t)
 		}
 	}
 	return out
