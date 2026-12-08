@@ -23,8 +23,18 @@ func Expand(g port.Gate, w port.Workspace) (port.Gate, error) {
 	}
 	for _, p := range w.Packages {
 		x.pkgs[p.Name] = p
+		for _, id := range slices.Sorted(maps.Keys(p.Tasks)) {
+			if !p.Tasks[id].Script {
+				return port.Gate{}, invalid(g.Name, id, fmt.Sprintf("has a command in the turbo.json of package %s", p.Name), "leave out command: a package file configures the package script of that name")
+			}
+			if _, root := x.templates[id]; !root {
+				x.extra = append(x.extra, id)
+			}
+		}
 	}
-	if len(x.templates) == 0 {
+	slices.Sort(x.extra)
+	x.extra = slices.Compact(x.extra)
+	if len(x.templates) == 0 && len(x.extra) == 0 {
 		for _, s := range g.Steps {
 			if i := slices.IndexFunc(s.Needs, WorkspaceNeed); i >= 0 {
 				return port.Gate{}, invalid(g.Name, s.ID, fmt.Sprintf("needs %q, a task of a workspace package, and no task of this file runs a package script", s.Needs[i]), "leave out command on the task the need names, or name a task of this file")
@@ -51,10 +61,24 @@ func Expand(g port.Gate, w port.Workspace) (port.Gate, error) {
 			continue
 		}
 		for _, p := range w.Packages {
-			if _, ok := p.Scripts[s.ID]; !ok {
+			tpl, ok := x.tpl(p, s.ID)
+			if _, has := p.Scripts[s.ID]; !ok || !has {
 				continue
 			}
-			t, err := x.packageStep(s, p)
+			t, err := x.packageStep(tpl, p)
+			if err != nil {
+				return port.Gate{}, err
+			}
+			out.Steps = append(out.Steps, t)
+		}
+	}
+	for _, id := range x.extra {
+		for _, p := range w.Packages {
+			tpl, ok := x.tpl(p, id)
+			if _, has := p.Scripts[id]; !ok || !has {
+				continue
+			}
+			t, err := x.packageStep(tpl, p)
 			if err != nil {
 				return port.Gate{}, err
 			}
@@ -62,7 +86,7 @@ func Expand(g port.Gate, w port.Workspace) (port.Gate, error) {
 		}
 	}
 	out.Tasks = map[string][]string{}
-	for task := range x.templates {
+	for _, task := range slices.Concat(slices.Collect(maps.Keys(x.templates)), x.extra) {
 		var ids []string
 		for _, p := range w.Packages {
 			n, err := x.node(p.Name, task)
@@ -95,6 +119,7 @@ type expander struct {
 	g         port.Gate
 	w         port.Workspace
 	templates map[string]port.Step
+	extra     []string
 	commands  map[string]bool
 	pkgs      map[string]port.Package
 	memo      map[string][]string
@@ -172,7 +197,7 @@ func (x *expander) need(from, n string, own *port.Package) ([]string, error) {
 	switch {
 	case strings.HasPrefix(n, "^"):
 		task := n[1:]
-		if _, ok := x.templates[task]; !ok {
+		if !x.known(task) {
 			return fail(fmt.Sprintf("and %q is not a task without command, which every package runs", task), "name a task of this file that has no command")
 		}
 		if own == nil {
@@ -192,7 +217,7 @@ func (x *expander) need(from, n string, own *port.Package) ([]string, error) {
 		if _, ok := x.pkgs[pkg]; !ok {
 			return fail(fmt.Sprintf("and no workspace package is named %q", pkg), "use the name field of a workspace package.json")
 		}
-		if _, ok := x.templates[task]; !ok {
+		if !x.known(task) {
 			return fail(fmt.Sprintf("and %q is not a task without command, which every package runs", task), "name a task of this file that has no command")
 		}
 		return x.node(pkg, task)
@@ -212,8 +237,28 @@ func (x *expander) need(from, n string, own *port.Package) ([]string, error) {
 	return out, nil
 }
 
+func (x *expander) known(task string) bool {
+	_, root := x.templates[task]
+	return root || slices.Contains(x.extra, task)
+}
+
+func (x *expander) tpl(p port.Package, task string) (port.Step, bool) {
+	if slices.Contains(p.Without, task) {
+		return port.Step{}, false
+	}
+	if t, ok := p.Tasks[task]; ok {
+		return t, true
+	}
+	t, ok := x.templates[task]
+	return t, ok
+}
+
 func (x *expander) node(pkg, task string) ([]string, error) {
 	p := x.pkgs[pkg]
+	tpl, defined := x.tpl(p, task)
+	if !defined {
+		return nil, nil
+	}
 	if _, ok := p.Scripts[task]; ok {
 		return []string{pkg + "#" + task}, nil
 	}
@@ -225,7 +270,7 @@ func (x *expander) node(pkg, task string) ([]string, error) {
 		return nil, invalid(x.g.Name, task, "is part of a needs cycle through packages without the script: "+strings.Join(append(x.visiting, key), " -> "), "remove one of these needs")
 	}
 	x.visiting = append(x.visiting, key)
-	ids, err := x.needs(x.templates[task], &p)
+	ids, err := x.needs(tpl, &p)
 	x.visiting = x.visiting[:len(x.visiting)-1]
 	if err != nil {
 		return nil, err

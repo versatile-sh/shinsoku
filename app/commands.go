@@ -29,15 +29,17 @@ func (env Env) store() fs.Store {
 }
 
 func loadConfig(env Env) (port.Config, error) {
-	var found []port.ConfigFormat
-	for _, f := range env.Registry.Formats {
-		if _, err := os.Stat(filepath.Join(env.Dir, f.File())); err == nil {
-			found = append(found, f)
-		}
+	found := present(env, env.Registry.Formats)
+	if len(found) == 0 {
+		found = present(env, env.Registry.Fallbacks)
 	}
 	switch len(found) {
 	case 0:
-		return port.Config{}, fmt.Errorf("no %s in %s (fix: shinsoku init)", strings.Join(formatFiles(env), " or "), env.Dir)
+		names := make([]string, len(env.Registry.Formats))
+		for i, f := range env.Registry.Formats {
+			names[i] = f.File()
+		}
+		return port.Config{}, fmt.Errorf("no %s in %s, and no turbo.json to read instead (fix: shinsoku init)", strings.Join(names, " or "), env.Dir)
 	case 1:
 	default:
 		return port.Config{}, badUsage(fmt.Sprintf("both %s and %s are in %s, and shinsoku reads one (fix: keep one of them)", found[0].File(), found[1].File(), env.Dir))
@@ -50,10 +52,20 @@ func loadConfig(env Env) (port.Config, error) {
 	if err != nil {
 		return port.Config{}, err
 	}
-	return expandWorkspace(env, cfg, found[0].File())
+	return expandWorkspace(env, cfg, found[0].File(), data)
 }
 
-func expandWorkspace(env Env, cfg port.Config, file string) (port.Config, error) {
+func present(env Env, formats []port.ConfigFormat) []port.ConfigFormat {
+	var found []port.ConfigFormat
+	for _, f := range formats {
+		if _, err := os.Stat(filepath.Join(env.Dir, f.File())); err == nil {
+			found = append(found, f)
+		}
+	}
+	return found
+}
+
+func expandWorkspace(env Env, cfg port.Config, file string, data []byte) (port.Config, error) {
 	var script string
 	refs := false
 	for _, g := range cfg.Gates {
@@ -81,6 +93,9 @@ func expandWorkspace(env Env, cfg port.Config, file string) (port.Config, error)
 	if !ok {
 		return port.Config{}, fmt.Errorf("%s: task %q has no command, so it runs the package.json script %q of each workspace package, and %s holds no JS workspace (fix: give the task a command)", file, script, script, env.Dir)
 	}
+	if w, err = packageFiles(env, w, file, data, &cfg); err != nil {
+		return port.Config{}, err
+	}
 	for i, g := range cfg.Gates {
 		if cfg.Gates[i], err = plan.Expand(g, w); err != nil {
 			return port.Config{}, fmt.Errorf("%s: %w", file, err)
@@ -90,9 +105,9 @@ func expandWorkspace(env Env, cfg port.Config, file string) (port.Config, error)
 }
 
 func formatFiles(env Env) []string {
-	out := make([]string, len(env.Registry.Formats))
-	for i, f := range env.Registry.Formats {
-		out[i] = f.File()
+	var out []string
+	for _, f := range slices.Concat(env.Registry.Formats, env.Registry.Fallbacks) {
+		out = append(out, f.File())
 	}
 	return out
 }

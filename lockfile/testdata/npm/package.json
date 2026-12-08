@@ -1,0 +1,1 @@
+{"name":"root","private":true,"packageManager":"npm@10.9.2","workspaces":["packages/*"],"dependencies":{"which":"4.0.0"}}
