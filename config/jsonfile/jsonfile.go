@@ -41,7 +41,7 @@ func (Format) Starter() []byte { return Starter() }
 
 var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "globalPassThroughEnv", "envMode", "cache", "cacheDir", "cacheMaxAge", "cacheMaxSize", "tools", "ui", "boundaries"}
 
-var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "outputLogs", "env", "passThroughEnv", "dir", "locks", "isolate", "timeout", "go", "persistent", "interactive", "interruptible", "with"}
+var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "outputLogs", "env", "passThroughEnv", "dir", "locks", "isolate", "timeout", "go", "persistent", "interactive", "interruptible", "with", "tags"}
 
 // Parse reads shinsoku.json content, comments and trailing commas allowed; path is only used in messages. Any broken rule fails the whole file.
 func Parse(path string, data []byte) (port.Config, error) {
@@ -225,6 +225,9 @@ func task(id string, raw json.RawMessage) (port.Step, error) {
 		return port.Step{}, err
 	}
 	if err := decode(fields["inputs"], &s.Inputs, where+" inputs", "a list of globs"); err != nil {
+		return port.Step{}, err
+	}
+	if err := decode(fields["tags"], &s.Tags, where+" tags", "a list of strings"); err != nil {
 		return port.Step{}, err
 	}
 	if fields["outputs"] != nil {
@@ -538,6 +541,9 @@ func taskOf(s port.Step) ordered {
 	}
 	if len(s.Inputs) > 0 {
 		t = append(t, pair{"inputs", s.Inputs})
+	}
+	if len(s.Tags) > 0 {
+		t = append(t, pair{"tags", s.Tags})
 	}
 	if s.OutputsSet {
 		t = append(t, pair{"outputs", s.Outputs})

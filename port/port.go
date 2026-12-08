@@ -65,6 +65,7 @@ type Step struct {
 	Interactive   bool
 	Interruptible bool
 	With          []string
+	Tags          []string
 }
 
 // SourceOptions names the nested tasks whose commands become steps, and those whose commands do not chain.
