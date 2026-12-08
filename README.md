@@ -102,6 +102,7 @@ shinsoku <command> [flags]
 | `run [task...]` | Runs the gate, or the named tasks and the tasks they need. |
 | `ls [--packages]` | Lists the tasks. With `--packages`, lists the Go packages of each `go:` task and the packages of a JS workspace. |
 | `report [run]` | Prints a run. The default is the latest. |
+| `query packages\|tasks\|affected` | The workspace packages, the tasks, or what a change affects and why, as a table or stable JSON. See [Query](#query). |
 | `cache status` | How many entries each task has, and the agreement streak. |
 | `cache clear [--task id]` | Deletes cached results of one task, or of every task. |
 | `graph [--packages]` | The task graph as DOT, Mermaid or JSON. `--packages` adds Go packages and their imports. |
@@ -241,6 +242,8 @@ A stored entry keeps the end of the log of the run that made it (up to 4 MiB) an
 | `turbo run --affected` | `shinsoku run --affected`: [Affected packages](#affected) |
 | `turbo ls --output=json` | `shinsoku ls --packages --json`: the workspace packages, their paths, scripts and dependencies |
 | `turbo run build` with a `build` task in `turbo.json` | a `shinsoku.json` task `build` without `command` |
+| `turbo query affected [--tasks] [--exit-code]` | `shinsoku query affected [--tasks] [--exit-code]`: [Query](#query) |
+| `turbo query ls` | `shinsoku query packages` (`query ls` works too) |
 | `turbo run --graph` | `shinsoku graph` and `shinsoku run --graph` |
 | `turbo watch` | `shinsoku watch` |
 | `turbo prune` | `shinsoku prune <package pattern...>` |
@@ -299,6 +302,44 @@ A rename counts both paths. A changed file reaches the package whose directory h
 `--affected` is `--filter=...[main...HEAD]` plus the staged, unstaged and untracked files: the packages with changes and the packages that depend on them. `SHINSOKU_SCM_BASE` and `SHINSOKU_SCM_HEAD` name the refs (`TURBO_SCM_BASE` and `TURBO_SCM_HEAD` work too); with a head set, only committed changes count. With no base set, the base is `main`, then `origin/main`; if neither exists the command exits 2 and names the variable to set. With `--filter`, only the packages both choose are affected.
 
 The unit is the package: any changed file of a package affects all its tasks, and a file that matches `globalDependencies`, the default `always` list, a configuration file at the root (`shinsoku.yml`, `shinsoku.json`, `turbo.json`, `turbo.jsonc`) or the root `package.json` affects every package. A changed lockfile affects the packages whose external dependency closure (the same one the cache key uses) differs between the merge base and the head, and the packages that depend on them; when the two closures cannot be compared, every package. A rename counts both paths. A shallow clone that lacks the history counts every package as affected and says so on stderr. Each task in `run --json` carries `affected` (with its `status` and `exit_code`): `changed: <files>`, `depends on changed <packages>`, `global dependency <file> changed`, `dependencies changed in <lockfile>`, or `needed by an affected task` for a task an affected task needs. `ls --affected --json` carries the same field.
+
+<a id="query"></a>
+
+### Query
+
+`shinsoku query` answers three questions without running anything. It prints a table, or with `--json` a document whose shape only grows: a field is added under the same `schema`, never renamed or removed.
+
+| Command | Answers |
+|---|---|
+| `query packages [--filter s] [--affected]` | The workspace packages: name, path, every package each depends on (directly or not), and every package that depends on it. |
+| `query tasks [task...] [--filter s] [--affected]` | The tasks: id, package, needs, command, the inputs a change is matched against (root-relative globs), outputs, whether it is cached, whether it is persistent. |
+| `query affected [--tasks [task...]] [--exit-code]` | The affected packages, or with `--tasks` their tasks, each with every reason. |
+
+`affected` uses the base and head of [`--affected`](#affected); `--base <ref>` and `--head <ref>` override them. `--exit-code` exits 1 when anything is affected and 0 when nothing is, so a CI step can skip work; a usage or configuration error exits 2. A package's `reasons` list every cause, in this order and with no truncation:
+
+| `kind` | Fields | Means |
+|---|---|---|
+| `global` | `file` | A global file changed (`globalDependencies`, the default `always` list, a root configuration file, the root `package.json`); every package lists each one. |
+| `file` | `file` | A file of the package changed. A rename lists both paths. |
+| `lockfile` | `file`, `detail` | The lockfile changed and the package's external dependency closure differs, or the closures could not be compared. |
+| `dependency` | `package`, `path` | A package it depends on changed; `path` is the shortest chain of workspace edges from this package to that one (`["web", "a", "b"]`). |
+| `shallow` | `detail` | A shallow clone lacks the history, so every package counts. |
+
+```json
+{
+  "schema": 1,
+  "query": "affected",
+  "base": "main",
+  "affected": true,
+  "packages": [
+    {"name": "web", "path": "apps/web", "dependencies": ["a", "b"], "dependents": [],
+     "reasons": [{"kind": "dependency", "package": "b", "path": ["web", "a", "b"]}]}
+  ],
+  "notes": []
+}
+```
+
+`head` is present only when one is set; `affected` only for `query affected` and `--affected`; `packages` or `tasks` is always an array, empty when nothing matches. A task carries the reasons of its package. The affected set and the reason of each package agree with `turbo query affected` (checked against Turborepo 2.11.14 with `mise run turbo-diff`); where Turborepo gives one reason, shinsoku lists every one.
 
 <a id="isolation"></a>
 

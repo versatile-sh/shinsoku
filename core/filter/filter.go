@@ -351,55 +351,42 @@ func wildcard(pattern, name string) bool {
 // Why says, for each package of names, what makes it affected: a global file, its own files, its locked reason, or the
 // changed packages it depends on.
 func Why(w port.Workspace, always, files []string, locked map[string]string, names []string) (map[string]string, error) {
-	global, err := affect.Compile(always)
+	all, err := Reasons(w, always, files, locked, names)
 	if err != nil {
 		return nil, err
 	}
-	own := map[string][]string{}
-	for _, f := range files {
-		if ok, _ := global.Match(f); ok {
-			out := map[string]string{}
-			for _, n := range names {
-				out[n] = "global dependency " + f + " changed"
-			}
-			return out, nil
-		}
-		if p, ok := owner(w, f); ok {
-			own[p] = append(own[p], f)
-		}
-	}
-	deps := map[string][]string{}
-	for _, p := range w.Packages {
-		deps[p.Name] = p.Deps
-	}
-	out := map[string]string{}
-	for _, n := range names {
-		if f := own[n]; len(f) > 0 {
-			out[n] = "changed: " + listed(f)
-			continue
-		}
-		if why, ok := locked[n]; ok {
-			out[n] = why
-			continue
-		}
-		seen, queue := map[string]bool{n: true}, []string{n}
-		var hit []string
-		for len(queue) > 0 {
-			for _, d := range deps[queue[0]] {
-				if !seen[d] {
-					seen[d] = true
-					queue = append(queue, d)
-					if _, ok := locked[d]; ok || len(own[d]) > 0 {
-						hit = append(hit, d)
-					}
-				}
-			}
-			queue = queue[1:]
-		}
-		slices.Sort(hit)
-		out[n] = "depends on changed " + listed(hit)
+	out := make(map[string]string, len(all))
+	for n, rs := range all {
+		out[n] = Summary(rs)
 	}
 	return out, nil
+}
+
+// Summary is the one line a run prints for a package's reasons: the first global file, else its own files, else its
+// lockfile reason, else the changed packages it depends on.
+func Summary(rs []Reason) string {
+	byKind := map[string][]string{}
+	for _, r := range rs {
+		switch r.Kind {
+		case ReasonGlobal:
+			return "global dependency " + r.File + " changed"
+		case ReasonShallow:
+			return r.Detail
+		case ReasonFile:
+			byKind[r.Kind] = append(byKind[r.Kind], r.File)
+		case ReasonLockfile:
+			byKind[r.Kind] = append(byKind[r.Kind], r.Detail)
+		case ReasonDependency:
+			byKind[r.Kind] = append(byKind[r.Kind], r.Package)
+		}
+	}
+	switch {
+	case len(byKind[ReasonFile]) > 0:
+		return "changed: " + listed(byKind[ReasonFile])
+	case len(byKind[ReasonLockfile]) > 0:
+		return byKind[ReasonLockfile][0]
+	}
+	return "depends on changed " + listed(byKind[ReasonDependency])
 }
 
 func listed(items []string) string {
