@@ -19,10 +19,10 @@ gates:
         inputs: ["**/*.go", "go.mod"]
       - id: test-b
         run: go test -count=1 ./b/...
-        select: {by: gotest, packages: ["./b/..."]}
+        go: {packages: ["./b/..."]}
       - id: test-c
         run: go test -count=1 ./c/...
-        select: {by: gotest, packages: ["./c/..."]}
+        go: {packages: ["./c/..."]}
 `
 
 var cacheModule = map[string]string{

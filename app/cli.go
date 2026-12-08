@@ -25,30 +25,22 @@ type command struct {
 
 var errHelp = errors.New("help printed")
 
-var cwdOption = option{[]string{"cwd"}, "<dir>", "run as if started in <dir>: the configuration, .shinsoku/ and relative --filter patterns are read from there"}
+var cwdOption = option{[]string{"cwd"}, "<dir>", "run as if started in <dir>: the configuration and .shinsoku/ are read from there"}
 
 var gateOption = option{[]string{"gate"}, "<name>", "the gate of shinsoku.yml to use: default the only one, or the one named check"}
 
 var runCommand = command{
 	name: "run", args: "[task...]",
 	summary: "Run the check: every task, or the tasks named and the tasks they depend on.",
-	about: "A task is a step id of the configuration; a split step's shards belong to it. A run is kept under\n" +
+	about: "A task is a step id of the configuration. A run is kept under\n" +
 		".shinsoku/runs/<name>/ with report.json and one log per step. Output of the steps is never streamed:\n" +
 		"the live lines say when each starts and ends, and `shinsoku report` shows the logs of failures.",
 	options: []option{
-		{[]string{"filter"}, "<pattern>", "Go package pattern (repeatable): narrows each task split or selected by gotest to the packages its\npackages and the pattern share; a task without packages runs only when named or needed; ./x is\nrelative to the project root; a narrowed split is still checked for completeness"},
-		{[]string{"affected"}, "", "run only what the change since --base reaches: tasks by inputs and selectors, packages of a split;\na task narrows only once its shadow streak reaches trust (see shinsoku shadow)"},
-		{[]string{"base"}, "<rev>", "the revision whose merge base with HEAD the change is measured from (default: the default branch)"},
-		{[]string{"since"}, "<rev>", "same as --affected --base <rev>"},
-		{[]string{"dry", "dry-run"}, "[=json]", "print the plan (waves, shards, estimates, the selection) instead of running it"},
-		{[]string{"graph"}, "[=file]", "print the task graph of the selected tasks instead of running: DOT on stdout, or written to file\nending in .dot, .mmd or .json"},
+		{[]string{"dry", "dry-run"}, "[=json]", "print the plan (waves, and the cache when one is configured) instead of running it"},
+		{[]string{"graph"}, "[=file]", "print the task graph of the named tasks instead of running: DOT on stdout, or written to a file\nending in .dot, .mmd or .json"},
 		{[]string{"force"}, "", "read no cached result: every task runs; passing results are still stored"},
 		{[]string{"no-cache"}, "", "neither read nor store cached results"},
-		{[]string{"force-selection"}, "", "with --affected: narrow every task the selection narrows, whatever its trust"},
-		{[]string{"concurrency", "jobs"}, "<n|N%>", "tasks and shards running at once (default half the CPUs); 1 runs one at a time, still split"},
-		{[]string{"cpus"}, "<n>", "CPU budget in cores (default 0, none): a task starts when the cores it used in its last five passed runs fit what the running ones leave; a task with no record counts as 1 core; a task whose estimate is above the budget (an unknown one with --cpus below 1 included) runs alone"},
-		{[]string{"mem"}, "<size>", "memory budget such as 512M or 2G (default none): a task starts when its recorded peak memory fits what the running ones leave; a task with no record counts as no memory"},
-		{[]string{"serial"}, "", "the reference run: one task at a time in file order, split steps unsplit"},
+		{[]string{"concurrency", "jobs"}, "<n|N%>", "tasks running at once (default half the CPUs); 1 runs one at a time"},
 		{[]string{"continue"}, "[=false]", "keep going after a failure, skipping only the tasks that need it (default true);\n--continue=false stops everything at the first failure"},
 		{[]string{"fail-fast"}, "", "same as --continue=false"},
 		{[]string{"only"}, "", "run only the tasks named, not the tasks they depend on"},
@@ -75,45 +67,20 @@ var commands = []command{
 		cwdOption,
 	}},
 	runCommand,
-	{name: "ls", summary: "List the tasks: their needs, how they split and select, and their command.", options: []option{
+	{name: "ls", summary: "List the tasks: their needs, their command, and with --packages the Go packages.", options: []option{
 		{[]string{"packages"}, "", "also list the Go packages each task covers"},
 		gateOption,
 		{[]string{"json"}, "", "print JSON"},
 		cwdOption,
 	}},
-	{name: "verify", summary: "Check, without running a task, that every split step runs each unit exactly once.", options: []option{
-		{[]string{"concurrency", "jobs"}, "<n|N%>", "shard count used when no time is recorded"},
-		{[]string{"prove"}, "<task>", "prove the split of a wrapper command against its unsplit run: not implemented yet, refused"},
-		gateOption, cwdOption,
-	}},
 	{name: "report", args: "[run]", summary: "Print the last run, or the run named.", options: []option{
 		{[]string{"json"}, "", "print JSON"}, cwdOption,
 	}},
-	{name: "compare", args: "[runA [runB]]", summary: "SAME or DIFF per task between two runs of one tree; exit 1 on any DIFF.",
-		about: "With no run named, compares the newest serial run with the newest full parallel run; with one,\ncompares it with the newest other run.",
-		options: []option{
-			{[]string{"allow-different-tree"}, "", "compare runs of different heads or trees, saying so in the output"},
-			{[]string{"json"}, "", "print JSON"}, cwdOption,
-		}},
-	{name: "shadow", args: "[status]", summary: "Run the selection and the full check on one tree, compare them and append the verdict to the ledger.",
-		about: "shinsoku shadow status prints, per task, the agreements in a row, misses, flakes and the time saved.",
-		options: []option{
-			{[]string{"base"}, "<rev>", "the revision whose merge base with HEAD the change is measured from (default: the default branch)"},
-			{[]string{"since"}, "<rev>", "same as --base"},
-			{[]string{"independent-full"}, "", "rerun every task in the full run instead of reusing identical ones"},
-			{[]string{"confirm"}, "[=false]", "rerun a disagreement once on both sides (default true)"},
-			{[]string{"concurrency", "jobs"}, "<n|N%>", "tasks and shards running at once"},
-			{[]string{"executor"}, "<name>", "where tasks run (default local)"},
-			gateOption,
-			{[]string{"json"}, "", "status only: print JSON"},
-			cwdOption,
-		}},
-	{name: "cache", args: "status|clear", summary: "Show what the result cache holds and how far each task is trusted, or delete entries.",
+	{name: "cache", args: "status|clear", summary: "Show what the result cache holds, or delete entries.",
 		about: "shinsoku cache status [--json] prints, per task, the entries, their size, the cache streak, hits used and checks;\nshinsoku cache clear [--task id] deletes entries. Each takes --gate and --cwd."},
 	graphCommand,
 	watchCommand,
 	pruneCommand,
-	{name: "plan", args: "[task...]", summary: "Same as shinsoku run --dry."},
 }
 
 func findCommand(name string) (command, bool) {
@@ -171,12 +138,12 @@ func (c command) help() string {
 
 func usageText() string {
 	var b strings.Builder
-	b.WriteString("shinsoku runs the check of a Go project as parallel tasks, records every task and proves that a faster\nrun is the same check as the serial one.\n\nusage: shinsoku <command> [flags]\n\ncommands:\n")
+	b.WriteString("shinsoku runs the tasks of a Go project in parallel and caches their results.\n\nusage: shinsoku <command> [flags]\n\ncommands:\n")
 	for _, c := range commands {
 		fmt.Fprintf(&b, "  %-8s %s\n", c.name, c.summary)
 	}
 	b.WriteString("\nshinsoku <command> --help prints the flags of a command; shinsoku --version prints the version.\n\n")
-	b.WriteString("exit status: 0 passed, nothing affected, all cached, SAME, verified or the selection agreed; 1 a task failed, DIFF,\na split drops or doubles work, or the selection missed, differed or is unproven; 2 usage or configuration error")
+	b.WriteString("exit status: 0 passed or all cached; 1 a task failed; 2 usage or configuration error")
 	return b.String()
 }
 
@@ -203,15 +170,6 @@ type helpError struct{ c command }
 func (h helpError) Error() string { return h.c.help() }
 
 func (helpError) Is(target error) bool { return target == errHelp }
-
-type stringsValue []string
-
-func (s *stringsValue) String() string { return strings.Join(*s, ",") }
-
-func (s *stringsValue) Set(v string) error {
-	*s = append(*s, v)
-	return nil
-}
 
 type dryValue struct{ mode *string }
 
@@ -262,26 +220,6 @@ func (c continueValue) Set(v string) error {
 }
 
 func (continueValue) IsBoolFlag() bool { return true }
-
-type sinceValue struct {
-	base     *string
-	affected *bool
-}
-
-func (s sinceValue) String() string {
-	if s.base == nil {
-		return ""
-	}
-	return *s.base
-}
-
-func (s sinceValue) Set(v string) error {
-	*s.base = v
-	if s.affected != nil {
-		*s.affected = true
-	}
-	return nil
-}
 
 func concurrency(text string, cpus int) (int, error) {
 	if pct, ok := strings.CutSuffix(text, "%"); ok {

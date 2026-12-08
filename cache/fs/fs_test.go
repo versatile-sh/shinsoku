@@ -23,7 +23,7 @@ func TestPutThenGetReturnsTheEntryUnderItsTwoDigitFolder(t *testing.T) {
 	if _, found, err := c.Get(key(1)); found || err != nil {
 		t.Fatalf("empty cache: %v %v", found, err)
 	}
-	e := port.CacheEntry{Step: "test", Part: "test#01", Status: schema.StatusPassed, Results: []byte("{\"Action\":\"pass\"}\n"), LogTail: []string{"ok"}}
+	e := port.CacheEntry{Step: "test", Part: "test#01", Status: schema.StatusPassed, ExitCode: 0, LogTail: []string{"ok"}}
 	if err := c.Put(key(1), e); err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestPutThenGetReturnsTheEntryUnderItsTwoDigitFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, found, err := c.Get(key(1))
-	if err != nil || !found || got.Key != key(1) || got.Step != "test" || string(got.Results) != string(e.Results) {
+	if err != nil || !found || got.Key != key(1) || got.Step != "test" || got.ExitCode != e.ExitCode || len(got.LogTail) != 1 || got.LogTail[0] != "ok" {
 		t.Fatalf("%+v %v %v", got, found, err)
 	}
 }
@@ -61,15 +61,15 @@ func TestConcurrentPutsLeaveOneWholeEntry(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range 16 {
 		wg.Go(func() {
-			if err := c.Put(key(7), port.CacheEntry{Step: "s", Results: []byte(strings.Repeat(fmt.Sprint(i%10), 4096))}); err != nil {
+			if err := c.Put(key(7), port.CacheEntry{Step: "s", LogTail: []string{strings.Repeat(fmt.Sprint(i%10), 4096)}}); err != nil {
 				t.Error(err)
 			}
 		})
 	}
 	wg.Wait()
 	got, found, err := c.Get(key(7))
-	if err != nil || !found || len(got.Results) != 4096 || strings.Count(string(got.Results), string(got.Results[0])) != 4096 {
-		t.Fatalf("%v %v %d", found, err, len(got.Results))
+	if err != nil || !found || len(got.LogTail) != 1 || len(got.LogTail[0]) != 4096 || strings.Count(got.LogTail[0], got.LogTail[0][:1]) != 4096 {
+		t.Fatalf("%v %v %+v", found, err, got.LogTail)
 	}
 	left, err := filepath.Glob(filepath.Join(c.Root, "00", "*.tmp"))
 	if err != nil || len(left) != 0 {

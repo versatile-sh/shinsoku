@@ -1,5 +1,0 @@
-example.com/app/fast
-example.com/app/slow
-example.com/app/huge
-example.com/app/empty
-example.com/app/fresh

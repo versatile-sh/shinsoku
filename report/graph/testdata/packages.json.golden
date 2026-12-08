@@ -19,11 +19,7 @@
       "dir": "web",
       "needs": [
         "test"
-      ],
-      "split": {
-        "by": "gotest",
-        "shards": 4
-      }
+      ]
     },
     {
       "id": "lint",
@@ -48,10 +44,6 @@
       "locks": [
         "gocache"
       ],
-      "split": {
-        "by": "gotest",
-        "target": "2m0s"
-      },
       "packages": [
         "example.com/m/a",
         "example.com/m/b"

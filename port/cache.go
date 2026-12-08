@@ -18,8 +18,7 @@ type CacheConfig struct {
 	IgnoreEnv  []string
 }
 
-// CacheEntry is the stored result of one passing step or shard: where it came from, its test results, the raw
-// results file its splitter reads back, and the end of its log.
+// CacheEntry is the stored result of one passing step: where it came from and the end of its log.
 type CacheEntry struct {
 	Key      string        `json:"key"`
 	Step     string        `json:"step"`
@@ -32,10 +31,6 @@ type CacheEntry struct {
 	Commit   string        `json:"commit"`
 	Tree     string        `json:"tree"`
 	Time     time.Time     `json:"time"`
-	Splitter string        `json:"splitter,omitempty"`
-	Tests    []TestResult  `json:"tests,omitempty"`
-	Packages []TestResult  `json:"packages,omitempty"`
-	Results  []byte        `json:"results,omitempty"`
 	LogTail  []string      `json:"log_tail,omitempty"`
 }
 

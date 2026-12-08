@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// Runner runs a command in a directory and returns its standard output; splitter/gotest.CLI implements it.
+// Runner runs a command in a directory and returns its standard output.
 type Runner interface {
 	Run(ctx context.Context, dir, name string, args ...string) ([]byte, error)
 }

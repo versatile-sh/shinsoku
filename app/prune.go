@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 
 	"github.com/versatile-sh/shinsoku/core/affect"
+	"github.com/versatile-sh/shinsoku/golist"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/prune"
-	gotestsplit "github.com/versatile-sh/shinsoku/splitter/gotest"
 )
 
 var pruneCommand = command{
@@ -70,7 +70,7 @@ func pruneCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	}); ok {
 		opts.Ignored = func(rels []string) ([]string, error) { return ig.Ignored(ctx, env.Dir, rels) }
 	}
-	res, err := prune.Prune(ctx, gotestsplit.CLI{Environ: env.Environ}, opts)
+	res, err := prune.Prune(ctx, golist.CLI{Environ: env.Environ}, opts)
 	if err != nil {
 		return err
 	}

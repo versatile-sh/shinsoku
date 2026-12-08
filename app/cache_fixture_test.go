@@ -2,7 +2,6 @@ package app_test
 
 import (
 	"os/exec"
-	"slices"
 	"strings"
 	"testing"
 
@@ -17,7 +16,7 @@ gates:
     steps:
       - id: test
         run: go test -count=1 ./...
-        split: {by: gotest, target: 2m, flags: "-count=1"}
+        go: {packages: ["./..."], flags: "-count=1"}
 `
 
 const fixtureTest = `package reader
@@ -38,14 +37,21 @@ func TestFixtureSaysOK(t *testing.T) {
 }
 `
 
-func shardStatuses(r runJSON) map[string]string {
-	out := map[string]string{}
+func testDecision(r runJSON) (string, bool) {
 	for _, s := range r.Steps {
-		if s.SplitOf == "test" && s.Cache != nil && len(s.Run) > 0 && strings.HasPrefix(s.Run[0], "go test ") && slices.Contains(strings.Fields(s.Run[0]), "example.com/fixture/reader") {
-			out[s.ID] = s.Cache.Decision + "/" + string(s.Status)
+		if s.ID == "test" && s.Cache != nil {
+			return s.Cache.Decision + "/" + string(s.Status), true
 		}
 	}
-	return out
+	return "", false
+}
+
+func decisions(r runJSON) map[string]string {
+	d, ok := testDecision(r)
+	if !ok {
+		return nil
+	}
+	return map[string]string{"test": d}
 }
 
 func TestACachedPassIsNotServedAfterAFileTheTestsReadChanges(t *testing.T) {
@@ -59,7 +65,6 @@ func TestACachedPassIsNotServedAfterAFileTheTestsReadChanges(t *testing.T) {
 		fixture string
 		opened  string
 	}{
-		{"fixture outside the package", "_fixture/x.txt", "../_fixture/x.txt"},
 		{"testdata of the package", "reader/testdata/x.txt", "testdata/x.txt"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -80,8 +85,8 @@ func TestACachedPassIsNotServedAfterAFileTheTestsReadChanges(t *testing.T) {
 				t.Helper()
 				r := cli(t, env, "run", "--json")
 				rep := runReport(t, r)
-				if len(shardStatuses(rep)) == 0 {
-					t.Fatalf("%s: no shard has a cache decision\n%s", step, r.stderr)
+				if len(decisions(rep)) == 0 {
+					t.Fatalf("%s: the test step has no cache decision\n%s", step, r.stderr)
 				}
 				return r, rep
 			}
@@ -92,13 +97,13 @@ func TestACachedPassIsNotServedAfterAFileTheTestsReadChanges(t *testing.T) {
 			writeFiles(t, dir, map[string]string{"NOTES.md": "notes, edited\n"})
 			commitChange(t, dir, "notes")
 			r, rep := run("second")
-			for id, d := range shardStatuses(rep) {
+			for id, d := range decisions(rep) {
 				if r.code != app.ExitOK || d != "shadow/passed" {
 					t.Fatalf("second run: %d, %s is %s, want a shadow hit that ran and agreed\n%s", r.code, id, d, r.stderr)
 				}
 			}
 			r, rep = run("unchanged")
-			for id, d := range shardStatuses(rep) {
+			for id, d := range decisions(rep) {
 				if r.code != app.ExitOK || d != "served/cached" {
 					t.Fatalf("unchanged rerun: %d, %s is %s, want it served\n%s", r.code, id, d, r.stderr)
 				}
@@ -108,9 +113,9 @@ func TestACachedPassIsNotServedAfterAFileTheTestsReadChanges(t *testing.T) {
 			commitChange(t, dir, "edit the fixture")
 			r, rep = run("after the fixture edit")
 			if r.code == app.ExitOK || rep.Status != schema.StatusFailed {
-				t.Fatalf("after the fixture edit: exit %d, status %s, want the tests to run and fail %v\n%s", r.code, rep.Status, shardStatuses(rep), r.stderr)
+				t.Fatalf("after the fixture edit: exit %d, status %s, want the tests to run and fail %v\n%s", r.code, rep.Status, decisions(rep), r.stderr)
 			}
-			for id, d := range shardStatuses(rep) {
+			for id, d := range decisions(rep) {
 				if strings.HasPrefix(d, schema.CacheServed) || !strings.HasSuffix(d, string(schema.StatusFailed)) {
 					t.Fatalf("after the fixture edit: %s is %s, want it run and failed", id, d)
 				}

@@ -6,14 +6,15 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"path/filepath"
 	"slices"
 	"time"
 
 	"github.com/versatile-sh/shinsoku/core/affect"
 	"github.com/versatile-sh/shinsoku/core/plan"
 	"github.com/versatile-sh/shinsoku/core/watchloop"
+	"github.com/versatile-sh/shinsoku/golist"
 	"github.com/versatile-sh/shinsoku/port"
-	"github.com/versatile-sh/shinsoku/schema"
 	"github.com/versatile-sh/shinsoku/watch"
 )
 
@@ -92,7 +93,7 @@ func watchConfig(ctx context.Context, env Env, name string, tasks []string, debo
 	}
 	closures := map[string][]string{}
 	for _, t := range tasks {
-		if err := knownTask(g, cfg, t, false); err != nil {
+		if err := knownTask(g, cfg, t); err != nil {
 			return watchloop.Config{}, err
 		}
 		sub, err := plan.Select(g, []string{t})
@@ -136,28 +137,52 @@ func sinks(g port.Gate) []string {
 }
 
 func reached(ctx context.Context, env Env, g port.Gate, closures map[string][]string, paths []string) []string {
-	ask := func(step port.Step, changed []string) port.Selection {
-		sel, ok := env.Registry.Selectors[step.Select.By]
-		if !ok {
-			return port.Selection{All: true, Reason: "unknown selector " + step.Select.By}
-		}
-		answer, err := sel.Select(ctx, port.SelectRequest{Step: step, Root: env.Dir, Changed: changed})
-		if err != nil {
-			return port.Selection{All: true, Reason: "the selector failed: " + err.Error()}
-		}
-		return answer
-	}
-	decisions, _, err := affect.Decide(g, port.Changes{Files: paths}, ask)
-	if err != nil {
-		var every []string
+	every := func() []string {
+		out := make([]string, 0, len(closures))
 		for t := range closures {
-			every = append(every, t)
+			out = append(out, t)
 		}
-		return every
+		return out
+	}
+	always, err := affect.Compile(append(slices.Clone(affect.DefaultAlways), g.Always...))
+	if err != nil {
+		return every()
 	}
 	hit := map[string]bool{}
-	for _, d := range decisions {
-		hit[d.ID] = d.Decision == schema.DecisionAffected
+	var goSteps []port.Step
+	for _, step := range g.Steps {
+		inputs, err := affect.Compile(step.Inputs)
+		if err != nil {
+			return every()
+		}
+		for _, p := range paths {
+			if ok, _ := always.Match(p); ok {
+				hit[step.ID] = true
+				break
+			}
+			if ok, _ := inputs.Match(p); ok {
+				hit[step.ID] = true
+				break
+			}
+		}
+		if step.Go != nil && !hit[step.ID] {
+			goSteps = append(goSteps, step)
+		}
+	}
+	if len(goSteps) > 0 {
+		files, err := goClosureFiles(ctx, env, goSteps)
+		if err != nil {
+			return every()
+		}
+		for _, step := range goSteps {
+			set := files[step.ID]
+			for _, p := range paths {
+				if set[p] {
+					hit[step.ID] = true
+					break
+				}
+			}
+		}
 	}
 	var out []string
 	for t, closure := range closures {
@@ -166,4 +191,40 @@ func reached(ctx context.Context, env Env, g port.Gate, closures map[string][]st
 		}
 	}
 	return out
+}
+
+func goClosureFiles(ctx context.Context, env Env, steps []port.Step) (map[string]map[string]bool, error) {
+	out := map[string]map[string]bool{}
+	for _, step := range steps {
+		c, err := golist.ClosureOf(ctx, goRunner(env, step), filepath.Join(env.Dir, step.Dir), step.Go.Packages)
+		if err != nil {
+			return nil, err
+		}
+		set := map[string]bool{}
+		for _, pkg := range c.For(nil) {
+			for _, f := range append(pkg.BuildFiles(), pkg.TestFiles()...) {
+				abs := f
+				if !filepath.IsAbs(abs) {
+					abs = filepath.Join(pkg.Dir, f)
+				}
+				rel, err := filepath.Rel(env.Dir, abs)
+				if err != nil {
+					continue
+				}
+				set[filepath.ToSlash(rel)] = true
+			}
+		}
+		out[step.ID] = set
+	}
+	return out, nil
+}
+
+func goRunner(env Env, step port.Step) golist.Runner {
+	r := env.Registry.Commands
+	if e, ok := r.(interface {
+		WithEnv(map[string]string) golist.Runner
+	}); ok && len(step.Env) > 0 {
+		r = e.WithEnv(step.Env)
+	}
+	return golist.WithBuildFlags(r, golist.BuildFlags(step.Go.Flags))
 }

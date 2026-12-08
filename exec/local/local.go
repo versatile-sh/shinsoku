@@ -4,6 +4,7 @@
 package local
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -89,7 +90,7 @@ func (e Executor) run(ctx context.Context, dir string, env []string, command str
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env, log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	dieWithGate(cmd.SysProcAttr)
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	cmd.WaitDelay = killGrace
 	err := cmd.Run()
 	if cmd.ProcessState == nil {
@@ -112,9 +113,6 @@ func (e Executor) run(ctx context.Context, dir string, env []string, command str
 func (e Executor) env(inv port.Invocation) []string {
 	env := slices.Clone(e.Environ)
 	env = setEnv(env, "TMPDIR", inv.TmpDir)
-	if inv.Results != "" {
-		env = setEnv(env, "SHINSOKU_RESULTS", inv.Results)
-	}
 	for k, v := range inv.Step.Env {
 		env = setEnv(env, k, v)
 	}
@@ -135,4 +133,14 @@ func interrupted(ctx context.Context, timeout time.Duration) (schema.Status, str
 
 func failure(reason string) port.Outcome {
 	return port.Outcome{Status: schema.StatusFailed, ExitCode: schema.NoExit, Reason: reason}
+}
+
+// Output runs name with args in dir under environ and returns its standard output and standard error.
+func Output(ctx context.Context, environ []string, dir, name string, args ...string) ([]byte, []byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir, cmd.Env = dir, environ
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	return out, stderr.Bytes(), err
 }

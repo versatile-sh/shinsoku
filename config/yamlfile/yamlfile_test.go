@@ -68,12 +68,8 @@ func TestParseRejectsWithFileStepAndFix(t *testing.T) {
 		{"duplicate", "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: x\n      - id: a\n        run: y\n", []string{`step "a" is defined twice`}},
 		{"cycle", "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: x\n        needs: [b]\n      - id: b\n        run: y\n        needs: [a]\n", []string{"cycle"}},
 		{"run map", "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: {x: 1}\n", []string{"run must be a command or a list"}},
-		{"reserved hash", "version: 1\ngates:\n  check:\n    steps:\n      - id: a#01\n        run: x\n", []string{`step "a#01"`, "reserved for the shards"}},
+		{"reserved hash", "version: 1\ngates:\n  check:\n    steps:\n      - id: a#01\n        run: x\n", []string{`step "a#01"`, "has a '#' in its id"}},
 		{"bad isolate", "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: x\n        isolate: container\n", []string{`isolate "container"`, "fix: use isolate: worktree"}},
-		{"split without size", "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: x\n        split: {by: gotest}\n", []string{"exactly one of target and shards"}},
-		{"split with both sizes", "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: x\n        split: {by: gotest, target: 2m, shards: 3}\n", []string{"exactly one of target and shards"}},
-		{"split without by", "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: x\n        split: {shards: 3}\n", []string{"split without by"}},
-		{"split bad target", "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: x\n        split: {by: gotest, target: soon}\n", []string{`split target "soon"`}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -123,29 +119,33 @@ func TestEncodeRoundTrips(t *testing.T) {
 	}
 }
 
-const splitExample = `version: 1
+const goExample = `version: 1
 gates:
   check:
     steps:
       - id: test
         run: go test -race -count=1 -timeout 75m ./...
         isolate: worktree
-        split:
-          by: gotest
-          target: 2m
+        go:
           packages: ["./..."]
           flags: "-race -count=1 -timeout 75m"
+      - id: empty
+        run: "true"
+        go: {}
 `
 
-func TestParseReadsSplitAndIsolate(t *testing.T) {
-	cfg, err := yamlfile.Parse("shinsoku.yml", []byte(splitExample))
+func TestParseReadsGoAndIsolate(t *testing.T) {
+	cfg, err := yamlfile.Parse("shinsoku.yml", []byte(goExample))
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := cfg.Gates[0].Steps[0]
-	want := port.Split{By: "gotest", Target: 2 * time.Minute, Options: map[string][]string{"packages": {"./..."}, "flags": {"-race -count=1 -timeout 75m"}}}
-	if s.Isolate != port.IsolateWorktree || s.Split == nil || !reflect.DeepEqual(*s.Split, want) {
-		t.Fatalf("step %+v split %+v", s, s.Split)
+	want := &port.GoTask{Packages: []string{"./..."}, Flags: "-race -count=1 -timeout 75m"}
+	if s.Isolate != port.IsolateWorktree || !reflect.DeepEqual(s.Go, want) {
+		t.Fatalf("step %+v go %+v", s, s.Go)
+	}
+	if cfg.Gates[0].Steps[1].Go == nil || len(cfg.Gates[0].Steps[1].Go.Packages) != 0 || cfg.Gates[0].Steps[1].Go.Flags != "" {
+		t.Fatalf("empty go: %+v", cfg.Gates[0].Steps[1].Go)
 	}
 	data, err := yamlfile.Encode(cfg)
 	if err != nil {
@@ -156,7 +156,7 @@ func TestParseReadsSplitAndIsolate(t *testing.T) {
 		t.Fatalf("%v\n%s", err, data)
 	}
 	if !reflect.DeepEqual(back, cfg) {
-		t.Fatalf("round trip:\n%+v\n%+v", back.Gates[0].Steps[0], s)
+		t.Fatalf("round trip:\n%+v\n%+v\n%s", back.Gates[0].Steps[0], s, data)
 	}
 }
 
@@ -166,9 +166,9 @@ func TestStarterIsValid(t *testing.T) {
 	}
 }
 
-func TestDuplicateSplitKeyIsRejected(t *testing.T) {
-	_, err := yamlfile.Parse("shinsoku.yml", []byte("version: 1\ngates:\n  check:\n    steps:\n      - id: t\n        run: go test ./...\n        split: {by: gotest, shards: 2, shards: 3}\n"))
-	if !errors.Is(err, port.ErrInvalid) || !strings.Contains(err.Error(), "split has shards twice") {
+func TestUnknownGoKeyIsRejected(t *testing.T) {
+	_, err := yamlfile.Parse("shinsoku.yml", []byte("version: 1\ngates:\n  check:\n    steps:\n      - id: t\n        run: go test ./...\n        go: {packages: [./...], shards: 2}\n"))
+	if !errors.Is(err, port.ErrInvalid) || !strings.Contains(err.Error(), `unknown key "shards"`) {
 		t.Fatalf("err %v", err)
 	}
 }

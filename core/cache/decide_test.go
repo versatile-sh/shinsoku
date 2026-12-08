@@ -17,21 +17,21 @@ func TestUncacheableIsTheConservativeDefault(t *testing.T) {
 		{ID: "test", Inputs: []string{"x"}, Needs: []string{"build"}},
 		{ID: "pure", Inputs: []string{"x"}, OutputsSet: true},
 		{ID: "after", Inputs: []string{"x"}, Needs: []string{"pure"}},
-		{ID: "shards", Inputs: []string{"x"}, Outputs: []string{"cover/**"}, OutputsSet: true, Split: &port.Split{By: "gotest"}},
-		{ID: "report", Inputs: []string{"x"}, Needs: []string{"shards"}},
+		{ID: "off", Inputs: []string{"x"}, NoCache: true},
+		{ID: "report", Inputs: []string{"x"}, Needs: []string{"off"}},
 	}}
 	keyed := map[string]cache.Keyed{"build": {Key: "kb"}, "pure": {Key: "kp"}}
 	for _, c := range []struct {
 		id, want string
 		sourced  bool
 	}{
-		{"lint", "no inputs and no gotest select or split", false},
+		{"lint", "no inputs and no go task", false},
 		{"gen", "its outputs are unknown and lint needs it", true},
 		{"build", "", true},
 		{"test", "", true},
 		{"pure", "", true},
 		{"after", "", true},
-		{"shards", "a split step's outputs cannot be planned", true},
+		{"off", "cache: false", true},
 		{"lint", "it needs gen, which has no key", true},
 	} {
 		var step port.Step
@@ -125,11 +125,11 @@ func TestATrustedProducerRunsWhenADependentRuns(t *testing.T) {
 	}
 }
 
-func TestDecideDefersSplitStepsAndKeepsTheReasonOfUncacheableOnes(t *testing.T) {
-	run := port.Gate{Steps: []port.Step{{ID: "test"}, {ID: "docs"}}}
-	keyed := map[string]cache.Keyed{"test": {Key: "k", Deferred: true}, "docs": {Reason: "no inputs"}}
+func TestDecideKeepsTheReasonOfUncacheableOnes(t *testing.T) {
+	run := port.Gate{Steps: []port.Step{{ID: "docs"}}}
+	keyed := map[string]cache.Keyed{"docs": {Reason: "no inputs"}}
 	d := cache.Decide(run, keyed, cache.Mode{Read: true, Agreements: 1})
-	if d[0].Decision != schema.CacheShards || d[1].Decision != schema.CacheUncacheable || d[1].Reason != "no inputs" || d[1].Key != "" {
+	if d[0].Decision != schema.CacheUncacheable || d[0].Reason != "no inputs" || d[0].Key != "" {
 		t.Fatalf("%+v", d)
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/versatile-sh/shinsoku/core/graph"
 	"github.com/versatile-sh/shinsoku/port"
@@ -13,8 +12,7 @@ import (
 
 func gate() port.Gate {
 	return port.Gate{Name: "check", Steps: []port.Step{
-		{ID: "test", Run: []string{"go test ./..."}, Needs: []string{"build"}, Locks: []string{"gocache"},
-			Split: &port.Split{By: "gotest", Target: 2 * time.Minute}},
+		{ID: "test", Run: []string{"go test ./..."}, Needs: []string{"build"}, Locks: []string{"gocache"}},
 		{ID: "build", Run: []string{"go build ./..."}},
 		{ID: "lint", Run: []string{"golangci-lint run"}, Needs: []string{"build"}, Locks: []string{"gocache"}},
 	}}
@@ -34,9 +32,6 @@ func TestBuildSortsTasksAndGroupsLocks(t *testing.T) {
 	}
 	if want := []graph.Lock{{Name: "gocache", Tasks: []string{"lint", "test"}}}; !reflect.DeepEqual(g.Locks, want) {
 		t.Fatalf("locks %+v, want %+v", g.Locks, want)
-	}
-	if s := g.Tasks[2].Split; s == nil || s.By != "gotest" || s.Target != "2m0s" {
-		t.Fatalf("split %+v", s)
 	}
 }
 

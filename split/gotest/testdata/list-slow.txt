@@ -1,9 +1,0 @@
-TestBig
-TestOther
-TestSkip
-TestPanics
-TestFoo
-TestFooBar
-TestWeird.Name+(x)
-ExampleSlow
-ok  	example.com/app/slow	0.012s

@@ -14,10 +14,17 @@ const (
 	CacheShards      = "per-shard"
 )
 
-// The cache modes of a run: read and write by default, or only write the passing steps with --force or --serial.
+// The cache modes of a run: read and write by default, or only write the passing steps with --force.
+// Verdicts of a cache check: the real run agreed, missed, disagreed once and not again, or proved nothing.
 const (
 	CacheReadWrite = "read-write"
 	CacheWrite     = "write-only"
+
+	VerdictAgree    = "agree"
+	VerdictMiss     = "miss"
+	VerdictDiffer   = "differ"
+	VerdictFlaky    = "flaky"
+	VerdictUnproven = "unproven"
 )
 
 // StepCache is what the cache did for one step or shard: its key, the decision and why, the run and commit a used or

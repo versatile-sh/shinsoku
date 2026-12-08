@@ -4,6 +4,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+
+- A step names the Go packages its result depends on with `go: {packages, flags}`. `run` keeps `--dry`, `--force`, `--no-cache`, `--only` and the jobs limit, and no longer takes `--filter`, `--affected`, `--base`, `--since`, `--serial`, `--cpus` or `--mem`. `plan`, `verify`, `compare` and `shadow` are not commands. The result cache still stores a passing step and serves it after the configured agreements.
+
 ### Added
 
 - `shinsoku run --cpus <n>` and `--mem <size>`, opt in (default: no budget, tasks start as before): a task starts only when the cores and peak memory it used in the last five passed runs (p75) fit the budget the running tasks leave; a task with no record counts as 1 core and no memory; one above the budget runs alone; the jobs limit still applies and no ready task waits behind more than twice the jobs limit starts.

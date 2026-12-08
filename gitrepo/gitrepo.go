@@ -1,4 +1,4 @@
-// Package gitrepo reads the head commit, the dirty flag, the content hash and the changed files of a working tree through the git command line.
+// Package gitrepo reads the head commit, the dirty flag and the content hash of a working tree through the git command line.
 package gitrepo
 
 import (
@@ -31,9 +31,9 @@ type Repo struct {
 	Now port.Clock
 }
 
-const ignoreState = ":(exclude).shinsoku"
+var ignoreState = []string{":(exclude).shinsoku", ":(exclude).vtc"}
 
-// Head returns the short head commit ("" before the first commit), whether the tree has changes (.shinsoku never counts)
+// Head returns the short head commit ("" before the first commit), whether the tree has changes (.shinsoku and .vtc never count)
 // and the content hash of the tree, outside symlink targets included ("" when it cannot be made); ok is false outside git.
 func (r Repo) Head(ctx context.Context, dir string) (schema.Git, bool) {
 	if !r.IsRepo(ctx, dir) {
@@ -43,7 +43,7 @@ func (r Repo) Head(ctx context.Context, dir string) (schema.Git, bool) {
 	if head, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--short", "HEAD").Output(); err == nil {
 		out.Head = strings.TrimSpace(string(head))
 	}
-	st, err := status(ctx, dir, ignoreState)
+	st, err := status(ctx, dir, ignoreState...)
 	out.Dirty = err != nil || st.dirty
 	if err != nil {
 		out.TreeError = err.Error()
@@ -199,15 +199,24 @@ func layout(ctx context.Context, dir string) (top, prefix string, f format, err 
 	return lines[0], prefix, f, nil
 }
 
+func skippedState(p, prefix string) bool {
+	for _, name := range []string{".shinsoku", ".vtc"} {
+		state := prefix + name
+		if p == state || strings.HasPrefix(p, state+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 func walk(ctx context.Context, top, prefix string, f format, st listing) (entries, ignored []entry, nested, links []string, err error) {
 	paths, gitlinks, err := listed(ctx, top)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	state := prefix + ".shinsoku"
 	leaves := map[string]bool{}
 	for _, p := range slices.Compact(slices.Sorted(slices.Values(slices.Concat(paths, st.untracked)))) {
-		if p == state || strings.HasPrefix(p, state+"/") || under(leaves, p) {
+		if skippedState(p, prefix) || under(leaves, p) {
 			continue
 		}
 		full := filepath.Join(top, p)
@@ -502,76 +511,6 @@ func git(ctx context.Context, dir string, args ...string) error {
 	return nil
 }
 
-// Changes lists the files changed between the merge base of since and HEAD, plus staged, unstaged and untracked ones, relative to dir.
-// An unknown revision is an error wrapping port.ErrInvalid; a missing merge base leaves the change unknown.
-func (Repo) Changes(ctx context.Context, dir, since string) (port.Changes, error) {
-	top, err := output(ctx, dir, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return port.Changes{}, fmt.Errorf("--since needs a git repository, and %s is not one: %w", dir, port.ErrInvalid)
-	}
-	top = strings.TrimSpace(top)
-	if _, err := output(ctx, dir, "rev-parse", "--verify", "--quiet", since+"^{commit}"); err != nil {
-		return port.Changes{}, fmt.Errorf("--since %q is not a commit of this repository (fix: fetch it, or name a branch, tag or commit): %w", since, port.ErrInvalid)
-	}
-	base, ok := mergeBase(ctx, dir, since)
-	if !ok {
-		return port.Changes{Unknown: fmt.Sprintf("%s and HEAD have no merge base (a shallow clone or unrelated histories)", since)}, nil
-	}
-	diff, err := output(ctx, top, "diff", "--name-only", "-z", "--no-renames", "--no-relative", "--no-ext-diff", base, "--")
-	if err != nil {
-		return port.Changes{}, err
-	}
-	untracked, err := output(ctx, top, "ls-files", "--others", "--exclude-standard", "-z")
-	if err != nil {
-		return port.Changes{}, err
-	}
-	realTop, err := filepath.EvalSymlinks(top)
-	if err != nil {
-		return port.Changes{}, err
-	}
-	realDir, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return port.Changes{}, err
-	}
-	out := port.Changes{Base: base}
-	seen := map[string]bool{}
-	for _, p := range append(strings.Split(diff, "\x00"), strings.Split(untracked, "\x00")...) {
-		if p == "" {
-			continue
-		}
-		rel, err := filepath.Rel(realDir, filepath.Join(realTop, filepath.FromSlash(p)))
-		if err != nil {
-			return port.Changes{}, err
-		}
-		rel = filepath.ToSlash(rel)
-		if !seen[rel] {
-			seen[rel] = true
-			out.Files = append(out.Files, rel)
-		}
-	}
-	slices.Sort(out.Files)
-	return out, nil
-}
-
-func mergeBase(ctx context.Context, dir, since string) (string, bool) {
-	out, err := exec.CommandContext(ctx, "git", "-C", dir, "merge-base", since, "HEAD").Output()
-	if err != nil {
-		return "", false
-	}
-	return strings.TrimSpace(string(out)), true
-}
-
-func output(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return string(out), nil
-}
-
 // IsRepo reports whether dir is inside a git working tree.
 func (Repo) IsRepo(ctx context.Context, dir string) bool {
 	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--is-inside-work-tree").Output()
@@ -585,17 +524,4 @@ func (Repo) Prefix(ctx context.Context, dir string) (string, error) {
 		return "", fmt.Errorf("git rev-parse --show-prefix: %w", err)
 	}
 	return strings.TrimSpace(string(out)), nil
-}
-
-// DefaultBranch names the branch a change is measured against: the HEAD of origin when it is known, else main, else master.
-func (Repo) DefaultBranch(ctx context.Context, dir string) (string, error) {
-	if out, err := output(ctx, dir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil && strings.TrimSpace(out) != "" {
-		return strings.TrimSpace(out), nil
-	}
-	for _, name := range []string{"main", "master"} {
-		if _, err := output(ctx, dir, "rev-parse", "--verify", "--quiet", name+"^{commit}"); err == nil {
-			return name, nil
-		}
-	}
-	return "", fmt.Errorf("no default branch found: origin/HEAD is not set and there is no main or master (fix: pass --base <rev>): %w", port.ErrInvalid)
 }

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -18,13 +17,11 @@ import (
 	"github.com/versatile-sh/shinsoku/core/cache"
 	"github.com/versatile-sh/shinsoku/core/plan"
 	"github.com/versatile-sh/shinsoku/fingerprint"
+	"github.com/versatile-sh/shinsoku/golist"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/schema"
-	"github.com/versatile-sh/shinsoku/split/gotest"
 	"github.com/versatile-sh/shinsoku/store/fs"
 )
-
-const gotestName = "gotest"
 
 var goTools = []string{
 	"go version",
@@ -43,7 +40,7 @@ func newCacheSpec(g port.Gate, o runOptions) *cacheSpec {
 	if g.Cache == nil || o.noCache {
 		return nil
 	}
-	return &cacheSpec{full: g, cfg: *g.Cache, mode: cache.Mode{Read: !o.force && !o.serial, Agreements: g.Cache.Agreements}}
+	return &cacheSpec{full: g, cfg: *g.Cache, mode: cache.Mode{Read: !o.force, Agreements: g.Cache.Agreements}}
 }
 
 func (env Env) cacheStore(cfg port.CacheConfig) (port.Cache, error) {
@@ -69,7 +66,7 @@ type keyer struct {
 	mu      sync.Mutex
 	tracked map[string]bool
 	tools   map[string]cache.Tool
-	lists   map[string]gotest.Closure
+	lists   map[string]golist.Closure
 }
 
 func (k *keyer) original(id string) port.Step {
@@ -81,26 +78,21 @@ func (k *keyer) original(id string) port.Step {
 	return port.Step{ID: id}
 }
 
-func usesGotest(s port.Step) bool {
-	return (s.Split != nil && s.Split.By == gotestName) || (s.Select != nil && s.Select.By == gotestName)
-}
+func usesGo(s port.Step) bool { return s.Go != nil }
 
-func gotestOptions(s port.Step) ([]string, string) {
-	patterns := []string{"./..."}
-	if s.Split != nil && s.Split.By == gotestName {
-		if p := s.Split.Options["packages"]; len(p) > 0 {
-			patterns = p
-		}
-		return patterns, strings.Join(s.Split.Options["flags"], " ")
+func goOptions(s port.Step) ([]string, string) {
+	if s.Go == nil {
+		return nil, ""
 	}
-	if p := s.Select.Options["packages"]; len(p) > 0 {
-		patterns = p
+	patterns := s.Go.Packages
+	if len(patterns) == 0 {
+		patterns = []string{"./..."}
 	}
-	return patterns, strings.Join(s.Select.Options["flags"], " ")
+	return patterns, s.Go.Flags
 }
 
 func sourced(s port.Step) bool {
-	return len(s.Inputs) > 0 || usesGotest(s)
+	return len(s.Inputs) > 0 || usesGo(s)
 }
 
 func (k *keyer) alwaysGlobs() []string {
@@ -132,9 +124,9 @@ func (k *keyer) ingredients(ctx context.Context, def port.Step, command, units [
 		return in, fmt.Errorf("always: %w", err)
 	}
 	tools := slices.Clone(k.spec.full.Tools)
-	if usesGotest(def) {
+	if usesGo(def) {
 		tools = append(tools, goTools...)
-		patterns, flags := gotestOptions(def)
+		patterns, flags := goOptions(def)
 		c, err := k.closure(ctx, def, patterns, flags)
 		if err != nil {
 			return in, err
@@ -156,7 +148,7 @@ func (k *keyer) ingredients(ctx context.Context, def port.Step, command, units [
 	return in, nil
 }
 
-func (k *keyer) runner(env map[string]string) gotest.Runner {
+func (k *keyer) runner(env map[string]string) golist.Runner {
 	r := k.env.Registry.Commands
 	if e, ok := r.(envRunner); ok && len(env) > 0 {
 		return e.WithEnv(env)
@@ -165,10 +157,10 @@ func (k *keyer) runner(env map[string]string) gotest.Runner {
 }
 
 type envRunner interface {
-	WithEnv(env map[string]string) gotest.Runner
+	WithEnv(env map[string]string) golist.Runner
 }
 
-func (k *keyer) closure(ctx context.Context, def port.Step, patterns []string, flags string) (gotest.Closure, error) {
+func (k *keyer) closure(ctx context.Context, def port.Step, patterns []string, flags string) (golist.Closure, error) {
 	id := strings.Join([]string{def.Dir, fingerprint.Definition(port.Step{Env: def.Env}), flags, strings.Join(patterns, "\x00")}, "\x01")
 	k.mu.Lock()
 	c, ok := k.lists[id]
@@ -176,13 +168,9 @@ func (k *keyer) closure(ctx context.Context, def port.Step, patterns []string, f
 	if ok {
 		return c, nil
 	}
-	g, err := gotest.New(gotest.WithBuildFlags(k.runner(def.Env), gotest.BuildFlags(flags)))
+	c, err := golist.ClosureOf(ctx, golist.WithBuildFlags(k.runner(def.Env), golist.BuildFlags(flags)), filepath.Join(k.env.Dir, def.Dir), patterns)
 	if err != nil {
-		return gotest.Closure{}, err
-	}
-	c, err = g.Closure(ctx, filepath.Join(k.env.Dir, def.Dir), patterns)
-	if err != nil {
-		return gotest.Closure{}, err
+		return golist.Closure{}, err
 	}
 	k.mu.Lock()
 	k.lists[id] = c
@@ -238,7 +226,7 @@ type prepared struct {
 	streaks   map[string]int
 }
 
-func prepare(ctx context.Context, k *keyer, store port.Cache, run port.Gate, serial bool, warn io.Writer) (prepared, error) {
+func prepare(ctx context.Context, k *keyer, store port.Cache, run port.Gate, writeOnly bool, warn io.Writer) (prepared, error) {
 	p := prepared{keyed: map[string]cache.Keyed{}, ingr: map[string]cache.Ingredients{}, entries: map[string]port.CacheEntry{}, decisions: map[string]schema.CacheStep{}, defs: map[string]string{}}
 	checks, err := k.env.cacheLedger().Load()
 	if err != nil {
@@ -265,10 +253,7 @@ func prepare(ctx context.Context, k *keyer, store port.Cache, run port.Gate, ser
 				p.ingr[s.ID] = in
 			}
 		}
-		if kd.Key != "" && s.Split != nil && !serial {
-			kd.Deferred = true
-		}
-		if kd.Key != "" && !kd.Deferred && k.spec.mode.Read {
+		if kd.Key != "" && !writeOnly && k.spec.mode.Read {
 			e, hit, err := store.Get(kd.Key)
 			if err != nil {
 				fmt.Fprintf(warn, "cache    %s  the entry cannot be read, so it is a miss: %v\n", s.ID, err)
@@ -327,7 +312,7 @@ type resultCache struct {
 	checks []schema.CacheCheck
 }
 
-func openCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, report schema.Report, serial bool, live io.Writer) (*resultCache, error) {
+func openCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, report schema.Report, writeOnly bool, live io.Writer) (*resultCache, error) {
 	git := report.Git
 	store, err := env.cacheStore(spec.cfg)
 	if err != nil {
@@ -336,13 +321,13 @@ func openCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, rep
 	if git != nil {
 		spec.mode.Tree = git.Tree
 	}
-	k := &keyer{env: env, spec: spec, dirty: git != nil && git.Dirty, tools: map[string]cache.Tool{}, lists: map[string]gotest.Closure{}}
-	pre, err := prepare(ctx, k, store, run, serial, live)
+	k := &keyer{env: env, spec: spec, dirty: git != nil && git.Dirty, tools: map[string]cache.Tool{}, lists: map[string]golist.Closure{}}
+	pre, err := prepare(ctx, k, store, run, writeOnly, live)
 	if err != nil {
 		return nil, err
 	}
 	rc := &resultCache{env: env, spec: spec, store: store, keyer: k, pre: pre, start: git, run: report.Name, live: live, units: map[string][]string{}, parts: map[string]*part{}, puts: map[string]port.CacheEntry{}}
-	mode := "write-only: passing results are stored, none is used (--force or --serial)"
+	mode := "write-only: passing results are stored, none is used (--force)"
 	if spec.mode.Read {
 		mode = fmt.Sprintf("read-write: a hit is used after %d agreements in a row with real runs", spec.mode.Agreements)
 	}
@@ -353,47 +338,13 @@ func openCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, rep
 	return rc, nil
 }
 
-func (rc *resultCache) shards(step port.Step, shards []port.Step, p port.SplitPlan) {
-	if rc == nil {
-		return
-	}
-	rc.mu.Lock()
-	defer rc.mu.Unlock()
-	for i, sh := range shards {
-		if i < len(p.Shards) {
-			rc.units[sh.ID] = slices.Clone(p.Shards[i].Units)
-		}
-	}
-}
-
 func (rc *resultCache) decide(ctx context.Context, step port.Step) *part {
-	logicalID := logical(step.ID, step.SplitOf)
+	logicalID := step.ID
 	kd := rc.pre.keyed[logicalID]
 	pt := &part{logical: logicalID, streak: kd.Streak, start: rc.env.Now()}
 	def := rc.keyer.original(logicalID)
-	shard := step.SplitOf != "" && step.SplitOf != step.ID
-	switch {
-	case kd.Key == "":
+	if kd.Key == "" {
 		pt.decision, pt.reason = schema.CacheUncacheable, kd.Reason
-		return pt
-	case shard:
-		rc.mu.Lock()
-		units := rc.units[step.ID]
-		rc.mu.Unlock()
-		if len(units) == 0 {
-			pt.decision, pt.reason = schema.CacheUncacheable, "this shard lists its units when it starts, so no key can name them"
-			return pt
-		}
-		in, err := rc.keyer.ingredients(ctx, def, step.Run, units, needKeys(def, rc.pre.keyed))
-		if err != nil {
-			pt.decision, pt.reason = schema.CacheUncacheable, "cannot be hashed: "+err.Error()
-			return pt
-		}
-		pt.key, pt.describe = cache.Key(in), cache.Describe(in)
-		if rc.spec.mode.Read {
-			rc.lookup(step.ID, pt)
-		}
-		pt.decision, pt.reason = cache.Use(cache.Keyed{Hit: pt.hit, EntryTree: pt.entry.Tree, Streak: pt.streak, Undeclared: len(def.Inputs) == 0}, rc.spec.mode)
 		return pt
 	}
 	d := rc.pre.decisions[logicalID]
@@ -411,16 +362,6 @@ func (rc *resultCache) decide(ctx context.Context, step port.Step) *part {
 		}
 	}
 	return pt
-}
-
-func (rc *resultCache) lookup(id string, pt *part) {
-	e, hit, err := rc.store.Get(pt.key)
-	if err != nil {
-		fmt.Fprintf(rc.live, "cache    %s  the entry cannot be read, so it is a miss: %v\n", id, err)
-		_, _ = rc.store.Delete(pt.key)
-		return
-	}
-	pt.entry, pt.hit = e, hit
 }
 
 func (rc *resultCache) check(pt *part, part, verdict, reason string) {
@@ -451,22 +392,6 @@ func (r *stepRunner) fromCache(ctx context.Context, step port.Step, inv port.Inv
 	if pt.decision != schema.CacheServed {
 		return port.Outcome{}, false
 	}
-	var got port.ShardResults
-	if inv.Results != "" {
-		sp, ok := r.env.Registry.Splitters[step.Splitter]
-		var err error
-		if ok {
-			got, err = sp.Read(bytes.NewReader(pt.entry.Results), nil)
-		}
-		if !ok || err != nil || len(pt.entry.Results) == 0 {
-			pt.decision, pt.reason = schema.CacheShadow, "the hit is not used: its test results cannot be restored"
-			return port.Outcome{}, false
-		}
-		if err := os.WriteFile(inv.Results, pt.entry.Results, 0o600); err != nil {
-			pt.decision, pt.reason = schema.CacheShadow, "the hit is not used: "+err.Error()
-			return port.Outcome{}, false
-		}
-	}
 	text := fmt.Sprintf("shinsoku: served from the cache: key %s, run %s, commit %s; nothing ran\n", pt.key, pt.entry.Run, pt.entry.Commit)
 	if len(pt.entry.LogTail) > 0 {
 		text += "shinsoku: the end of that run's log:\n" + strings.Join(pt.entry.LogTail, "\n") + "\n"
@@ -474,9 +399,6 @@ func (r *stepRunner) fromCache(ctx context.Context, step port.Step, inv port.Inv
 	if err := os.WriteFile(inv.Log, []byte(text), 0o600); err != nil {
 		pt.decision, pt.reason = schema.CacheShadow, "the hit is not used: "+err.Error()
 		return port.Outcome{}, false
-	}
-	if inv.Results != "" {
-		r.keepResults(step, got, false)
 	}
 	pt.served = true
 	rc.check(pt, step.ID, schema.CacheServed, "")
@@ -494,7 +416,7 @@ func (r *stepRunner) toCache(ctx context.Context, step port.Step, inv port.Invoc
 	if pt == nil || pt.key == "" {
 		return
 	}
-	real, results := r.realOf(step, inv.Results, out)
+	real := r.realOf(out)
 	switch {
 	case pt.hit && (pt.decision == schema.CacheShadow || pt.decision == schema.CacheProducer):
 		verdict, reason, differ := cache.Check(pt.entry, real)
@@ -518,14 +440,13 @@ func (r *stepRunner) toCache(ctx context.Context, step port.Step, inv port.Invoc
 		_, _ = rc.store.Delete(pt.key)
 		return
 	}
-	if out.Status != schema.StatusPassed || pt.noStore != "" || (inv.Results != "" && results == nil) {
+	if out.Status != schema.StatusPassed || pt.noStore != "" {
 		return
 	}
 	tail, _ := fs.Tail(inv.Log, logTail)
 	e := port.CacheEntry{
 		Key: pt.key, Step: pt.logical, Part: step.ID, Status: out.Status, ExitCode: out.ExitCode, WallMS: rc.env.Now().Sub(pt.start).Milliseconds(),
-		Run: r.dir.Name, RunDir: r.dir.Path, Time: rc.env.Now().UTC(), Splitter: step.Splitter, Tests: real.Tests, Packages: real.Packages,
-		Results: results, LogTail: tail,
+		Run: r.dir.Name, RunDir: r.dir.Path, Time: rc.env.Now().UTC(), LogTail: tail,
 	}
 	if rc.start != nil {
 		e.Commit, e.Tree = rc.start.Head, rc.start.Tree
@@ -535,33 +456,13 @@ func (r *stepRunner) toCache(ctx context.Context, step port.Step, inv port.Invoc
 	rc.mu.Unlock()
 }
 
-func (r *stepRunner) realOf(step port.Step, results string, out port.Outcome) (cache.Real, []byte) {
-	real := cache.Real{Status: out.Status, ExitCode: out.ExitCode}
-	if results == "" {
-		return real, nil
-	}
-	data, err := os.ReadFile(results)
-	if err != nil {
-		return real, nil
-	}
-	sp, ok := r.env.Registry.Splitters[step.Splitter]
-	if !ok {
-		return real, nil
-	}
-	got, err := sp.Read(bytes.NewReader(data), nil)
-	if err != nil {
-		return real, nil
-	}
-	real.Tests, real.Packages = got.Tests, got.Packages
-	return real, data
+func (r *stepRunner) realOf(out port.Outcome) cache.Real {
+	return cache.Real{Status: out.Status, ExitCode: out.ExitCode}
 }
 
 func (r *stepRunner) rerun(ctx context.Context, step port.Step) cache.Real {
 	id := step.ID + ".confirm"
 	inv := port.Invocation{Step: step, Dir: filepath.Join(r.env.Dir, step.Dir), Log: r.log(id), TmpDir: r.tmpDir(id)}
-	if step.Splitter != "" {
-		inv.Results = r.results(id)
-	}
 	r.note(inv.Log, "the cache entry disagreed with the real run, so the step runs once more to confirm it")
 	if step.Isolate == port.IsolateWorktree {
 		tree, err := r.addTree(ctx, id)
@@ -573,8 +474,7 @@ func (r *stepRunner) rerun(ctx context.Context, step port.Step) cache.Real {
 	}
 	out := r.executor.Execute(ctx, inv)
 	_ = os.RemoveAll(inv.TmpDir)
-	real, _ := r.realOf(step, inv.Results, out)
-	return real
+	return r.realOf(out)
 }
 
 func (rc *resultCache) printMiss(id string, pt *part, reason string, differ []string) {
@@ -726,34 +626,16 @@ func (o cacheObserver) Finished(r schema.StepRun) {
 	o.inner.Finished(r)
 }
 
-func forCompare(r schema.Report) (schema.Report, []string) {
-	var cached []string
-	r.Steps = slices.Clone(r.Steps)
-	for i, s := range r.Steps {
-		if s.Status == schema.StatusCached {
-			cached = append(cached, s.ID)
-			r.Steps[i].Status = schema.StatusPassed
-		}
-	}
-	if r.Status == schema.StatusCached {
-		r.Status = schema.StatusPassed
-	}
-	if len(cached) == 0 {
-		return r, nil
-	}
-	return r, []string{fmt.Sprintf("run %s served %s from the cache, compared as the passed results they restore: %s", r.Name, plural(len(cached), "step"), strings.Join(cached, ", "))}
-}
-
-func planCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, serial bool, warn io.Writer) (*schema.CachePlan, error) {
+func planCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, writeOnly bool, warn io.Writer) (*schema.CachePlan, error) {
 	store, err := env.cacheStore(spec.cfg)
 	if err != nil {
 		return nil, err
 	}
-	k := &keyer{env: env, spec: spec, tools: map[string]cache.Tool{}, lists: map[string]gotest.Closure{}}
+	k := &keyer{env: env, spec: spec, tools: map[string]cache.Tool{}, lists: map[string]golist.Closure{}}
 	if git, ok := env.Registry.Repo.Head(ctx, env.Dir); ok {
 		k.dirty, spec.mode.Tree = git.Dirty, git.Tree
 	}
-	pre, err := prepare(ctx, k, store, run, serial, warn)
+	pre, err := prepare(ctx, k, store, run, writeOnly, warn)
 	if err != nil {
 		return nil, err
 	}

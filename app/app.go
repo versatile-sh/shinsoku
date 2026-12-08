@@ -88,26 +88,18 @@ func Run(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) 
 		err = initCmd(ctx, env, args[1:], stdout, stderr)
 	case "run":
 		err = runCmd(ctx, env, args[1:], stdout, stderr)
-	case "plan":
-		err = planCmd(ctx, env, args[1:], stdout, stderr)
 	case "ls":
 		err = lsCmd(ctx, env, args[1:], stdout, stderr)
-	case "verify":
-		err = verifyCmd(ctx, env, args[1:], stdout, stderr)
 	case "graph":
 		err = graphCmd(ctx, env, args[1:], stdout, stderr)
 	case "watch":
 		err = watchCmd(ctx, env, args[1:], stdout, stderr)
 	case "prune":
 		err = pruneCmd(ctx, env, args[1:], stdout, stderr)
-	case "shadow":
-		err = shadowCmd(ctx, env, args[1:], stdout, stderr)
 	case "cache":
 		err = cacheCmd(env, args[1:], stdout, stderr)
 	case "report":
 		err = reportCmd(env, args[1:], stdout, stderr)
-	case "compare":
-		err = compareCmd(env, args[1:], stdout, stderr)
 	case "version", "--version", "-v":
 		fmt.Fprintln(stdout, "shinsoku", Version)
 	case "help", "-h", "--help":

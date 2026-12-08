@@ -3,7 +3,6 @@ package term
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -388,42 +387,4 @@ func TestFailedRunStaysOpenUntilQ(t *testing.T) {
 	if !strings.Contains(h.out.String(), "q quits and prints the summary") {
 		t.Fatal("the final state was never drawn")
 	}
-}
-
-func TestSplitterAndNotes(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, nil)
-	s := h.p.Splitter(fakeSplitter{})
-	shards, err := s.Expand(t.Context(), port.Step{ID: "test"})
-	if err != nil || len(shards) != 2 {
-		t.Fatal(shards, err)
-	}
-	if _, err := s.Expand(t.Context(), port.Step{ID: "bad"}); err == nil {
-		t.Fatal("the wrapped error is lost")
-	}
-	if err := s.Check(t.Context(), port.Step{ID: "test"}, nil); err == nil {
-		t.Fatal("check is not forwarded")
-	}
-	fmt.Fprintf(h.p, "split    test  2 shards by gotest\npartial")
-	evs := h.p.drain()
-	if fmt.Sprint(evs) != fmt.Sprint([]tui.Event{tui.Expanded{ID: "test", Shards: []string{"test.1", "test.2"}}, tui.Note{Text: "split    test  2 shards by gotest"}}) {
-		t.Fatalf("events %v", evs)
-	}
-	var replay bytes.Buffer
-	if err := h.p.Replay(&replay); err != nil || replay.String() != "split    test  2 shards by gotest\npartial" {
-		t.Fatalf("replay %q", replay.String())
-	}
-}
-
-type fakeSplitter struct{}
-
-func (fakeSplitter) Expand(_ context.Context, s port.Step) ([]port.Step, error) {
-	if s.ID == "bad" {
-		return nil, errors.New("plan failed")
-	}
-	return []port.Step{{ID: s.ID + ".1", SplitOf: s.ID}, {ID: s.ID + ".2", SplitOf: s.ID}}, nil
-}
-
-func (fakeSplitter) Check(context.Context, port.Step, []schema.StepRun) error {
-	return errors.New("checked")
 }

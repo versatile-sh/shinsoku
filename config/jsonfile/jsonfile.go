@@ -9,7 +9,6 @@ import (
 	"io"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -38,9 +37,9 @@ func (Format) Encode(cfg port.Config) ([]byte, error) { return Encode(cfg) }
 // Starter implements port.ConfigFormat.
 func (Format) Starter() []byte { return Starter() }
 
-var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "trust", "cache", "tools", "ui"}
+var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "cache", "tools", "ui"}
 
-var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "env", "dir", "locks", "isolate", "timeout", "split", "select"}
+var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "env", "dir", "locks", "isolate", "timeout", "go"}
 
 // Parse reads shinsoku.json content; path is only used in messages. Any broken rule fails the whole file.
 func Parse(path string, data []byte) (port.Config, error) {
@@ -52,7 +51,7 @@ func Parse(path string, data []byte) (port.Config, error) {
 }
 
 func parse(data []byte) (port.Gate, string, error) {
-	top, _, err := object(data, "the file", topKeys, "the file takes $schema, tasks, globalDependencies, globalEnv (or env), trust, cache, tools and ui")
+	top, _, err := object(data, "the file", topKeys, "the file takes $schema, tasks, globalDependencies, globalEnv (or env), cache, tools and ui")
 	if err != nil {
 		return port.Gate{}, "", err
 	}
@@ -70,12 +69,6 @@ func parse(data []byte) (port.Gate, string, error) {
 	env, err := gateEnv(top)
 	if err != nil {
 		return port.Gate{}, "", err
-	}
-	trustSet := top["trust"] != nil
-	if trustSet {
-		if g.Trust, err = trust(top["trust"]); err != nil {
-			return port.Gate{}, "", err
-		}
 	}
 	if top["cache"] != nil {
 		if g.Cache, err = cacheConfig(top["cache"]); err != nil {
@@ -100,7 +93,7 @@ func parse(data []byte) (port.Gate, string, error) {
 		s.Env = plan.MergeEnv(env, s.Env)
 		g.Steps = append(g.Steps, s)
 	}
-	if err := plan.ValidateFile(g, trustSet); err != nil {
+	if err := plan.ValidateFile(g); err != nil {
 		return port.Gate{}, "", err
 	}
 	return g, ui, nil
@@ -115,18 +108,6 @@ func gateEnv(top map[string]json.RawMessage) (map[string]string, error) {
 		key = "env"
 	}
 	return envMap(top[key], key)
-}
-
-func trust(raw json.RawMessage) (int, error) {
-	var t struct {
-		Agreements *int `json:"agreements"`
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&t); err != nil || t.Agreements == nil {
-		return 0, errors.New(`trust must be {"agreements": N} (fix: set "trust": {"agreements": 30}, or remove it to never narrow)`)
-	}
-	return *t.Agreements, nil
 }
 
 func cacheConfig(raw json.RawMessage) (*port.CacheConfig, error) {
@@ -148,7 +129,7 @@ func cacheConfig(raw json.RawMessage) (*port.CacheConfig, error) {
 
 func task(id string, raw json.RawMessage) (port.Step, error) {
 	where := fmt.Sprintf("task %q", id)
-	fields, _, err := object(raw, where, taskKeys, "a task takes command, dependsOn, inputs, outputs, cache, env, dir, locks, isolate, timeout, split and select")
+	fields, _, err := object(raw, where, taskKeys, "a task takes command, dependsOn, inputs, outputs, cache, env, dir, locks, isolate, timeout and go")
 	if err != nil {
 		return port.Step{}, err
 	}
@@ -197,17 +178,28 @@ func task(id string, raw json.RawMessage) (port.Step, error) {
 	if s.Timeout, err = duration(fields["timeout"], where+" timeout"); err != nil {
 		return port.Step{}, err
 	}
-	if fields["select"] != nil {
-		if s.Select, err = selectOf(fields["select"], where); err != nil {
-			return port.Step{}, err
-		}
-	}
-	if fields["split"] != nil {
-		if s.Split, err = splitOf(fields["split"], where); err != nil {
+	if fields["go"] != nil {
+		if s.Go, err = goTask(fields["go"], where); err != nil {
 			return port.Step{}, err
 		}
 	}
 	return s, nil
+}
+
+func goTask(raw json.RawMessage, where string) (*port.GoTask, error) {
+	fields, _, err := object(raw, where+" go", []string{"packages", "flags"}, "go takes packages and flags")
+	if err != nil {
+		return nil, err
+	}
+	var packages []string
+	if err := decode(fields["packages"], &packages, where+" go packages", "a list of package patterns"); err != nil {
+		return nil, err
+	}
+	var flags string
+	if err := decode(fields["flags"], &flags, where+" go flags", "a string"); err != nil {
+		return nil, err
+	}
+	return &port.GoTask{Packages: packages, Flags: flags}, nil
 }
 
 func dependency(id, need string) error {
@@ -218,89 +210,6 @@ func dependency(id, need string) error {
 		return fmt.Errorf(`task %q dependsOn %q: "package#task" names a task of a workspace package, and a Go project here has none (fix: name a task of this file)`, id, need)
 	}
 	return nil
-}
-
-func selectOf(raw json.RawMessage, where string) (*port.Select, error) {
-	var by string
-	if json.Unmarshal(raw, &by) == nil {
-		return &port.Select{By: by}, nil
-	}
-	by, opts, err := options(raw, where+" select", nil)
-	if err != nil {
-		return nil, err
-	}
-	return &port.Select{By: by, Options: opts}, nil
-}
-
-func splitOf(raw json.RawMessage, where string) (*port.Split, error) {
-	sp := &port.Split{}
-	by, opts, err := options(raw, where+" split", func(key string, val json.RawMessage) (bool, error) {
-		switch key {
-		case "target":
-			d, err := duration(val, where+" split target")
-			sp.Target = d
-			return true, err
-		case "shards":
-			if err := json.Unmarshal(val, &sp.Shards); err != nil {
-				return true, fmt.Errorf("%s split shards must be a whole number", where)
-			}
-			return true, nil
-		}
-		return false, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	sp.By, sp.Options = by, opts
-	return sp, nil
-}
-
-func options(raw json.RawMessage, where string, own func(string, json.RawMessage) (bool, error)) (string, map[string][]string, error) {
-	fields, order, err := object(raw, where, nil, "")
-	if err != nil {
-		return "", nil, err
-	}
-	var by string
-	var opts map[string][]string
-	for _, key := range order {
-		val := fields[key]
-		if key == "by" {
-			if err := json.Unmarshal(val, &by); err != nil {
-				return "", nil, fmt.Errorf("%s by must be a name", where)
-			}
-			continue
-		}
-		if own != nil {
-			done, err := own(key, val)
-			if err != nil {
-				return "", nil, err
-			}
-			if done {
-				continue
-			}
-		}
-		v, err := optionValue(val)
-		if err != nil {
-			return "", nil, fmt.Errorf("%s option %q must be a value, a list of values or true or false", where, key)
-		}
-		if opts == nil {
-			opts = map[string][]string{}
-		}
-		opts[key] = v
-	}
-	return by, opts, nil
-}
-
-func optionValue(raw json.RawMessage) ([]string, error) {
-	var b bool
-	if json.Unmarshal(raw, &b) == nil {
-		return []string{strconv.FormatBool(b)}, nil
-	}
-	var n json.Number
-	if json.Unmarshal(raw, &n) == nil {
-		return []string{n.String()}, nil
-	}
-	return strings1(raw, "", "")
 }
 
 func strings1(raw json.RawMessage, where, want string) ([]string, error) {
@@ -452,9 +361,6 @@ func Encode(cfg port.Config) ([]byte, error) {
 	if len(g.Always) > 0 {
 		doc = append(doc, pair{"globalDependencies", g.Always})
 	}
-	if g.Trust > 0 {
-		doc = append(doc, pair{"trust", ordered{{"agreements", g.Trust}}})
-	}
 	if g.Cache != nil {
 		c := ordered{{"agreements", g.Cache.Agreements}}
 		if g.Cache.Store != "" {
@@ -523,35 +429,17 @@ func taskOf(s port.Step) ordered {
 	if s.NoCache {
 		t = append(t, pair{"cache", false})
 	}
-	if s.Select != nil {
-		if len(s.Select.Options) == 0 {
-			t = append(t, pair{"select", s.Select.By})
-		} else {
-			t = append(t, pair{"select", withOptions(ordered{{"by", s.Select.By}}, s.Select.Options)})
+	if s.Go != nil {
+		g := ordered{}
+		if len(s.Go.Packages) > 0 {
+			g = append(g, pair{"packages", s.Go.Packages})
 		}
-	}
-	if s.Split != nil {
-		sp := ordered{{"by", s.Split.By}}
-		if s.Split.Target > 0 {
-			sp = append(sp, pair{"target", s.Split.Target.String()})
+		if s.Go.Flags != "" {
+			g = append(g, pair{"flags", s.Go.Flags})
 		}
-		if s.Split.Shards > 0 {
-			sp = append(sp, pair{"shards", s.Split.Shards})
-		}
-		t = append(t, pair{"split", withOptions(sp, s.Split.Options)})
+		t = append(t, pair{"go", g})
 	}
 	return t
-}
-
-func withOptions(o ordered, opts map[string][]string) ordered {
-	for _, k := range slices.Sorted(maps.Keys(opts)) {
-		if len(opts[k]) == 1 {
-			o = append(o, pair{k, opts[k][0]})
-			continue
-		}
-		o = append(o, pair{k, opts[k]})
-	}
-	return o
 }
 
 // Starter is the shinsoku.json written when no task runner is detected.

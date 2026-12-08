@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/versatile-sh/shinsoku/port"
 )
 
 type taskJSON struct {
@@ -13,8 +15,6 @@ type taskJSON struct {
 	Run      []string `json:"run"`
 	Dir      string   `json:"dir,omitempty"`
 	Needs    []string `json:"needs,omitempty"`
-	Split    string   `json:"split,omitempty"`
-	Select   string   `json:"select,omitempty"`
 	Packages []string `json:"packages,omitempty"`
 	Listing  string   `json:"listing_error,omitempty"`
 }
@@ -44,20 +44,9 @@ func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer
 	if err != nil {
 		return err
 	}
-	if *withPackages {
-		if _, err := validateSplits(ctx, env, g); err != nil {
-			return err
-		}
-	}
 	tasks := make([]taskJSON, 0, len(g.Steps))
 	for _, s := range g.Steps {
 		t := taskJSON{ID: s.ID, Run: s.Run, Dir: s.Dir, Needs: s.Needs}
-		if s.Split != nil {
-			t.Split = s.Split.By
-		}
-		if s.Select != nil {
-			t.Select = s.Select.By
-		}
 		if l, ok := env.lister(s); ok && *withPackages {
 			if t.Packages, err = l.Packages(ctx, s, env.Dir, nil); err != nil {
 				t.Listing = err.Error()
@@ -80,25 +69,30 @@ func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer
 		if len(t.Needs) > 0 {
 			about = append(about, "needs "+strings.Join(t.Needs, ","))
 		}
-		if t.Split != "" {
-			about = append(about, "split "+t.Split)
-		}
-		if t.Select != "" {
-			about = append(about, "select "+t.Select)
-		}
 		if t.Dir != "" {
 			about = append(about, "dir "+t.Dir)
 		}
 		about = append(about, "run "+strings.Join(t.Run, "; "))
 		fmt.Fprintf(stdout, "  %-*s  %s\n", width, t.ID, strings.Join(about, "  "))
+		if !*withPackages {
+			continue
+		}
 		switch {
-		case !*withPackages:
 		case t.Listing != "":
 			fmt.Fprintf(stdout, "  %-*s  packages: cannot list: %s\n", width, "", t.Listing)
-		case t.Split == "" && t.Select == "":
-			fmt.Fprintf(stdout, "  %-*s  packages: none (not a Go test task)\n", width, "")
+		case goOf(g, t.ID) == nil:
+			fmt.Fprintf(stdout, "  %-*s  packages: none\n", width, "")
 		default:
 			fmt.Fprintf(stdout, "  %-*s  %s: %s\n", width, "", plural(len(t.Packages), "package"), strings.Join(t.Packages, " "))
+		}
+	}
+	return nil
+}
+
+func goOf(g port.Gate, id string) *port.GoTask {
+	for _, s := range g.Steps {
+		if s.ID == id {
+			return s.Go
 		}
 	}
 	return nil

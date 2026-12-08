@@ -1,4 +1,4 @@
-// Package plan validates a gate and orders its steps: topological waves, a stable serial order and the selection of steps.
+// Package plan validates a gate and orders its steps into topological waves.
 package plan
 
 import (
@@ -16,15 +16,11 @@ const globFix = "write a path relative to the project root, such as src/** or **
 
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:._#-]*$`)
 
-// ValidateFile is Validate for a gate as a configuration file writes it: trust, when set, is at least 1 and no id holds a '#',
-// the mark of a shard; trustSet says the file had a trust entry.
-func ValidateFile(g port.Gate, trustSet bool) error {
-	if trustSet && g.Trust < 1 {
-		return invalid(g.Name, "", fmt.Sprintf("has trust agreements %d", g.Trust), "set trust: {agreements: 30}, at least 1, or remove trust to never narrow")
-	}
+// ValidateFile is Validate for a gate as a configuration file writes it: no id holds a '#'.
+func ValidateFile(g port.Gate) error {
 	for _, s := range g.Steps {
 		if strings.Contains(s.ID, "#") {
-			return invalid(g.Name, s.ID, "has a '#' in its id", "remove it; '#' is reserved for the shards of a split step")
+			return invalid(g.Name, s.ID, "has a '#' in its id", "remove it; an id is a single task name")
 		}
 	}
 	return Validate(g)
@@ -102,25 +98,6 @@ func validateStep(gate string, s port.Step) error {
 	}
 	if _, err := affect.Compile(s.Inputs); err != nil {
 		return invalid(gate, s.ID, "has a bad inputs "+err.Error(), globFix)
-	}
-	if s.Select != nil && strings.TrimSpace(s.Select.By) == "" {
-		return invalid(gate, s.ID, "has a select without by", "name the selector, for example select: gotest")
-	}
-	if s.Split != nil {
-		return validateSplit(gate, s)
-	}
-	return nil
-}
-
-func validateSplit(gate string, s port.Step) error {
-	sp := s.Split
-	switch {
-	case strings.TrimSpace(sp.By) == "":
-		return invalid(gate, s.ID, "has a split without by", "name the splitter, for example by: gotest")
-	case sp.Target < 0 || sp.Shards < 0:
-		return invalid(gate, s.ID, "has a negative split target or shard count", "use a positive target such as 2m or a shard count such as 8")
-	case (sp.Target > 0) == (sp.Shards > 0):
-		return invalid(gate, s.ID, "has a split that needs exactly one of target and shards", "set target: 2m or shards: 8")
 	}
 	return nil
 }

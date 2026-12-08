@@ -1,6 +1,0 @@
-{"ImportPath":"example.com/build","Action":"build-output","Output":"# example.com/build\n"}
-{"ImportPath":"example.com/build","Action":"build-output","Output":"./bad.go:4:9: cannot use \"nope\" (untyped string constant) as int value in return statement\n"}
-{"ImportPath":"example.com/build","Action":"build-fail"}
-{"Time":"2026-12-07T21:44:43.255768495-03:00","Action":"start","Package":"example.com/build"}
-{"Time":"2026-12-07T21:44:43.255974684-03:00","Action":"output","Package":"example.com/build","Output":"FAIL\texample.com/build [build failed]\n","OutputType":"frame"}
-{"Time":"2026-12-07T21:44:43.255988961-03:00","Action":"fail","Package":"example.com/build","Elapsed":0,"FailedBuild":"example.com/build"}
