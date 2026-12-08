@@ -106,7 +106,7 @@ shinsoku <command> [flags]
 | `cache clear [--task id]` | Deletes cached results of one task, or of every task. |
 | `graph [--packages]` | The task graph as DOT, Mermaid or JSON. `--packages` adds Go packages and their imports. |
 | `boundaries [--filter s] [--json]` | Checks imports that leave their package, undeclared dependencies and tag rules. See [Boundaries](#boundaries). |
-| `watch [task...]` | Reruns the tasks a file change reaches, until Ctrl-C. |
+| `watch [task...] [--by package\|inputs]` | Reruns the tasks a file change reaches, until Ctrl-C. |
 | `prune <package pattern...>` | A copy of the repository with only what those Go packages need. |
 | `daemon [status\|stop] [--idle d]` | Watches the project tree so a run whose every task is served skips the scan. Opt in, Linux. |
 | `version`, `help` | The version, and the command list. |
@@ -215,7 +215,11 @@ A stored entry keeps the end of the log of the run that made it (up to 4 MiB) an
 
 `--output-logs` takes `full`, `hash-only` (one `hash` line with the key per task), `new-only` (no start line for a task the cache serves), `errors-only` and `none`; a `shinsoku.json` task may set `outputLogs`, and the flag wins. The log files under `.shinsoku/runs/` always hold the replayed log.
 
-`shinsoku watch` reruns a task when a changed path matches the gate `always` list, the task `inputs`, or a file in its Go package closure. A listing error reruns every task.
+`shinsoku watch` reruns only the steps a change reaches, with the steps they need, in graph order. A step is reached when a changed path matches the gate `always` list (every step), its `inputs`, or a file in its Go package closure; then every step that needs a reached step is reached too. Watched tasks that share a step run as one, so a shared step never runs twice at once. A listing error reruns every task.
+
+In a JS workspace, `--by package` (the default, as in `turbo watch`) reruns every task of the package that holds the changed file and of every package that depends on it, whatever the task `inputs` say. `--by inputs` reruns only the tasks whose `inputs` (or default files) match, and their dependents in the task graph: an edit of a file outside a task's inputs, such as a README when `inputs` is `["src/**"]`, does not rerun it. An edit of the lockfile reruns the packages whose locked dependency closure changed (and, by package, their dependents); a lockfile that cannot be read reruns everything. An edit of a `package.json`, `pnpm-workspace.yaml` or package `turbo.json` reads the configuration again and reruns everything.
+
+A change never counts when git ignores it, when it is in `.shinsoku/`, `.git/` or `node_modules/`, when it matches a task's declared `outputs`, or when the file's content and mode are the same as the last time the change was seen, so a task that writes its outputs, even tracked ones, does not loop. A task that rewrites an undeclared file with the same content reruns at most once. A change while a task runs cancels it and the restart covers the steps of the cancelled run too, so no result is stale. A persistent task that is not `interruptible` is never restarted. On Linux the tree is watched with inotify (the watcher of the daemon, run in the watch process; no daemon needed), and an overflowed queue or a moved folder reloads and reruns everything; elsewhere, or when the tree holds more than 100000 folders at start, the tree is scanned every `--interval`. A watcher that fails mid-session, such as when the root is removed, stops `watch` with the reason.
 
 **Daemon (opt-in, Linux).** `shinsoku daemon` runs in the foreground, watches the project tree with inotify and answers one question: has anything under the tree changed since a run read it? A `shinsoku run` that finds a daemon asks first. When every task of the last run was served from the cache and nothing changed, not even a file outside the keys, the run replays the output, run record and ledger lines of that run (about 2 ms) instead of scanning the tree. Any doubt means a normal scan, and the result is the same either way.
 

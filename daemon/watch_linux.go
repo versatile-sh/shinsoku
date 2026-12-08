@@ -44,6 +44,10 @@ type watcher struct {
 	buf        []byte
 	onRewatch  func(fd int)
 	now        port.Clock
+	changed    map[string]bool
+	lost       string
+	skip       func(rel string) bool
+	fresh      bool
 }
 
 func newWatcher(root string, maxWatches int, now port.Clock) (*watcher, error) {
@@ -93,6 +97,9 @@ func (w *watcher) rewatch(why string) error {
 	if w.broken != "" {
 		return errors.New(w.broken)
 	}
+	if w.changed != nil && why != "" {
+		w.lost = why
+	}
 	w.why = why
 	return nil
 }
@@ -121,7 +128,7 @@ func (w *watcher) abs(rel string) string {
 }
 
 func (w *watcher) walk(rel string) {
-	if w.broken != "" || !watched(rel) {
+	if w.broken != "" || !watched(rel) || (rel != "" && w.skip != nil && w.skip(filepath.ToSlash(rel))) {
 		return
 	}
 	abs := w.abs(rel)
@@ -164,6 +171,7 @@ func (w *watcher) walk(rel string) {
 			continue
 		}
 		if !inGit(child) {
+			w.record(child)
 			w.inspect(child)
 		}
 	}
@@ -192,6 +200,9 @@ func (w *watcher) inspect(rel string) {
 }
 
 func (w *watcher) hazard(rel, why string) {
+	if w.changed != nil {
+		return
+	}
 	w.hazards[rel] = why
 	if len(w.hazards) > maxHazards {
 		w.broken = "too many symlinks or hard links to follow"
@@ -313,7 +324,9 @@ func (w *watcher) event(wd int32, mask uint32, name string) bool {
 			_ = w.rewatch("a folder moved")
 			return true
 		case mask&(syscall.IN_CREATE|syscall.IN_MOVED_TO) != 0:
+			w.fresh = true
 			w.walk(rel)
+			w.fresh = false
 		case mask&syscall.IN_DELETE != 0:
 			for p := range w.hazards {
 				if strings.HasPrefix(p, rel+"/") {
@@ -326,12 +339,21 @@ func (w *watcher) event(wd int32, mask uint32, name string) bool {
 	if inGit(rel) {
 		return false
 	}
+	w.fresh = true
+	w.record(rel)
+	w.fresh = false
 	if mask&(syscall.IN_DELETE|syscall.IN_MOVED_FROM) != 0 {
 		delete(w.hazards, rel)
 		return false
 	}
 	w.inspect(rel)
 	return false
+}
+
+func (w *watcher) record(rel string) {
+	if w.fresh && w.changed != nil {
+		w.changed[filepath.ToSlash(rel)] = true
+	}
 }
 
 func (w *watcher) touch() {
