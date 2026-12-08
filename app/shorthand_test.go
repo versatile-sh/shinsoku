@@ -41,9 +41,11 @@ gates:
     steps:
       - id: dep
         run: echo dep
+        inputs: ["in/**"]
       - id: a
         run: echo got
         needs: [dep]
+        inputs: ["in/**"]
 `
 
 func stepLog(t *testing.T, r runJSON, id string) string {
@@ -60,7 +62,7 @@ func stepLog(t *testing.T, r runJSON, id string) string {
 }
 
 func TestArgumentsAfterDashDashReachOnlyTheNamedTasksAndTheirKey(t *testing.T) {
-	p := newCacheProject(t, passProject, nil)
+	p := newCacheProject(t, passProject, map[string]string{"in/x.txt": "x"})
 	r, rep := p.run(t, "a", "--", "--x", "two words", "it's")
 	if r.code != app.ExitOK {
 		t.Fatalf("%d\n%s", r.code, r.stderr)
@@ -78,6 +80,9 @@ func TestArgumentsAfterDashDashReachOnlyTheNamedTasksAndTheirKey(t *testing.T) {
 		s := byID(r)[id]
 		if s.Cache == nil {
 			t.Fatalf("%s has no cache record", id)
+		}
+		if s.Cache.Key == "" {
+			t.Fatalf("%s has no key: %s", id, s.Cache.Reason)
 		}
 		return s.Cache.Key
 	}
@@ -102,7 +107,7 @@ func TestArgumentsReachAnNpmScriptAfterDashDash(t *testing.T) {
 	if got := ranSteps(t, r); !slices.Equal(got, []string{"b#build"}) {
 		t.Fatalf("ran %v", got)
 	}
-	if log := stepLog(t, runReport(t, r), "b#build"); !strings.Contains(log, "npm run build -- --flag 'x y'") || !strings.Contains(log, "b --flag x y\n") {
+	if log := stepLog(t, runReport(t, r), "b#build"); !strings.Contains(log, "$ npm run build -- --flag 'x y'\n") {
 		t.Fatalf("the script did not get the arguments:\n%s", log)
 	}
 }
