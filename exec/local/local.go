@@ -104,7 +104,12 @@ func (e Executor) run(ctx context.Context, dir string, env []string, command str
 	}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	cmd.WaitDelay = killGrace
-	err := cmd.Run()
+	err := cmd.Start()
+	if err == nil {
+		stopGuard := guardGroup(cmd.Process.Pid)
+		err = cmd.Wait()
+		stopGuard()
+	}
 	if cmd.ProcessState == nil {
 		return rusage{}, schema.NoExit, fmt.Errorf("start %s: %w", shell, err)
 	}

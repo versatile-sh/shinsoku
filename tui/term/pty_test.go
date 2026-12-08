@@ -1,8 +1,9 @@
+//go:build linux || darwin
+
 package term
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -52,22 +53,7 @@ func (s *screen) waitFor(t *testing.T, want string) {
 
 func openPTY(t *testing.T, cols, rows uint16) (*os.File, *os.File, *screen) {
 	t.Helper()
-	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
-	if err != nil {
-		t.Fatalf("open a pseudo-terminal: %v", err)
-	}
-	var unlock int32
-	if err := ioctl(master.Fd(), syscall.TIOCSPTLCK, unsafe.Pointer(&unlock)); err != nil {
-		t.Fatal(err)
-	}
-	var n uint32
-	if err := ioctl(master.Fd(), syscall.TIOCGPTN, unsafe.Pointer(&n)); err != nil {
-		t.Fatal(err)
-	}
-	slave, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|syscall.O_NOCTTY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	master, slave := openPTYPair(t)
 	resize(t, master, cols, rows)
 	scr := &screen{changed: make(chan struct{}, 1)}
 	go func() {
