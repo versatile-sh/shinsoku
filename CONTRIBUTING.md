@@ -39,6 +39,7 @@ Dependencies point inward: adapters import `port`, `schema`, `core` and `golist`
 | `store/fs` | `Store` under `.shinsoku/runs` and the cache ledger `.shinsoku/cache/ledger.jsonl` |
 | `artifact/` | Finds a task's declared output files and restores a stored set of them: all or none, inside the project |
 | `cache/fs` | `Cache` of step results under the user cache folder |
+| `cache/remote` | The Turborepo remote cache API: a client, a self-hosted server, the artifact archive and the tier that puts the client behind the local cache |
 | `fingerprint/` | Hashes the ingredients of a cache key from the disk: input globs, the Go closure of a step, the inherited environment, a step definition |
 | `gitrepo/` | `Repo` through the git command line: HEAD, the tree hash and whether the tree is dirty |
 | `prune/` | A copy of the repository with only what named Go packages need |

@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/versatile-sh/shinsoku/cache/remote"
 	"github.com/versatile-sh/shinsoku/core/cache"
 	"github.com/versatile-sh/shinsoku/core/plan"
 	"github.com/versatile-sh/shinsoku/port"
@@ -36,6 +38,12 @@ type runOptions struct {
 	cache      string
 	cacheDir   string
 	sources    cache.Sources
+	api        string
+	token      string
+	team       string
+	signature  bool
+	remoteWait time.Duration
+	remote     *remote.Client
 	logsFlag   bool
 	summarize  bool
 	label      string
@@ -80,6 +88,11 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	fs.StringVar(&o.envMode, "env-mode", "", "")
 	fs.StringVar(&o.cache, "cache", "local:rw", "")
 	fs.StringVar(&o.cacheDir, "cache-dir", "", "")
+	fs.StringVar(&o.api, "api", "", "")
+	fs.StringVar(&o.token, "token", "", "")
+	fs.StringVar(&o.team, "team", "", "")
+	fs.BoolVar(&o.signature, "signature", false, "")
+	fs.DurationVar(&o.remoteWait, "remote-timeout", 0, "")
 	fs.BoolVar(&o.summarize, "summarize", false, "")
 	fs.StringVar(&o.gate, "gate", "", "")
 	fs.StringVar(&o.label, "label", "", "")
@@ -165,9 +178,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	}
 	rec := startRecording(env, o)
 	stdout, stderr = rec.tee(stdout, stderr)
-	if o.sources.Remote.Read || o.sources.Remote.Write {
-		fmt.Fprintln(stderr, "shinsoku: no remote cache is configured, so --cache remote is ignored")
-	}
+	o = o.withRemote(env, stderr)
 	cfg, err := loadConfig(env)
 	if err != nil {
 		return err

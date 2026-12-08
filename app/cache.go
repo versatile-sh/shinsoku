@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/versatile-sh/shinsoku/artifact"
+	"github.com/versatile-sh/shinsoku/cache/remote"
 	"github.com/versatile-sh/shinsoku/core/affect"
 	"github.com/versatile-sh/shinsoku/core/cache"
 	"github.com/versatile-sh/shinsoku/core/envpat"
@@ -39,17 +40,39 @@ type cacheSpec struct {
 	cfg  port.CacheConfig
 	mode cache.Mode
 	save bool
+
+	remote *remote.Client
+	access cache.Sources
 }
 
 func newCacheSpec(g port.Gate, o runOptions) *cacheSpec {
-	if g.Cache == nil || o.noCache || (!o.sources.Local.Read && !o.sources.Local.Write) {
+	if g.Cache == nil || o.noCache || o.sources == (cache.Sources{}) {
 		return nil
 	}
 	cfg := *g.Cache
 	if o.cacheDir != "" {
 		cfg.Dir = o.cacheDir
 	}
-	return &cacheSpec{full: g, cfg: cfg, save: o.sources.Local.Write, mode: cache.Mode{Read: o.sources.Local.Read && !o.force, Agreements: g.Cache.Agreements}}
+	read := o.sources.Local.Read || o.sources.Remote.Read
+	return &cacheSpec{full: g, cfg: cfg, save: o.sources.Local.Write || o.sources.Remote.Write, mode: cache.Mode{Read: read && !o.force, Agreements: g.Cache.Agreements}, remote: o.remote, access: o.sources}
+}
+
+func (env Env) specStore(ctx context.Context, spec *cacheSpec) (port.Cache, error) {
+	store, err := env.cacheStore(spec.cfg)
+	if err != nil || spec.remote == nil {
+		return store, err
+	}
+	local, ok := store.(remote.Local)
+	if !ok {
+		return store, nil
+	}
+	return &remote.Tier{Context: func() context.Context { return ctx }, Local: local, Client: spec.remote, LocalRead: spec.access.Local.Read, Read: spec.access.Remote.Read, Write: spec.access.Remote.Write}, nil
+}
+
+func drainRemote(store port.Cache, w io.Writer) {
+	if t, ok := store.(*remote.Tier); ok {
+		_, _ = io.WriteString(w, t.Drain())
+	}
 }
 
 func (env Env) cacheStore(cfg port.CacheConfig) (port.Cache, error) {
@@ -561,7 +584,7 @@ func startPrepare(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, 
 	e := &earlyPrepare{done: make(chan struct{})}
 	go func() {
 		defer close(e.done)
-		if e.store, e.err = env.cacheStore(spec.cfg); e.err != nil {
+		if e.store, e.err = env.specStore(ctx, spec); e.err != nil {
 			return
 		}
 		e.k = &keyer{env: env, spec: spec, dirty: dirty, tools: map[string]cache.Tool{}, lists: map[string]golist.Closure{}}
@@ -594,6 +617,7 @@ func openCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, rep
 		}
 	}
 	_, _ = io.WriteString(live, strings.Join(warned, ""))
+	drainRemote(store, live)
 	if git != nil {
 		spec.mode.Tree = git.Tree
 		k.dirty = git.Dirty
@@ -817,6 +841,7 @@ func (rc *resultCache) commit(report *schema.Report, end gitState) error {
 		}
 	}
 	rc.dropStaged()
+	drainRemote(rc.store, rc.live)
 	if report.Cache.Stored > 0 {
 		rc.evict()
 	}
@@ -924,7 +949,7 @@ func (o cacheObserver) Finished(r schema.StepRun) {
 }
 
 func planCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, writeOnly bool, warn io.Writer) (*schema.CachePlan, error) {
-	store, err := env.cacheStore(spec.cfg)
+	store, err := env.specStore(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -933,6 +958,7 @@ func planCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, wri
 		k.dirty, spec.mode.Tree = git.Dirty, git.Tree
 	}
 	pre, err := prepare(ctx, k, store, run, writeOnly, warn)
+	drainRemote(store, warn)
 	if err != nil {
 		return nil, err
 	}
