@@ -126,6 +126,23 @@ func TestPruneBuildTaskBuildsTheSameClosure(t *testing.T) {
 	}
 }
 
+func TestPruneFromARootReachedThroughASymlink(t *testing.T) {
+	r := offline(t)
+	root := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(module(t), root); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "out")
+	if _, err := prune.Prune(t.Context(), r, prune.Options{Root: root, Out: out, Tasks: []prune.Task{{ID: "build", Packages: []string{"./app"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"go.mod", "app/main.go", "internal/a/a.go", "third/lib/lib.go"} {
+		if !exists(t, out, rel) {
+			t.Errorf("%s is missing from the pruned tree", rel)
+		}
+	}
+}
+
 func TestPruneTestTaskCarriesTestData(t *testing.T) {
 	r := offline(t)
 	root := module(t)
