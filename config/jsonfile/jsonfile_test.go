@@ -17,6 +17,8 @@ const sameCheckJSON = `{
   "globalDependencies": ["tools/**"],
   "globalEnv": {"CGO_ENABLED": "0", "LEVEL": "gate"},
   "trust": {"agreements": 5},
+  "cache": {"agreements": 20, "store": "fs", "ignore-env": ["CI_*"]},
+  "tools": ["node --version"],
   "tasks": {
     "vet": {"command": "go vet ./...", "inputs": ["**/*.go"]},
     "build": {"command": ["go build ./...", "go build -o bin/x ./cmd/x"], "locks": ["cache"], "env": {"LEVEL": "step"}},
@@ -40,6 +42,8 @@ gates:
     always: ["tools/**"]
     env: {CGO_ENABLED: "0", LEVEL: gate}
     trust: {agreements: 5}
+    cache: {agreements: 20, store: fs, ignore-env: ["CI_*"]}
+    tools: ["node --version"]
     steps:
       - id: vet
         run: go vet ./...
@@ -52,6 +56,8 @@ gates:
         run: go test -race -count=1 ./...
         needs: [build, vet]
         timeout: 30m
+        outputs: [coverage.out]
+        cache: false
         select: gotest
         split: {by: gotest, target: 2m, flags: "-race -count=1", tests: true}
       - id: docs
@@ -76,6 +82,12 @@ func TestTheSameCheckInBothFormatsIsTheSameConfig(t *testing.T) {
 	g := fromJSON.Gates[0]
 	if ids := []string{g.Steps[0].ID, g.Steps[1].ID, g.Steps[2].ID, g.Steps[3].ID}; !reflect.DeepEqual(ids, []string{"vet", "build", "test", "docs"}) {
 		t.Fatalf("tasks keep file order: %v", ids)
+	}
+	if test := g.Steps[2]; !test.OutputsSet || !reflect.DeepEqual(test.Outputs, []string{"coverage.out"}) || !test.NoCache || g.Steps[0].NoCache || g.Steps[0].OutputsSet {
+		t.Fatalf("outputs and cache: false carry their meaning: %+v", g.Steps)
+	}
+	if g.Cache == nil || g.Cache.Agreements != 20 || !reflect.DeepEqual(g.Tools, []string{"node --version"}) {
+		t.Fatalf("the cache section and tools: %+v %v", g.Cache, g.Tools)
 	}
 	if g.Steps[1].Env["LEVEL"] != "step" || g.Steps[0].Env["LEVEL"] != "gate" || g.Steps[0].Env["CGO_ENABLED"] != "0" {
 		t.Fatalf("globalEnv sits under each task env: %v %v", g.Steps[0].Env, g.Steps[1].Env)
@@ -139,6 +151,9 @@ func TestParseRefusesWhatHasNoMeaningHere(t *testing.T) {
 		"no command":            {`{"tasks": {"t": {}}}`, "has nothing to run"},
 		"bad trust":             {`{"trust": {"agreements": 0}, "tasks": {"t": {"command": "y"}}}`, "has trust agreements 0"},
 		"trust shape":           {`{"trust": 3, "tasks": {"t": {"command": "y"}}}`, `trust must be {"agreements": N}`},
+		"bad cache":             {`{"cache": {"agreements": 0}, "tasks": {"t": {"command": "y"}}}`, "cache has agreements 0"},
+		"cache shape":           {`{"cache": {"agreements": 2, "ttl": 3}, "tasks": {"t": {"command": "y"}}}`, `cache must be {"agreements": N}`},
+		"task cache type":       {`{"tasks": {"t": {"command": "y", "cache": "no"}}}`, `task "t" cache must be true or false`},
 		"shard mark":            {`{"tasks": {"t#1": {"command": "y"}}}`, "has a '#' in its id"},
 		"bad timeout":           {`{"tasks": {"t": {"command": "y", "timeout": "soon"}}}`, `task "t" timeout "soon" is not a duration`},
 		"twice":                 {`{"tasks": {"t": {"command": "y"}, "t": {"command": "z"}}}`, `tasks has "t" twice`},

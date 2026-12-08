@@ -28,6 +28,7 @@ type runOptions struct {
 	graph          bool
 	graphFile      string
 	force          bool
+	noCache        bool
 	forceSelection bool
 	jobs           int
 	cpus           float64
@@ -63,6 +64,7 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	fs.Var(dryValue{mode: &o.dry}, "dry-run", "")
 	fs.Var(graphValue{on: &o.graph, file: &o.graphFile}, "graph", "")
 	fs.BoolVar(&o.force, "force", false, "")
+	fs.BoolVar(&o.noCache, "no-cache", false, "")
 	fs.BoolVar(&o.forceSelection, "force-selection", false, "")
 	jobs := defaultConcurrency(cpus)
 	fs.StringVar(&jobs, "concurrency", jobs, "")
@@ -183,7 +185,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 		return graphRun(ctx, env, work.gate, o.graphFile, stdout)
 	}
 	if o.dry != "" {
-		return dryRun(ctx, env, work, o, stdout, stderr)
+		return dryRun(ctx, env, work, newCacheSpec(g, o), o, stdout, stderr)
 	}
 	executor, ok := env.Registry.Executors[o.executor]
 	if !ok {
@@ -192,7 +194,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	spec := runSpec{
 		gate: work.gate, inputs: scoped, order: ids(scoped), only: work.only, unaffected: work.skipped, selection: work.selection,
 		serial: o.serial, jobs: o.jobs, cpus: o.cpus, memKiB: o.memKiB, failFast: o.failFast, keepTmp: o.keepTmp, label: o.label, asJSON: o.asJSON,
-		allowDirty: o.allowDirty, executor: executor, logs: o.outputLogs, summarize: o.summarize,
+		allowDirty: o.allowDirty, executor: executor, logs: o.outputLogs, summarize: o.summarize, cache: newCacheSpec(g, o),
 	}
 	spec.ui = chooseUI(env, o, cfg, stderr)
 	printFiltered(liveOut(o.asJSON, stdout, stderr), work.filtered, o.outputLogs)
@@ -407,16 +409,18 @@ func printFiltered(w io.Writer, lines []filterLine, logs string) {
 	}
 }
 
-func dryRun(ctx context.Context, env Env, work narrowed, o runOptions, stdout, stderr io.Writer) error {
+func dryRun(ctx context.Context, env Env, work narrowed, cached *cacheSpec, o runOptions, stdout, stderr io.Writer) error {
 	g := work.gate
 	var (
 		splits []port.SplitSummary
 		err    error
 	)
+	cacheGate := g
 	switch {
 	case len(g.Steps) == 0:
 	case o.serial:
 		g, err = wholeGate(ctx, env, g)
+		cacheGate = g
 	default:
 		g, splits, err = expandGate(ctx, env, g, o.jobs, work.only, nil, stderr)
 	}
@@ -430,6 +434,11 @@ func dryRun(ctx context.Context, env Env, work narrowed, o runOptions, stdout, s
 	view := port.PlanView{Gate: g.Name, Splits: splits, Selection: work.selection}
 	if len(g.Steps) > 0 {
 		view.Waves = plan.Waves(g)
+		if cached != nil {
+			if view.Cache, err = planCache(ctx, env, cached, cacheGate, o.serial, stderr); err != nil {
+				return err
+			}
+		}
 	}
 	return env.Registry.reporter(asJSON).Plan(stdout, view)
 }

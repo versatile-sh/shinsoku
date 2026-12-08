@@ -62,9 +62,9 @@ Each feature has one state:
 
 | State | Features |
 |---|---|
-| **In `main` today** | Parallel tasks with `needs`, `locks` and per-task `TMPDIR`; run records; split `go test` steps with the completeness check; `compare`; `verify`; `init --from mise`; `isolate: worktree`; the interactive terminal view (`--ui=tui`); `graph` and `run --graph`; `watch`; `prune` |
+| **In `main` today** | Parallel tasks with `needs`, `locks` and per-task `TMPDIR`; run records; split `go test` steps with the completeness check; `compare`; `verify`; `init --from mise`; `isolate: worktree`; the result cache and its trust (`cache`, `--force`, `--no-cache`, `shinsoku cache status` and `clear`); the interactive terminal view (`--ui=tui`); `graph` and `run --graph`; `watch`; `prune` |
 | **Merged next** | `--affected`, the selectors and `shadow` with its trust ledger; the Turborepo-style command surface (`run [task...]`, `--filter`, `--dry`, `--continue`, `ls`, `plan`); `shinsoku.json` next to `shinsoku.yml` |
-| **Being wired** | Result cache and its trust, restore of a task's outputs, remote cache and its server |
+| **Being wired** | Restore of a task's outputs, remote cache and its server |
 
 "Merged next" is implemented and tested on the branch that lands next in `main`; its commands and flags are in `shinsoku --help` there. "Being wired" is not available yet: [Being wired](#being-wired) describes it, and its names may change.
 
@@ -81,7 +81,7 @@ Each feature has one state:
 </picture>
 
 1. **Steps.** The configuration is checked when it loads: unknown keys, duplicate ids, unknown `needs` and cycles stop everything with the file and the fix. Steps run in waves by their `needs`, two holders of one `lock` never run together, and each step gets its own empty `TMPDIR`. A step can run in its own git worktree (`isolate: worktree`).
-2. **Shards.** A split `go test` step is planned when its needs have passed: packages are packed by the times of earlier runs into shards that finish together. With `--affected` or `--filter` (merged next) the task and its packages are narrowed first; a result cache (being wired) would answer before a task runs.
+2. **Shards.** A split `go test` step is planned when its needs have passed: packages are packed by the times of earlier runs into shards that finish together. With `--affected` or `--filter` (merged next) the task and its packages are narrowed first; with a `cache` section, a trusted result answers before a task runs ([Result cache](#the-result-cache-and-how-it-earns-trust)).
 3. **Check.** When the shards end, shinsoku lists the packages and tests again and fails the step, as `<id>#check`, if a unit ran in no shard or in two.
 4. **Records.** Every run writes `.shinsoku/runs/<run>/` with `report.json` and one log per step, and the unit times that the next plan uses.
 5. **Compare.** `shinsoku compare` sets the parallel run against the serial reference: same tree, same commands, same status and exit code per task, and for a split task the same tests with the same results. `SAME` or `DIFF`, exit 1 on any `DIFF`.
@@ -138,13 +138,13 @@ shinsoku verify                            # every package and test of a split t
 
 `--affected` narrows a task only when its selection is trusted. Trust is earned by `shinsoku shadow`, which runs the selection and the full check on one tree and compares them (see [Selection and trust](#selection-and-how-it-earns-trust)). Until then `--affected` says why a task still runs whole.
 
-`shinsoku` with no arguments, `shinsoku --help` and `shinsoku <command> --help` print the help on standard output and exit 0. `run`, `ls`, `report`, `compare` and `shadow status` take `--json`. A usage error prints one line and `(see shinsoku <command> --help)`.
+`shinsoku` with no arguments, `shinsoku --help` and `shinsoku <command> --help` print the help on standard output and exit 0. `run`, `ls`, `report`, `compare`, `shadow status` and `cache status` take `--json`. A usage error prints one line and `(see shinsoku <command> --help)`.
 
 **Exit status.**
 
 | Exit status | Meaning |
 |---|---|
-| 0 | Every step that ran passed, or nothing was affected; `compare`: every step is the same; `verify`: every split is complete; `shadow`: the selection agreed and the full run passed |
+| 0 | Every step that ran passed, or nothing was affected, or every result was served from the cache; `compare`: every step is the same; `verify`: every split is complete; `shadow`: the selection agreed and the full run passed |
 | 1 | A step failed, timed out, was cancelled or skipped; `compare`: a step differs; `verify`: a split drops or doubles a unit; `shadow`: a miss, a differ, an unproven step, or the full run failed; also when the runs saw different trees |
 | 2 | Usage or configuration error, an unknown `--base` revision; nothing ran |
 
@@ -163,6 +163,8 @@ shinsoku verify                            # every package and test of a split t
 | `shinsoku prune <package pattern...> [--docker] [--out-dir <dir>]` | Writes a copy of the repository with only what those Go packages need to build and test |
 | `shinsoku verify` | Checks, without running a task, that every split task runs each unit exactly once; exit 1 when a unit is dropped or doubled |
 | `shinsoku report [run]` | Prints the last run, or the named one |
+| `shinsoku cache status` | Per task: cached entries and their size, the cache streak and whether it reaches `agreements`, hits used, keys not found, agreements, misses, flaky and unproven checks, the last miss ([Result cache](#the-result-cache-and-how-it-earns-trust)) |
+| `shinsoku cache clear [--task <id>]` | Deletes the cached results of every task or of one; the ledger, and so the streaks, stay |
 | `shinsoku compare [runA] [runB]` | `SAME` or `DIFF` per task; a split task is one row, compared package by package and test by test. With no run named, it compares the newest serial run with the newest parallel run that selected nothing; with one, that run with the newest other run. `--allow-different-tree` accepts runs of different trees and says so in the output ([Proving a parallel gate](#proving-a-parallel-gate)) |
 | `shinsoku --version` | Prints the version |
 
@@ -181,7 +183,8 @@ Every command takes `--cwd <dir>` (run as if started there: read its configurati
 | `--force-selection` | With `--affected`, narrow untrusted tasks too; recorded in the report |
 | `--dry`, `--dry-run`, `--dry=json` | Print the plan (waves, shards, the selection with `--affected`, the filter) and run nothing. `--dry --json` is `--dry=json` |
 | `--graph[=file]` | Print the task graph of the selected tasks instead of running: DOT on standard output, or written to a file ending in `.dot`, `.mmd` or `.json`. HTML is refused. Takes no `--dry` |
-| `--force` | Accepted for Turborepo compatibility. shinsoku caches no task result, so every task runs anyway |
+| `--force` | Read no cached result: every task runs, and passing results are still stored ([Result cache](#the-result-cache-and-how-it-earns-trust)) |
+| `--no-cache` | Neither read nor store cached results |
 | `--concurrency <n\|N%>`, `--jobs` | The jobs limit; default half the CPUs. `--concurrency 1` runs one task at a time but still splits |
 | `--cpus <n>` | CPU budget in cores, default `0`: none, so without `--cpus` and `--mem` tasks start as before. With a budget, a task starts only when the cores it used in the last five passed runs (CPU time over wall time, p75) fit what the running tasks leave. A task with no passed run counts as 1 core and no memory; a task above the budget starts only when nothing else runs. The jobs limit still applies, and no ready task is passed over for more than twice the jobs limit starts. Flag only: `shinsoku.yml` and `shinsoku.json` take no `cpus` key yet |
 | `--mem <size>` | Memory budget such as `512M` or `2G`, default none: the same rule with the p75 peak memory of the last five passed runs; a task with no record counts as no memory |
@@ -233,7 +236,7 @@ Documented features only. No speed is compared, because none is measured ([Statu
 | Configuration | `shinsoku.yml` or `shinsoku.json` | `turbo.json` | none |
 | Parallelism | Tasks and shards, `--concurrency` (default half the CPUs) | Tasks, `--concurrency` | Packages, `-p` |
 | Only what a change reaches | `--affected`, by Go package imports (merged next) | `--affected`, by workspace package | no such option |
-| Result cache | Being wired | Local and remote | Per package, in the Go build cache; a replay prints `(cached)` |
+| Result cache | Local, per task; a hit is served only after it agreed with real runs `agreements` times in a row ([Result cache](#the-result-cache-and-how-it-earns-trust)) | Local and remote | Per package, in the Go build cache; a replay prints `(cached)` |
 | Remote cache | Being wired; speaks the Turborepo Remote Cache API | Yes | none built in |
 | Shards of one test task, balanced by recorded time | `split` | no such option | no such option |
 | Record of a run | `.shinsoku/runs/<run>/report.json`: status, wall time, CPU time, peak memory and log of each task | `--summarize` | the `-json` stream of one invocation |
@@ -311,9 +314,11 @@ Both give the same plan: `shinsoku run --dry=json` prints identical output for t
 | `globalEnv` or `env` (top level) | An object of variables given to every task, as the gate's `env`. Write one, not both |
 | `globalDependencies` | Files that reach every task (`always`) |
 | `trust` | `{"agreements": N}`, as in `shinsoku.yml` |
+| `cache` (top level), `tools` | `{"agreements": N, "store": "fs", "ignore-env": [...]}` and a list of commands, as `cache` and `tools` in `shinsoku.yml` |
 | `ui` | `"stream"` or `"tui"`, as `ui` in `shinsoku.yml` |
 | `dir`, `locks`, `isolate`, `timeout`, `split`, `select` | As in `shinsoku.yml`. Split and select options take a string, a list, a number or a boolean |
-| `outputs`, `cache` | Accepted and ignored: shinsoku keeps no task outputs |
+| `outputs` | As in `shinsoku.yml`: the globs of the files the task makes for the tasks that depend on it |
+| `cache` (task) | `false` keeps the task out of the result cache, as `cache: false` in `shinsoku.yml`; `true` is the default |
 | `$schema` | Accepted and ignored |
 
 Any other key, a key written twice, or content after the object is refused with the file and the fix. `shinsoku init --format json` writes a starter file.
@@ -357,7 +362,7 @@ gates:
 |---|---|
 | `version` | Always `1` |
 | `ui` | Optional, at the top: `stream` or `tui`, the default of `--ui` ([Usage](#usage)) |
-| `gates` | Named gates; each has `steps`, a list run in file order when serial, an optional `env` given to every step under the step's own `env` (the step's value wins), and optionally `always` and `trust` ([Selection](#selection-and-how-it-earns-trust)) |
+| `gates` | Named gates; each has `steps`, a list run in file order when serial, an optional `env` given to every step under the step's own `env` (the step's value wins), optionally `always` and `trust` ([Selection](#selection-and-how-it-earns-trust)), and `cache` and `tools` ([Result cache](#the-result-cache-and-how-it-earns-trust)) |
 | `id` | Unique in the gate: letters, digits, `.`, `_`, `:` and `-`. Names the log file |
 | `run` | One shell command, or a list run in order that stops at the first failure. Each runs with `sh -c` |
 | `needs` | Ids that must pass first. A step whose need failed, timed out or was skipped is recorded as `skipped`, never as passed |
@@ -369,6 +374,8 @@ gates:
 | `split` | Shard the step ([Split steps](#split-steps)): `by` names the splitter, then exactly one of `target` (a duration each shard should take) or `shards` (a fixed count), then the splitter's own options. A key written twice is refused |
 | `inputs` | Globs of the files that can change the step's result, relative to the project root ([Selection](#selection-and-how-it-earns-trust)) |
 | `select` | A selector that maps changed files to the step's units: `select: gotest`, or `select: {by: gotest, packages: [...], flags: "..."}` |
+| `outputs` | Globs of the files the step makes for the steps that need it; `outputs: []` says it makes none. Without the key its outputs are unknown, and a step that another step needs is then never cached ([Result cache](#the-result-cache-and-how-it-earns-trust)) |
+| `cache` | `false` keeps the step out of the result cache; the steps that need it then have no key either |
 
 Every step gets its own empty `TMPDIR` outside the project, `<system temp>/shinsoku/tmp/<project>/<run>/<id>`, removed when the step ends unless it failed and `--keep-tmp` is set; a `TMPDIR` in the step's `env` wins. When a step ends, and after each command of a `run` list, shinsoku kills what is left of the step's process group: a server or a watcher started in the background stops with it, so a later command of the same list cannot use it. A process that leaves the group on purpose (`setsid`, a daemon that detaches) is not in the group and is not killed. Ctrl-C kills the process group of every running step. On Linux, when shinsoku itself is killed (`kill -9`), the kernel kills the process each step command runs as (`Pdeathsig`); a process that command started in turn is not reached that way. Unknown keys, duplicate ids, unknown needs and cycles are rejected at load with a message that names the file, the step and the fix; nothing runs. `#` is reserved for shard ids and refused in an id you write.
 
@@ -387,11 +394,12 @@ Every step gets its own empty `TMPDIR` outside the project, `<system temp>/shins
 | `tasks`, `dependsOn`, `inputs` | The same keys in `shinsoku.json`. `inputs` globs are relative to the project root, `!` excludes |
 | `globalDependencies` | The same key; the files reach every task (`always` in `shinsoku.yml`) |
 | `globalEnv`, `env` | An object of variables, as `env` in `shinsoku.yml`. A list of variable names is refused: it means hashing there, setting here |
-| `outputs`, `cache`, `$schema` | Accepted and ignored: shinsoku keeps no task outputs and caches no result today ([Being wired](#being-wired)) |
+| `outputs`, `cache` | `outputs` names the files a task makes for its dependents and `cache: false` keeps a task out of the cache; outputs are not restored on a hit yet ([Being wired](#being-wired)). The result cache itself is the top-level `cache` ([Result cache](#the-result-cache-and-how-it-earns-trust)) |
+| `$schema` | Accepted and ignored |
 | `--filter <pattern>` | Go packages: an import path, a `./dir/...` pattern or any `go list` pattern. It narrows `go test` tasks; it does not select workspace packages |
 | `--affected` | `--affected`, with `--base <rev>` for the revision; `--since <rev>` is an alias of both. Narrows a task only once its selection is trusted |
 | `--dry`, `--dry=json` | `--dry`, `--dry-run` and `--dry=json` print the plan and run nothing; `shinsoku plan` is `run --dry` |
-| `--force` | Accepted. No cache exists yet, so every task already runs |
+| `--force` | Reads no cached result; passing results are still stored. `--no-cache` neither reads nor stores |
 | `--concurrency <n\|N%>` | A count or a percentage of the CPUs, default half of them; `--jobs` is an alias |
 | `--cpus <n>`, `--mem <size>` | CPU and memory budgets, as in `run`; they read the cores and peak memory of earlier runs under `.shinsoku/runs` |
 | `--continue` | On by default: a failure skips only the tasks that need it. `--continue=false` or `--fail-fast` stops at the first failure |
@@ -439,7 +447,6 @@ Not available yet. The names of commands, options and variables below may change
 
 | Feature | What it will do |
 |---|---|
-| **Result cache** | Serve the result of a task when nothing it reads changed. The key hashes the command, the folder, the environment, the content of its inputs, the toolchain and the keys of the tasks it needs. A hit is used only after it has agreed with real runs a configured number of times in a row; one miss resets the count and deletes the entry. A cached task is listed apart and never counted as a pass. Every doubt means "run". |
 | **Outputs** | A task declares the files it makes (`outputs`); on a hit they are put back from a deterministic archive, and `shadow` proves a real run's outputs against the stored ones. |
 | **Remote cache and server** | A store that shares results between machines and CI jobs through the Turborepo Remote Cache HTTP API, read after the local one, and a small server (`shinsoku cache serve`) with separate read and write tokens. Entries can be signed (HMAC-SHA256), the token is read from the environment only, and a failing server is a miss, never a failed task. Write access to a shared cache is like push access to the default branch: it can make every reader believe a task passed. |
 
@@ -583,6 +590,42 @@ Each shadow run appends one JSON line to `.shinsoku/shadow/ledger.jsonl`: the co
 
 The ledger lives in the checkout, so a fresh clone, a CI runner included, starts with no trust; keep running `shinsoku shadow` where the ledger is kept.
 
+<a id="the-result-cache-and-how-it-earns-trust"></a>
+
+**Result cache.**
+
+With a `cache` section in the configuration, `shinsoku run` serves the result of a task whose inputs did not change instead of running it, but only once that task's cache has agreed with real runs `agreements` times in a row. A wrong hit, `passed` served for a tree on which the task would fail, is the worst thing this tool could do, so every doubt means "run".
+
+```yaml
+version: 1
+gates:
+  check:
+    cache: {agreements: 20}
+    tools: ["node --version"]
+    steps:
+      - id: generate
+        run: go generate ./...
+        inputs: ["**/*.go", "**/*.proto"]
+        outputs: []
+      - id: test
+        run: go test -race -count=1 ./...
+        needs: [generate]
+        split: {by: gotest, target: 2m, flags: "-race -count=1"}
+      - id: e2e
+        run: ./e2e.sh
+        inputs: ["e2e/**"]
+        cache: false
+```
+
+In `shinsoku.json` the same is the top-level `"cache": {"agreements": 20}` and `"tools"`, with `outputs` and `"cache": false` on a task.
+
+- **The key** of a task hashes its command (a shard's own command), `dir`, `env` merged over the gate's, `isolate` mode and whole definition; the variables it inherits, except terminal and session ones and those `cache: {ignore-env: ["CI_*"]}` lists (values only reach the hash); the files its `inputs` match, and for a `gotest` task the files of the `go list -deps -test` closure of its packages with `testdata` and the module files; the `always` files and the default ones, but not `shinsoku.yml` or `shinsoku.json` (the task's definition stands for them); the output of `tools`, plus `go version` and the build-relevant `go env` for a `gotest` task; the keys of its needs; and, for a shard, the packages it runs. A task with `needs` is hashed again when it starts; when a need wrote one of its inputs, its result is neither served nor stored in that run. An isolated task keys on `HEAD` and is never cached on a dirty tree.
+- **Never cached**, and `shinsoku run --dry` says why: a task with `cache: false`; one without `inputs` and without a `gotest` selector or split; one that another task needs and that declares no `outputs`; one whose need has no key; anything that cannot be hashed; the last shard of a split, which lists its packages only when it starts.
+- **Trust.** A hit below the streak runs anyway and is compared with the stored result: status, exit code, package by package and test by test. An agreement extends the streak once per tree and task definition, and only on a tree other than the one the entry came from. A disagreement reruns the task once: one that does not come back is `flaky` and leaves the streak; one that does is a **MISS**, printed with the differing tests and what the key covered, which resets the streak and deletes the entry. At `agreements` in a row a hit is used: the task does not run, its status is `cached` (never counted as passed), and its log tail and test results are restored, so `shinsoku compare` and the completeness check of a split still see every test. A run where every result was served exits 0 and says `ALL CACHED`.
+- **Flags.** With a `cache` section a run reads and writes. `--force` reads nothing and still stores passing results; `--no-cache` neither reads nor stores; `--serial` and `shinsoku shadow` never read, since they are the reference runs. Nothing uses a hit below its streak.
+- **Stored** is only a task that passed, on a run whose git tree hash did not change while it ran; a task that fails or times out deletes the entry of its key. The ledger `.shinsoku/cache/ledger.jsonl` lives in the checkout, so a fresh clone starts with no trust; entries live in `<user cache>/shinsoku/results/<project>/`, written through a temporary file and a rename.
+- **Limits.** Outputs are not restored yet: a task that another task needs is cached only with `outputs` declared, and with output globs a trusted hit is used only when every task that needs it is served too; otherwise the producer runs. A shard's key holds its command, so a shard misses once when recorded times move a package. A file a task reads but no glob names is outside its key: the checks against real runs are what catch it.
+
 <a id="isolation"></a>
 
 <picture>
@@ -643,8 +686,9 @@ Every run writes `.shinsoku/runs/<UTC time>-<short head commit, nocommit or nogi
 | `mode`, `jobs`, `fail_fast` | `serial` or `parallel`, the jobs limit, whether `--continue=false` was set |
 | `host_cpus` | CPUs of the machine |
 | `start`, `wall_ms` | Start time (UTC) and wall time of the run |
-| `status` | `passed`, `failed`, `cancelled` after Ctrl-C, or `unaffected` when `--affected` left nothing to run; absent while the run is still going or after shinsoku was killed: `report.json` is written when the run starts, and `shinsoku report` and `shinsoku compare` then say the run did not finish |
+| `status` | `passed`, `failed`, `cancelled` after Ctrl-C, `unaffected` when `--affected` left nothing to run, or `cached` when every step that was not unaffected was served from the cache; absent while the run is still going or after shinsoku was killed: `report.json` is written when the run starts, and `shinsoku report` and `shinsoku compare` then say the run did not finish |
 | `selection` | With `--affected`: `since`, the merge `base`, `changed` (count), `changed_hash`, `all` (what made every step affected), `forced`, `trust` and per step `{id, decision, rule, units, streak}`; `decision` is `affected`, `narrowed`, `unaffected` or `full` (narrowed or unaffected by the selection, but not trusted) |
+| `cache` | With a `cache` section: `mode` (`read-write`, or `write-only` with `--force` and `--serial`), `agreements`, `stored` (results written by this run) and `not_stored` (why none was written) |
 | `steps[]` | One entry per step, in file order |
 
 Each step:
@@ -652,7 +696,7 @@ Each step:
 | Field | Meaning |
 |---|---|
 | `id`, `run`, `dir`, `needs`, `locks` | The step as it ran |
-| `status` | `passed`, `failed`, `skipped`, `timed-out`, `cancelled` or `unaffected` (not run because the change does not reach it; never a pass) |
+| `status` | `passed`, `failed`, `skipped`, `timed-out`, `cancelled`, `unaffected` (not run because the change does not reach it; never a pass) or `cached` (not run: the result of an earlier run was served; never a pass) |
 | `reason` | Why it did not pass: the failing command, the failed need |
 | `stopped` | `true` when it was skipped because the run stopped (`--continue=false`, Ctrl-C), not because a need failed |
 | `whole` | For the shards of a split step: the unsplit command they stand for |
@@ -665,6 +709,7 @@ Each step:
 | `estimate_ms` | The shard's estimated time from the recorded times; absent while none is recorded |
 | `results` | The kept machine-readable results of a split step's command, `steps/<id>.json` |
 | `reused_from` | In a shadow full run, the run whose identical step result was reused |
+| `cache` | With a `cache` section: the step's `key`, the `decision` (`uncacheable`, `absent`, `shadow`, `producer`, `served`, `write-only`, or `per-shard` for a split step) and its `reason`, the run and commit a hit came `from`, the cache `streak`, the `verdict` of a check against the real run, and whether its result was `stored` |
 
 A split step also writes `.shinsoku/times/<step id>.json`: `{ "schema": 1, "step", "splitter", "units_ms": { unit: milliseconds } }`, for `gotest` one entry per package (`example.com/m/pkg`) and per top-level test (`example.com/m/pkg TestName`).
 

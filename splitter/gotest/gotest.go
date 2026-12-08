@@ -265,7 +265,7 @@ func (s Splitter) plan(ctx context.Context, req port.SplitRequest) (*gotest.Go, 
 	}
 	out := port.SplitPlan{Balanced: balanced, Note: note, Cut: inner.Cut}
 	for _, sh := range inner.Shards {
-		out.Shards = append(out.Shards, port.Shard{Run: []string{sh.Command}, Estimate: sh.Cost})
+		out.Shards = append(out.Shards, port.Shard{Run: []string{sh.Command}, Estimate: sh.Cost, Units: units(sh)})
 	}
 	if balanced && len(unknown) > 0 {
 		out.Note = appendNote(out.Note, fmt.Sprintf("%s never measured, so estimated: %s (a package is measured only when its shard passes)", plural(len(unknown), "package"), listed(unknown)))

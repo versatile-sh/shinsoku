@@ -42,7 +42,8 @@ var runCommand = command{
 		{[]string{"since"}, "<rev>", "same as --affected --base <rev>"},
 		{[]string{"dry", "dry-run"}, "[=json]", "print the plan (waves, shards, estimates, the selection) instead of running it"},
 		{[]string{"graph"}, "[=file]", "print the task graph of the selected tasks instead of running: DOT on stdout, or written to file\nending in .dot, .mmd or .json"},
-		{[]string{"force"}, "", "ignore cached results; accepted now, no cache exists yet, so every run already runs everything"},
+		{[]string{"force"}, "", "read no cached result: every task runs; passing results are still stored"},
+		{[]string{"no-cache"}, "", "neither read nor store cached results"},
 		{[]string{"force-selection"}, "", "with --affected: narrow every task the selection narrows, whatever its trust"},
 		{[]string{"concurrency", "jobs"}, "<n|N%>", "tasks and shards running at once (default half the CPUs); 1 runs one at a time, still split"},
 		{[]string{"cpus"}, "<n>", "CPU budget in cores (default 0, none): a task starts when the cores it used in its last five passed runs fit what the running ones leave; a task with no record counts as 1 core; a task whose estimate is above the budget (an unknown one with --cpus below 1 included) runs alone"},
@@ -106,6 +107,8 @@ var commands = []command{
 			{[]string{"json"}, "", "status only: print JSON"},
 			cwdOption,
 		}},
+	{name: "cache", args: "status|clear", summary: "Show what the result cache holds and how far each task is trusted, or delete entries.",
+		about: "shinsoku cache status [--json] prints, per task, the entries, their size, the cache streak, hits used and checks;\nshinsoku cache clear [--task id] deletes entries. Each takes --gate and --cwd."},
 	graphCommand,
 	watchCommand,
 	pruneCommand,
@@ -172,7 +175,7 @@ func usageText() string {
 		fmt.Fprintf(&b, "  %-8s %s\n", c.name, c.summary)
 	}
 	b.WriteString("\nshinsoku <command> --help prints the flags of a command; shinsoku --version prints the version.\n\n")
-	b.WriteString("exit status: 0 passed, nothing affected, SAME, verified or the selection agreed; 1 a task failed, DIFF,\na split drops or doubles work, or the selection missed, differed or is unproven; 2 usage or configuration error")
+	b.WriteString("exit status: 0 passed, nothing affected, all cached, SAME, verified or the selection agreed; 1 a task failed, DIFF,\na split drops or doubles work, or the selection missed, differed or is unproven; 2 usage or configuration error")
 	return b.String()
 }
 

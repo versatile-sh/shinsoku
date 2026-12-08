@@ -100,6 +100,8 @@ func Run(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) 
 		err = pruneCmd(ctx, env, args[1:], stdout, stderr)
 	case "shadow":
 		err = shadowCmd(ctx, env, args[1:], stdout, stderr)
+	case "cache":
+		err = cacheCmd(env, args[1:], stdout, stderr)
 	case "report":
 		err = reportCmd(env, args[1:], stdout, stderr)
 	case "compare":

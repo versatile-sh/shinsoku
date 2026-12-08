@@ -22,8 +22,8 @@ type Clock func() time.Time
 // IsolateWorktree runs a step in a fresh detached git worktree of HEAD.
 const IsolateWorktree = "worktree"
 
-// Step is one unit of a gate: commands run in order through sh, in Dir relative to the project root.
-// Inputs and Select say what a change must touch to reach it; Split shards it; SplitOf, Splitter and Estimate mark a shard.
+// Step is one unit of a gate, run through sh in Dir; Inputs and Select say what reaches it, Split shards it, SplitOf, Splitter and
+// Estimate mark a shard, Outputs (when OutputsSet) are the globs of the files it makes for others, and NoCache keeps it out of the cache.
 type Step struct {
 	ID       string
 	Run      []string
@@ -39,6 +39,10 @@ type Step struct {
 	SplitOf  string
 	Splitter string
 	Estimate time.Duration
+
+	Outputs    []string
+	OutputsSet bool
+	NoCache    bool
 }
 
 // Select names the selector that maps changed files to the units of a step, with the selector's own options.
@@ -94,10 +98,11 @@ type SplitRequest struct {
 	Only     []string
 }
 
-// Shard is one command list of a split plan with its estimated time.
+// Shard is one command list of a split plan with its estimated time; Units are the units it runs, empty when only known at run time.
 type Shard struct {
 	Run      []string
 	Estimate time.Duration
+	Units    []string
 }
 
 // SplitPlan is the shards of a split step; Balanced is false when no recorded time guided it, Note says why, and
@@ -139,13 +144,15 @@ type SourceOptions struct {
 	Independent []string
 }
 
-// Gate is a named list of steps, in file order; a changed file matching Always reaches every step.
-// Trust is the agreements in a row a step's selection needs before shinsoku run --since narrows it; 0 never trusts.
+// Gate is a named list of steps in file order; a changed file matching Always reaches every step, Trust is the streak a selection
+// needs before it narrows (0 never), Cache turns the result cache on and Tools are commands whose output joins every cache key.
 type Gate struct {
 	Name   string
 	Steps  []Step
 	Always []string
 	Trust  int
+	Cache  *CacheConfig
+	Tools  []string
 }
 
 // Config is a whole configuration file, whatever its format: its gates in file order and the run view (UI) it asks for.
@@ -222,12 +229,14 @@ type SplitSummary struct {
 	Note     string
 }
 
-// PlanView is what shinsoku plan shows: the waves of the expanded gate, how each split step was sharded and, with --since, the selection.
+// PlanView is what shinsoku run --dry shows: the waves of the expanded gate, how each split step was sharded and, with --affected and a cache,
+// the selection and the cache.
 type PlanView struct {
 	Gate      string
 	Waves     []Wave
 	Splits    []SplitSummary
 	Selection *schema.Selection
+	Cache     *schema.CachePlan
 }
 
 // Reporter renders a run, a plan and a comparison.
