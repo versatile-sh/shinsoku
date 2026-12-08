@@ -17,13 +17,14 @@ type Mode struct {
 	Tree       string
 }
 
-// Keyed is one step before the run: its key or why it has none, its entry (Hit, from EntryTree), its streak, and whether
-// it declares no inputs (Undeclared), and whether it declares output files (NeedsFiles) its entry can restore (Restorable).
+// Keyed is one step before the run: its key or why it has none, its entry (Hit, from EntryTree, Unverified when it came from a
+// remote cache unsigned), its streak, whether it declares no inputs (Undeclared) and output files (NeedsFiles) it can restore.
 type Keyed struct {
 	Key        string
 	Reason     string
 	Hit        bool
 	EntryTree  string
+	Unverified bool
 	Streak     int
 	Undeclared bool
 	NeedsFiles bool
@@ -72,6 +73,8 @@ func Use(k Keyed, m Mode) (decision, why string) {
 		decision = schema.CacheWriteOnly
 	case !k.Hit:
 		decision = schema.CacheAbsent
+	case k.Unverified:
+		return schema.CacheShadow, Unverified
 	case k.NeedsFiles && !k.Restorable:
 		return schema.CacheShadow, NoFiles
 	case k.Streak < m.Agreements:
@@ -87,6 +90,9 @@ func Use(k Keyed, m Mode) (decision, why string) {
 // NoFiles is why a hit of a step that declares output files runs: its entry holds none to restore.
 const NoFiles = "hit, but its entry holds no output files to restore, so it runs and stores them"
 
+// Unverified is why a hit from a remote cache without a verified signature runs: only a signed remote hit is ever used.
+const Unverified = "hit from the remote cache without a verified signature, so it runs and is checked (fix: --signature with a shared key)"
+
 // UndeclaredTree is why a trusted hit of a step that declares no inputs runs: the tree differs from its entry's.
 const UndeclaredTree = "trusted hit, but the step declares no inputs and the tree differs from its entry's, so it runs and is checked (fix: declare inputs:)"
 
@@ -98,7 +104,7 @@ func Decide(run port.Gate, keyed map[string]Keyed, m Mode) []schema.CacheStep {
 	for _, s := range run.Steps {
 		k := keyed[s.ID]
 		d := schema.CacheStep{ID: s.ID, StepCache: schema.StepCache{Key: k.Key, Streak: k.Streak}}
-		d.Trusted = m.Read && k.Streak >= m.Agreements
+		d.Trusted = m.Read && k.Streak >= m.Agreements && !k.Unverified
 		switch {
 		case k.Key == "":
 			d.Decision, d.Reason, d.Key = schema.CacheUncacheable, k.Reason, ""

@@ -601,8 +601,11 @@ func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate,
 					_, _ = store.Delete(kd.Key)
 				}
 			}
+			if hit && e.Remote && e.Step != s.ID {
+				hit = false
+			}
 			if hit {
-				kd.Hit, kd.EntryTree, p.entries[s.ID] = true, e.Tree, e
+				kd.Hit, kd.EntryTree, kd.Unverified, p.entries[s.ID] = true, e.Tree, e.Remote && !e.Signed, e
 				_, canRestore := store.(port.Artifacts)
 				kd.Restorable = e.Restores && canRestore
 			}

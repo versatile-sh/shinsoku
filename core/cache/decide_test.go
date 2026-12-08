@@ -177,3 +177,19 @@ func TestAnIsolatedStepWithOutputsHasNoKey(t *testing.T) {
 		t.Fatalf("reason %q", why)
 	}
 }
+
+func TestAnUnverifiedRemoteHitIsNeverServedWhateverTheStreak(t *testing.T) {
+	m := cache.Mode{Read: true, Agreements: 1, Tree: "t1"}
+	k := cache.Keyed{Key: "k", Hit: true, Streak: 9, EntryTree: "t1", Unverified: true, Restorable: true, NeedsFiles: true}
+	if got, why := cache.Use(k, m); got != schema.CacheShadow || why != cache.Unverified {
+		t.Fatalf("use: %s %q", got, why)
+	}
+	d := cache.Decide(port.Gate{Steps: []port.Step{{ID: "build"}}}, map[string]cache.Keyed{"build": k}, m)
+	if d[0].Decision != schema.CacheShadow || d[0].Trusted {
+		t.Fatalf("decide: %+v", d[0])
+	}
+	k.Unverified = false
+	if got, _ := cache.Use(k, m); got != schema.CacheServed {
+		t.Fatalf("a verified hit at the threshold: %s", got)
+	}
+}
