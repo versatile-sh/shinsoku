@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/versatile-sh/shinsoku/core/filter"
+	"github.com/versatile-sh/shinsoku/lockfile"
 	"github.com/versatile-sh/shinsoku/port"
 )
 
@@ -29,6 +30,20 @@ func scmRef(env Env, name string) string {
 }
 
 func affectedPackages(ctx context.Context, w port.Workspace, always []string, env Env, changes filter.Changes) (map[string]string, []string, error) {
+	a, err := affectedIn(ctx, w, always, env, changes)
+	return a.why, a.notes, err
+}
+
+type affectedSet struct {
+	why     map[string]string
+	reasons map[string][]filter.Reason
+	notes   []string
+	base    string
+	head    string
+	shallow bool
+}
+
+func affectedIn(ctx context.Context, w port.Workspace, always []string, env Env, changes filter.Changes) (affectedSet, error) {
 	base, head := scmRef(env, "BASE"), scmRef(env, "HEAD")
 	defaulted := base == ""
 	if defaulted {
@@ -53,31 +68,43 @@ func affectedPackages(ctx context.Context, w port.Workspace, always []string, en
 		shallow = true
 		notes = append(notes, err.Error()+": every package counts as affected (fix: fetch the full history)")
 	case err != nil && defaulted:
-		return nil, nil, badUsage(err.Error() + " (fix: set SHINSOKU_SCM_BASE to the ref to compare with, or fetch main)")
+		return affectedSet{}, badUsage(err.Error() + " (fix: set SHINSOKU_SCM_BASE to the ref to compare with, or fetch main)")
 	case err != nil:
-		return nil, nil, err
+		return affectedSet{}, err
 	}
-	names := make([]string, len(w.Packages))
-	for i, p := range w.Packages {
-		names[i] = p.Name
-	}
+	out := affectedSet{why: map[string]string{}, reasons: map[string][]filter.Reason{}, notes: notes, base: from, head: head, shallow: shallow}
 	if shallow {
-		out := map[string]string{}
-		for _, n := range names {
-			out[n] = "shallow clone: the history needed to compare is missing"
+		const why = "shallow clone: the history needed to compare is missing"
+		for _, p := range w.Packages {
+			out.why[p.Name] = why
+			out.reasons[p.Name] = []filter.Reason{{Kind: filter.ReasonShallow, Detail: why}}
 		}
-		return out, notes, nil
+		return out, nil
 	}
 	locked, err := lockedPackages(ctx, env, w)(filter.Range{From: from, To: head}, files)
 	if err != nil {
-		return nil, nil, err
+		return affectedSet{}, err
 	}
 	sel, _, err := filter.Select(w, always, []filter.Selector{{Dependents: true, Range: &filter.Range{From: from, To: head}}},
 		func(filter.Range) ([]string, error) { return files, nil },
 		func(filter.Range, []string) (map[string]string, error) { return locked, nil })
 	if err != nil {
-		return nil, nil, err
+		return affectedSet{}, err
 	}
-	why, err := filter.Why(w, always, files, locked, sel)
-	return why, notes, err
+	if out.reasons, err = filter.Reasons(w, always, files, locked, sel); err != nil {
+		return affectedSet{}, err
+	}
+	if lock := slices.IndexFunc(files, func(f string) bool { return slices.Contains(lockfile.Files, f) }); lock >= 0 {
+		for _, rs := range out.reasons {
+			for i := range rs {
+				if rs[i].Kind == filter.ReasonLockfile {
+					rs[i].File = files[lock]
+				}
+			}
+		}
+	}
+	for n, rs := range out.reasons {
+		out.why[n] = filter.Summary(rs)
+	}
+	return out, nil
 }
