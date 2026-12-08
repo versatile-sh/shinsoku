@@ -20,6 +20,11 @@ argv() {
   esac
 }
 
+mark() {
+  git -C "$D/$1" add -f .bench-mark
+  git -C "$D/$1" -c user.email=bench@example.invalid -c user.name=bench commit -q -m "mark $2"
+}
+
 measure() {
   local fixture=$1 tool=$2 rep=$3 rc wall user sys rss
   argv "$fixture" "$tool"
@@ -31,7 +36,9 @@ measure() {
 
 for fixture in echo cobra js; do
   if [ "$fixture" = js ]; then (cd "$D/js" && npm install --no-fund --no-audit --ignore-scripts >/dev/null 2>&1); fi
-  for _ in 1 2 3 4; do
+  for i in 1 2 3 4 5; do
+    echo "$i" > "$D/$fixture/.bench-mark"
+    mark "$fixture" "$i"
     for tool in shinsoku-run turbo-run; do
       argv "$fixture" "$tool"
       (cd "$D/$fixture" && XDG_CACHE_HOME=$D/state/$fixture/xdg /usr/bin/time -o /dev/null "${ARGV[@]}" >/dev/null 2>&1)
