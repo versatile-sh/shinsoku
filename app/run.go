@@ -209,6 +209,15 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	if !ok {
 		return badUsage(fmt.Sprintf("unknown executor %q, known: %s", o.executor, strings.Join(slices.Sorted(maps.Keys(env.Registry.Executors)), ", ")))
 	}
+	scoped, mfe, err := withMicrofrontends(env, scoped, stderr)
+	if err != nil {
+		return err
+	}
+	stopProxy, err := startMicrofrontends(ctx, mfe, stderr)
+	if err != nil {
+		return err
+	}
+	defer stopProxy()
 	spec := runSpec{
 		gate: scoped, jobs: o.jobs, failFast: o.failFast, keepTmp: o.keepTmp, label: o.label, asJSON: o.asJSON,
 		allowDirty: o.allowDirty, executor: executor, logs: o.explicitLogs(), summarize: o.summarize, cache: cached, affected: why,
