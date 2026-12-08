@@ -163,23 +163,25 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 }
 
 func scope(g port.Gate, cfg port.Config, o runOptions) (port.Gate, error) {
+	var named []string
 	for _, t := range o.tasks {
 		if err := knownTask(g, cfg, t); err != nil {
 			return port.Gate{}, err
 		}
+		named = append(named, plan.Named(g, t)...)
 	}
 	switch {
 	case len(o.tasks) == 0:
 		return g, nil
 	case o.only:
-		return plan.Only(g, o.tasks)
+		return plan.Only(g, named)
 	default:
-		return plan.Select(g, o.tasks)
+		return plan.Select(g, named)
 	}
 }
 
 func knownTask(g port.Gate, cfg port.Config, task string) error {
-	if slices.ContainsFunc(g.Steps, func(s port.Step) bool { return s.ID == task }) {
+	if len(plan.Named(g, task)) > 0 {
 		return nil
 	}
 	if slices.ContainsFunc(cfg.Gates, func(other port.Gate) bool { return other.Name == task }) {

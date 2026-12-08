@@ -100,7 +100,7 @@ shinsoku <command> [flags]
 |---|---|
 | `init [--format yml\|json] [--from mise:<task>]` | Writes `shinsoku.yml` or `shinsoku.json`. `--from mise` reads one mise task. |
 | `run [task...]` | Runs the gate, or the named tasks and the tasks they need. |
-| `ls [--packages]` | Lists the tasks. With `--packages`, lists the Go packages of each `go:` task. |
+| `ls [--packages]` | Lists the tasks. With `--packages`, lists the Go packages of each `go:` task and the packages of a JS workspace. |
 | `report [run]` | Prints a run. The default is the latest. |
 | `cache status` | How many entries each task has, and the agreement streak. |
 | `cache clear [--task id]` | Deletes cached results of one task, or of every task. |
@@ -170,6 +170,10 @@ The tree hash that keys the cache leaves out the `.vtc/` and `.shinsoku/` folder
 
 `shinsoku.json` uses `tasks`, `command` and `dependsOn` in the shape of `turbo.json`. `go` is `{packages, flags}` on a task.
 
+In a JS workspace, a `shinsoku.json` task without `command` is a task of every workspace package: `build` runs `npm run build` (or `pnpm`, `yarn`, `bun`) in each package that has a `build` script, as the step `<package>#build`. A package without the script has no step. `dependsOn: ["build"]` waits for the `build` of the same package. Its `inputs` and `outputs` are globs of the package directory. `shinsoku run build` runs that task of every package; `shinsoku run web#build` runs one.
+
+The workspace is the root `package.json` `workspaces` (or `pnpm-workspace.yaml` for pnpm), with `!` excluding a folder wherever it is listed. The package manager comes from `packageManager` or `devEngines.packageManager`, else from the lockfile. A package depends on another when its `dependencies`, `optionalDependencies` or `devDependencies` name it with a specifier the manager links to the workspace: `workspace:` always; a range the package's version satisfies, `*`, `file:` or `link:` for npm, yarn and bun; only `workspace:` for pnpm unless `linkWorkspacePackages` is on. `peerDependencies` add no edge. Two packages with one name, and packages that depend on each other in a cycle, stop the load.
+
 <a id="the-result-cache"></a>
 
 <picture>
@@ -195,6 +199,8 @@ A task can be cached when it has `inputs:` or `go:`, its outputs are declared wh
 | `turbo run <task>` | `shinsoku run <task>` |
 | `turbo ls` | `shinsoku ls` |
 | `turbo ls --affected` is not the same idea | `shinsoku ls --packages` lists the Go packages of each `go:` task |
+| `turbo ls --output=json` | `shinsoku ls --packages --json`: the workspace packages, their paths, scripts and dependencies |
+| `turbo run build` with a `build` task in `turbo.json` | a `shinsoku.json` task `build` without `command` |
 | `turbo run --graph` | `shinsoku graph` and `shinsoku run --graph` |
 | `turbo watch` | `shinsoku watch` |
 | `turbo prune` | `shinsoku prune <package pattern...>` |

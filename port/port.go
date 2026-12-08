@@ -28,10 +28,12 @@ type GoTask struct {
 	Flags    string
 }
 
-// Step is one unit of a gate, run through sh in Dir.
+// Step is one unit of a gate, run through sh in Dir; Script marks a task of every workspace package and Package names the package of one.
 // Outputs (when OutputsSet) are the globs of the files it makes for others, NoCache keeps it out of the cache, and Go names a Go task.
 type Step struct {
 	ID         string
+	Script     bool
+	Package    string
 	Run        []string
 	Dir        string
 	Env        map[string]string
@@ -60,6 +62,27 @@ type Gate struct {
 	Always []string
 	Cache  *CacheConfig
 	Tools  []string
+}
+
+// Package is one package of a JS workspace: its name, its directory relative to the project root, its scripts
+// and the workspace packages it depends on directly, sorted.
+type Package struct {
+	Name    string
+	Dir     string
+	Version string
+	Scripts map[string]string
+	Deps    []string
+}
+
+// Workspace is a JS workspace: the package manager that runs its scripts and its packages, sorted by name.
+type Workspace struct {
+	Manager  string
+	Packages []Package
+}
+
+// WorkspaceReader reads the JS workspace rooted at root; ok is false when root holds none.
+type WorkspaceReader interface {
+	Workspace(root string) (w Workspace, ok bool, err error)
 }
 
 // Config is a whole configuration file, whatever its format: its gates in file order and the run view (UI) it asks for.

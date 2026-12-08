@@ -144,7 +144,7 @@ func TestParseRefusesWhatHasNoMeaningHere(t *testing.T) {
 		"unknown task key":      {`{"tasks": {"t": {"command": "y", "persistent": true}}}`, `unknown key "persistent" in task "t"`},
 		"turbo default marker":  {`{"tasks": {"t": {"command": "y", "inputs": ["$TURBO_DEFAULT$"]}}}`, "$TURBO_ marker"},
 		"no tasks":              {`{}`, "no tasks"},
-		"no command":            {`{"tasks": {"t": {}}}`, "has nothing to run"},
+		"empty command":         {`{"tasks": {"t": {"command": []}}}`, "has nothing to run"},
 		"unknown go key":        {`{"tasks": {"t": {"command": "y", "go": {"shards": 2}}}}`, `unknown key "shards" in task "t" go`},
 		"go flags type":         {`{"tasks": {"t": {"command": "y", "go": {"flags": ["-race"]}}}}`, `task "t" go flags must be a string`},
 		"bad cache":             {`{"cache": {"agreements": 0}, "tasks": {"t": {"command": "y"}}}`, "cache has agreements 0"},
@@ -164,6 +164,26 @@ func TestParseRefusesWhatHasNoMeaningHere(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}
 		})
+	}
+}
+
+func TestATaskWithoutCommandRunsTheScriptOfEachPackage(t *testing.T) {
+	data := []byte(`{"tasks": {"build": {"outputs": ["dist/**"]}, "lint": {"dependsOn": ["build"]}}}`)
+	cfg, err := jsonfile.Parse(jsonfile.Name, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := cfg.Gates[0].Steps
+	if !steps[0].Script || !steps[1].Script || len(steps[0].Run) != 0 {
+		t.Fatalf("steps %+v: want script tasks without a command", steps)
+	}
+	out, err := jsonfile.Encode(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := jsonfile.Parse(jsonfile.Name, out)
+	if err != nil || !again.Gates[0].Steps[0].Script || strings.Contains(string(out), "command") {
+		t.Fatalf("round trip: %v\n%s", err, out)
 	}
 }
 

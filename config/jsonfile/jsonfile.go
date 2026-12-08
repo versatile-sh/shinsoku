@@ -137,6 +137,7 @@ func task(id string, raw json.RawMessage) (port.Step, error) {
 	if s.Run, err = strings1(fields["command"], where+" command", "a command or a list of commands"); err != nil {
 		return port.Step{}, err
 	}
+	s.Script = fields["command"] == nil
 	if err := decode(fields["dependsOn"], &s.Needs, where+" dependsOn", "a list of task names"); err != nil {
 		return port.Step{}, err
 	}
@@ -393,9 +394,11 @@ func Encode(cfg port.Config) ([]byte, error) {
 
 func taskOf(s port.Step) ordered {
 	var t ordered
-	if len(s.Run) == 1 {
+	switch {
+	case s.Script:
+	case len(s.Run) == 1:
 		t = append(t, pair{"command", s.Run[0]})
-	} else {
+	default:
 		t = append(t, pair{"command", s.Run})
 	}
 	if len(s.Needs) > 0 {
