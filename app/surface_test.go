@@ -21,12 +21,12 @@ func TestHelpAndVersionGoToStdoutAndExitZero(t *testing.T) {
 		}
 	}
 	run := cli(t, env, "run", "--help").stdout
-	for _, want := range []string{"usage: shinsoku run [task...] [flags]", "--concurrency, --jobs <n|N%>", "--dry, --dry-run[=json]", "--continue[=false]", "--force", "--filter <selector>"} {
+	for _, want := range []string{"usage: shinsoku run [task...] [flags]", "--concurrency, --jobs <n|N%>", "--dry, --dry-run[=json]", "--continue[=false]", "--force", "--filter <selector>", "--affected"} {
 		if !strings.Contains(run, want) {
 			t.Fatalf("run help lacks %q:\n%s", want, run)
 		}
 	}
-	if strings.Contains(run, "--affected") || strings.Contains(run, "--serial") {
+	if strings.Contains(run, "--serial") {
 		t.Fatalf("dropped flags are still documented:\n%s", run)
 	}
 	if strings.Index(run, "--dry") > strings.Index(run, "--label") {

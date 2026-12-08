@@ -20,6 +20,7 @@ type taskJSON struct {
 	Needs    []string `json:"needs,omitempty"`
 	Packages []string `json:"packages,omitempty"`
 	Listing  string   `json:"listing_error,omitempty"`
+	Affected string   `json:"affected,omitempty"`
 }
 
 func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) error {
@@ -31,6 +32,7 @@ func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer
 	cwd := fs.String("cwd", "", "")
 	var filters []string
 	fs.Var(filterValue{list: &filters}, "filter", "")
+	affected := fs.Bool("affected", false, "")
 	positional, err := parseArgs(c, fs, args)
 	if err != nil {
 		return err
@@ -49,18 +51,18 @@ func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer
 	if err != nil {
 		return err
 	}
-	var chosen map[string]bool
-	if len(filters) > 0 {
-		if chosen, _, err = selectPackages(ctx, env, g, filters, stderr); err != nil {
+	var chosen selection
+	if len(filters) > 0 || *affected {
+		if chosen, err = selectPackages(ctx, env, g, filters, *affected, stderr); err != nil {
 			return err
 		}
 	}
 	tasks := make([]taskJSON, 0, len(g.Steps))
 	for _, s := range g.Steps {
-		if chosen != nil && !chosen[s.Package] {
+		if chosen.set != nil && !chosen.set[s.Package] {
 			continue
 		}
-		t := taskJSON{ID: s.ID, Run: s.Run, Dir: s.Dir, Needs: s.Needs}
+		t := taskJSON{ID: s.ID, Run: s.Run, Dir: s.Dir, Needs: s.Needs, Affected: chosen.why[s.Package]}
 		if l, ok := env.lister(s); ok && *withPackages {
 			if t.Packages, err = l.Packages(ctx, s, env.Dir, nil); err != nil {
 				t.Listing = err.Error()
@@ -73,8 +75,8 @@ func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer
 		if ws, err = listWorkspace(env); err != nil {
 			return err
 		}
-		if chosen != nil && ws != nil {
-			ws.Packages = slices.DeleteFunc(ws.Packages, func(p packageJSON) bool { return !chosen[p.Name] })
+		if chosen.set != nil && ws != nil {
+			ws.Packages = slices.DeleteFunc(ws.Packages, func(p packageJSON) bool { return !chosen.set[p.Name] })
 		}
 	}
 	if *asJSON {
@@ -99,6 +101,9 @@ func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer
 		}
 		if t.Dir != "" {
 			about = append(about, "dir "+t.Dir)
+		}
+		if t.Affected != "" {
+			about = append(about, "affected: "+t.Affected)
 		}
 		about = append(about, "run "+strings.Join(t.Run, "; "))
 		fmt.Fprintf(stdout, "  %-*s  %s\n", width, t.ID, strings.Join(about, "  "))

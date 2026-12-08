@@ -78,7 +78,7 @@ func graphCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	if err != nil {
 		return err
 	}
-	if g, err = scopeFiltered(ctx, env, g, cfg, runOptions{tasks: tasks, filters: filters}, stderr); err != nil {
+	if g, _, err = scopeFiltered(ctx, env, g, cfg, runOptions{tasks: tasks, filters: filters}, stderr); err != nil {
 		return err
 	}
 	return printGraph(ctx, env, g, *withPackages, *format, stdout)

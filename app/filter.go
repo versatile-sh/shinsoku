@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -58,31 +59,66 @@ func loadWorkspace(env Env) (port.Workspace, error) {
 	return w, nil
 }
 
-func selectPackages(ctx context.Context, env Env, g port.Gate, raw []string, stderr io.Writer) (map[string]bool, port.Workspace, error) {
+type selection struct {
+	set map[string]bool
+	why map[string]string
+	w   port.Workspace
+}
+
+func selectPackages(ctx context.Context, env Env, g port.Gate, raw []string, affected bool, stderr io.Writer) (selection, error) {
 	sels, err := parseSelectors(raw)
 	if err != nil {
-		return nil, port.Workspace{}, err
+		return selection{}, err
 	}
 	w, err := loadWorkspace(env)
 	if err != nil {
-		return nil, port.Workspace{}, err
+		return selection{}, err
 	}
-	names, notes, err := filter.Select(w, slices.Concat(affect.DefaultAlways, g.Always), sels, repoChanges(ctx, env))
-	if err != nil {
-		var syn filter.SyntaxError
-		if errors.As(err, &syn) {
-			return nil, port.Workspace{}, badUsage(err.Error())
+	always := slices.Concat(affect.DefaultAlways, g.Always)
+	changes := repoChanges(ctx, env)
+	var names, notes []string
+	if len(sels) > 0 || !affected {
+		if names, notes, err = filter.Select(w, always, sels, changes); err != nil {
+			return selection{}, filterError(err)
 		}
-		return nil, port.Workspace{}, err
+	}
+	out := selection{w: w}
+	if affected {
+		var also []string
+		if out.why, also, err = affectedPackages(w, always, env, changes); err != nil {
+			return selection{}, filterError(err)
+		}
+		notes = append(notes, also...)
+		if len(sels) > 0 {
+			keep := map[string]bool{}
+			for _, n := range names {
+				keep[n] = true
+			}
+			maps.DeleteFunc(out.why, func(n string, _ string) bool { return !keep[n] })
+		}
 	}
 	for _, n := range notes {
 		fmt.Fprintln(stderr, "shinsoku: "+n)
 	}
-	set := map[string]bool{}
-	for _, n := range names {
-		set[n] = true
+	out.set = map[string]bool{}
+	if affected {
+		for n := range out.why {
+			out.set[n] = true
+		}
+		return out, nil
 	}
-	return set, w, nil
+	for _, n := range names {
+		out.set[n] = true
+	}
+	return out, nil
+}
+
+func filterError(err error) error {
+	var syn filter.SyntaxError
+	if errors.As(err, &syn) {
+		return badUsage(err.Error())
+	}
+	return err
 }
 
 func repoChanges(ctx context.Context, env Env) filter.Changes {
@@ -109,22 +145,23 @@ func inPackages(g port.Gate, set map[string]bool) []string {
 	return out
 }
 
-func scopeFiltered(ctx context.Context, env Env, g port.Gate, cfg port.Config, o runOptions, stderr io.Writer) (port.Gate, error) {
-	if len(o.filters) == 0 {
-		return scope(g, cfg, o)
+func scopeFiltered(ctx context.Context, env Env, g port.Gate, cfg port.Config, o runOptions, stderr io.Writer) (port.Gate, map[string]string, error) {
+	if len(o.filters) == 0 && !o.affected {
+		scoped, err := scope(g, cfg, o)
+		return scoped, nil, err
 	}
-	set, _, err := selectPackages(ctx, env, g, o.filters, stderr)
+	sel, err := selectPackages(ctx, env, g, o.filters, o.affected, stderr)
 	if err != nil {
-		return port.Gate{}, err
+		return port.Gate{}, nil, err
 	}
 	var entries []string
 	if len(o.tasks) == 0 {
-		entries = inPackages(g, set)
+		entries = inPackages(g, sel.set)
 	} else {
-		keep := inPackages(g, set)
+		keep := inPackages(g, sel.set)
 		for _, t := range o.tasks {
 			if err := knownTask(g, cfg, t); err != nil {
-				return port.Gate{}, err
+				return port.Gate{}, nil, err
 			}
 			for _, id := range plan.Named(g, t) {
 				if slices.Contains(keep, id) {
@@ -135,12 +172,30 @@ func scopeFiltered(ctx context.Context, env Env, g port.Gate, cfg port.Config, o
 	}
 	if len(entries) == 0 {
 		g.Steps = nil
-		return g, nil
+		return g, nil, nil
 	}
+	var scoped port.Gate
 	if o.only {
-		return plan.Only(g, entries)
+		scoped, err = plan.Only(g, entries)
+	} else {
+		scoped, err = plan.Select(g, entries)
 	}
-	return plan.Select(g, entries)
+	if err != nil || !o.affected {
+		return scoped, nil, err
+	}
+	return scoped, affectedReasons(scoped, sel), nil
+}
+
+func affectedReasons(g port.Gate, sel selection) map[string]string {
+	out := map[string]string{}
+	for _, s := range g.Steps {
+		if why, ok := sel.why[s.Package]; ok && s.Package != "" {
+			out[s.ID] = why
+		} else {
+			out[s.ID] = "needed by an affected task"
+		}
+	}
+	return out
 }
 
 func packageDirs(w port.Workspace, set map[string]bool) []string {

@@ -75,6 +75,7 @@ type StepRun struct {
 	Locks         []string   `json:"locks,omitempty"`
 	Status        Status     `json:"status"`
 	Reason        string     `json:"reason,omitempty"`
+	Affected      string     `json:"affected,omitempty"`
 	ExitCode      int        `json:"exit_code"`
 	StartOffsetMS int64      `json:"start_offset_ms"`
 	WallMS        int64      `json:"wall_ms"`

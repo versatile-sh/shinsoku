@@ -188,3 +188,26 @@ func TestParse(t *testing.T) {
 		}
 	}
 }
+
+func TestWhy(t *testing.T) {
+	names := []string{"@acme/ui", "a", "b", "d", "web"}
+	files := []string{"packages/d/1", "packages/d/2", "packages/d/3", "packages/d/4", "libs/ui/x"}
+	got, err := filter.Why(diamond(), always, files, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"d":        "changed: packages/d/1, packages/d/2, packages/d/3 (+1 more)",
+		"@acme/ui": "changed: libs/ui/x",
+		"b":        "depends on changed d",
+		"a":        "depends on changed d",
+		"web":      "depends on changed @acme/ui, d",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v", got)
+	}
+	got, err = filter.Why(diamond(), always, []string{"turbo.json"}, []string{"a"})
+	if err != nil || got["a"] != "global dependency turbo.json changed" {
+		t.Errorf("global: %v %v", got, err)
+	}
+}
