@@ -114,6 +114,8 @@ shinsoku <command> [flags]
 | Flag | Meaning |
 |---|---|
 | `--only` | Run the named tasks and not the tasks they need. |
+| `--affected` | Run the tasks of the packages with changes and of the packages that depend on them. See [Affected packages](#affected). |
+| `--filter <selector>` | Run the tasks of the workspace packages the selector chooses. Repeat it to union selectors. See [Filtering packages](#filter). |
 | `--dry`, `--dry-run`, `--dry=json` | Print the waves and the cache plan. Nothing runs and nothing is written. |
 | `--graph[=file]` | Print the task graph instead of running. |
 | `--force` | Run every task and write the cache. Do not read it. |
@@ -204,16 +206,45 @@ A stored entry keeps the end of the log of the run that made it (up to 4 MiB) an
 |---|---|
 | `turbo run <task>` | `shinsoku run <task>` |
 | `turbo ls` | `shinsoku ls` |
-| `turbo ls --affected` is not the same idea | `shinsoku ls --packages` lists the Go packages of each `go:` task |
+| `turbo ls --affected` | `shinsoku ls --affected`: the tasks of the affected packages, each with the reason; `shinsoku ls --packages` lists the Go packages of each `go:` task |
+| `turbo run --affected` | `shinsoku run --affected`: [Affected packages](#affected) |
 | `turbo ls --output=json` | `shinsoku ls --packages --json`: the workspace packages, their paths, scripts and dependencies |
 | `turbo run build` with a `build` task in `turbo.json` | a `shinsoku.json` task `build` without `command` |
 | `turbo run --graph` | `shinsoku graph` and `shinsoku run --graph` |
 | `turbo watch` | `shinsoku watch` |
 | `turbo prune` | `shinsoku prune <package pattern...>` |
 | `turbo run --dry` | `shinsoku run --dry` |
-| `turbo run --filter` | absent |
+| `turbo run --filter`, `turbo ls --filter` | `shinsoku run --filter`, `ls`, `graph` and `prune --filter`: [Filtering packages](#filter) |
 
 `shinsoku.json` reads the task fields Turborepo uses (`command`, `dependsOn`, `inputs`, `outputs`, `env`, `cache`) and adds `go`.
+
+<a id="filter"></a>
+
+### Filtering packages
+
+`--filter` chooses workspace packages for `run`, `ls`, `graph` and `prune`; the tasks of the chosen packages run, with the tasks they need unless `--only` is set. Several `--filter` flags union, and each `!` selector then subtracts. With only `!` selectors, every package is the start.
+
+| Selector | Chooses |
+|---|---|
+| `web`, `@acme/*`, `*-app` | A package by name, or every name a `*` glob matches. A name that is not a glob and matches no package stops the run with the list of names. |
+| `./apps/*`, `{./apps/web}` | The packages whose directory matches the glob, relative to the project root. |
+| `...web` | `web` and the packages that depend on it, directly or not. |
+| `web...` | `web` and the packages it depends on. |
+| `...^web`, `web^...` | The same without `web`. |
+| `[HEAD~1]` | The packages with changes since the merge base of that ref and `HEAD`, including staged, unstaged and untracked files. |
+| `[main...HEAD]` | The packages changed from the merge base of the two refs to the second, committed changes only. |
+| `web{./apps/*}[HEAD~1]` | A name, a directory and a range together narrow to the packages that match all of them. |
+| `!web`, `!./apps/*`, `!...[main...HEAD]` | The packages the selector chooses are removed from the result. |
+
+A rename counts both paths. A changed file reaches the package whose directory holds it; a file that matches `globalDependencies` or the default `always` list (the configuration, task runner files, `mise.toml`, `.tool-versions`) reaches every package. A changed file outside every package reaches none. A shallow clone that lacks the history a range needs counts every package as changed and says so on stderr. A syntax error or an unknown ref exits 2 with the fix. `prune --filter` adds `./<dir>/...` for each chosen package to the Go package patterns. The range is read with `git diff` and `git merge-base`, because decoding a range needs delta decoding and rename rules the in-process reader does not carry.
+
+<a id="affected"></a>
+
+### Affected packages
+
+`--affected` is `--filter=...[main...HEAD]` plus the staged, unstaged and untracked files: the packages with changes and the packages that depend on them. `SHINSOKU_SCM_BASE` and `SHINSOKU_SCM_HEAD` name the refs (`TURBO_SCM_BASE` and `TURBO_SCM_HEAD` work too); with a head set, only committed changes count. With no base set, the base is `main`, then `origin/main`; if neither exists the command exits 2 and names the variable to set. With `--filter`, only the packages both choose are affected.
+
+The unit is the package: any changed file of a package affects all its tasks, and a file that matches `globalDependencies` or the default `always` list affects every package. A rename counts both paths. A shallow clone that lacks the history counts every package as affected and says so on stderr. Each task in `run --json` carries `affected` (with its `status` and `exit_code`): `changed: <files>`, `depends on changed <packages>`, `global dependency <file> changed`, or `needed by an affected task` for a task an affected task needs. `ls --affected --json` carries the same field.
 
 <a id="isolation"></a>
 

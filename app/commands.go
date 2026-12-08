@@ -141,6 +141,7 @@ type runSpec struct {
 	summarize  bool
 	cache      *cacheSpec
 	ui         string
+	affected   map[string]string
 }
 
 func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Writer) (schema.Report, port.RunDir, error) {
@@ -220,6 +221,9 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 			report.Git.EndTree = endState(end.git)
 		}
 		report.Steps = res.Steps
+		for i := range report.Steps {
+			report.Steps[i].Affected = spec.affected[report.Steps[i].ID]
+		}
 		if err := runner.cache.commit(&report, end); err != nil {
 			return schema.Report{}, port.RunDir{}, err
 		}

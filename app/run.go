@@ -28,6 +28,8 @@ type runOptions struct {
 	jobs       int
 	failFast   bool
 	only       bool
+	filters    []string
+	affected   bool
 	outputLogs string
 	envMode    string
 	logsFlag   bool
@@ -68,6 +70,8 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	fs.Var(continueValue{failFast: &o.failFast}, "continue", "")
 	fs.BoolVar(&o.failFast, "fail-fast", false, "")
 	fs.BoolVar(&o.only, "only", false, "")
+	fs.Var(filterValue{list: &o.filters}, "filter", "")
+	fs.BoolVar(&o.affected, "affected", false, "")
 	fs.StringVar(&o.outputLogs, "output-logs", logsFull, "")
 	fs.StringVar(&o.envMode, "env-mode", "", "")
 	fs.BoolVar(&o.summarize, "summarize", false, "")
@@ -159,7 +163,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 		return err
 	}
 	g = withEnvMode(g, o.envMode, env.Dir)
-	scoped, err := scope(g, cfg, o)
+	scoped, why, err := scopeFiltered(ctx, env, g, cfg, o, stderr)
 	if err != nil {
 		return err
 	}
@@ -176,7 +180,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	}
 	spec := runSpec{
 		gate: scoped, jobs: o.jobs, failFast: o.failFast, keepTmp: o.keepTmp, label: o.label, asJSON: o.asJSON,
-		allowDirty: o.allowDirty, executor: executor, logs: o.explicitLogs(), summarize: o.summarize, cache: cached,
+		allowDirty: o.allowDirty, executor: executor, logs: o.explicitLogs(), summarize: o.summarize, cache: cached, affected: why,
 	}
 	spec.ui = chooseUI(env, o, cfg, stderr)
 	report, _, err := execute(ctx, env, spec, stdout, stderr)

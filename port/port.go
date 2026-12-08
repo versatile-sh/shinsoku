@@ -16,6 +16,9 @@ var ErrNotFound = errors.New("not found")
 // ErrInvalid is returned when a configuration or an argument breaks a rule; the message names the fix.
 var ErrInvalid = errors.New("invalid")
 
+// ErrShallow is returned when a shallow clone lacks the history a git range needs.
+var ErrShallow = errors.New("shallow clone")
+
 // Clock returns the current time; the composition root passes time.Now, tests pass a fake.
 type Clock func() time.Time
 
