@@ -94,6 +94,7 @@ var commands = []command{
 	watchCommand,
 	pruneCommand,
 	daemonCommand,
+	genCommand,
 }
 
 func findCommand(name string) (command, bool) {
