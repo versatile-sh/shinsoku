@@ -32,7 +32,8 @@ type Runner interface {
 
 // Go lists and plans Go tests through an injected Runner.
 type Go struct {
-	run Runner
+	run     Runner
+	overlay string
 }
 
 // New returns a Go that runs the go tool through r.
@@ -95,6 +96,11 @@ type Listing struct {
 	Tests    map[string][]string
 }
 
+// WithOverlay returns a Go that reads test files through the go -overlay file at path, relative to the listing directory.
+func (g *Go) WithOverlay(path string) *Go {
+	return &Go{run: g.run, overlay: path}
+}
+
 // ListPackages returns the import paths that go list resolves for patterns, ./... when none are given.
 func (g *Go) ListPackages(ctx context.Context, dir string, patterns []string) ([]string, error) {
 	out, err := g.run.Run(ctx, dir, "go", append([]string{"list"}, orAll(patterns)...)...)
@@ -110,36 +116,27 @@ func (g *Go) ListPackages(ctx context.Context, dir string, patterns []string) ([
 	return pkgs, nil
 }
 
-// ListTests returns the top-level tests, fuzz targets and examples of pkg, in go test -list order: only names declared
-// as such in its _test.go files, or, when those cannot be parsed, every Test, Fuzz or Example word go test -list prints.
+// ListTests returns the top-level tests, fuzz targets and examples with output that pkg's _test.go files declare, parsed
+// without building or running anything; only when those cannot be parsed, every Test, Fuzz or Example word go test -list prints.
 func (g *Go) ListTests(ctx context.Context, dir, pkg string) ([]string, error) {
 	names, _, err := g.listTests(ctx, dir, pkg)
 	return names, err
 }
 
 func (g *Go) listTests(ctx context.Context, dir, pkg string) (names []string, note string, err error) {
-	var declared map[string]bool
-	var why error
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		declared, why = g.declared(ctx, dir, pkg)
-	}()
+	names, why := g.declared(ctx, dir, pkg)
+	if why == nil {
+		return names, "", nil
+	}
 	out, err := g.run.Run(ctx, dir, "go", "test", "-list", ListPattern, pkg)
-	<-done
 	if err != nil {
 		return nil, "", fmt.Errorf("list tests of %s: %w", pkg, err)
 	}
-	if why != nil {
-		note = fmt.Sprintf("tests listed from go test -list output alone, so a word its init or TestMain prints may count as a test: %v", why)
-	}
+	note = fmt.Sprintf("tests listed by go test -list, which builds and runs the test binary, because its test files cannot be parsed, so a word its init or TestMain prints may count as a test: %v", why)
 	seen := map[string]bool{}
 	for line := range strings.Lines(string(out)) {
 		name := strings.TrimSpace(line)
 		if strings.ContainsAny(name, " \t") || seen[name] {
-			continue
-		}
-		if declared != nil && !declared[name] {
 			continue
 		}
 		if strings.HasPrefix(name, "Test") || strings.HasPrefix(name, "Fuzz") || strings.HasPrefix(name, "Example") {

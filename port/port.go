@@ -124,11 +124,13 @@ type SplitPlan struct {
 	Whole    bool
 }
 
-// TestResult is one test or package a shard ran and how it ended; Package is the package it belongs to.
+// TestResult is one test or package a shard ran and how it ended; Package is the package it belongs to, and Cached
+// marks a package result replayed from the test tool's cache rather than run.
 type TestResult struct {
 	Name    string
 	Result  string
 	Package string
+	Cached  bool
 }
 
 // ShardResults is what a shard's results file holds: unit times, test results and package results.

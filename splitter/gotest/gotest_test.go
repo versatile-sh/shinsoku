@@ -10,14 +10,48 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/versatile-sh/shinsoku/port"
+	listing "github.com/versatile-sh/shinsoku/split/gotest"
 	"github.com/versatile-sh/shinsoku/splitter/gotest"
 )
 
 type fakeRunner map[string]string
+
+type calls struct {
+	mu   sync.Mutex
+	list []string
+}
+
+type recorder struct {
+	inner gotest.CLI
+	env   map[string]string
+	log   *calls
+}
+
+func newRecorder(inner gotest.CLI) *recorder {
+	return &recorder{inner: inner, log: &calls{}}
+}
+
+func (r *recorder) Run(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+	r.log.mu.Lock()
+	r.log.list = append(r.log.list, name+" "+strings.Join(args, " "))
+	r.log.mu.Unlock()
+	return r.inner.WithEnv(r.env).Run(ctx, dir, name, args...)
+}
+
+func (r *recorder) WithEnv(env map[string]string) listing.Runner {
+	return &recorder{inner: r.inner, env: env, log: r.log}
+}
+
+func (r *recorder) calls() []string {
+	r.log.mu.Lock()
+	defer r.log.mu.Unlock()
+	return slices.Clone(r.log.list)
+}
 
 func (f fakeRunner) Run(_ context.Context, dir, name string, args ...string) ([]byte, error) {
 	out, ok := f[dir+"|"+name+" "+strings.Join(args, " ")]
@@ -106,7 +140,7 @@ func TestPlanWithoutTimesSpreadsEvenlyAndSaysUnbalanced(t *testing.T) {
 
 func TestPlanUsesRecordedTimes(t *testing.T) {
 	times := map[string]time.Duration{"m/a": 100 * time.Second, "m/b": 60 * time.Second, "m/c": 50 * time.Second, "m/d": 40 * time.Second, "m/e": 30 * time.Second}
-	req := port.SplitRequest{Step: step(port.Split{Target: 2 * time.Minute}), Root: "/repo", Times: times, Fallback: 8}
+	req := port.SplitRequest{Step: step(port.Split{Target: 2 * time.Minute}), Root: "/repo", Times: times, Fallback: 4}
 	p, err := gotest.Splitter{Runner: runner()}.Plan(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
@@ -262,7 +296,9 @@ func TestOnlyDeclaredTopLevelTestsAreListed(t *testing.T) {
 		"go.mod": "module example.com/g\n\ngo 1.21\n",
 		"cut/cut_test.go": "package cut\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"testing\"\n)\n\n" +
 			"func init() { fmt.Println(\"TestServer\") }\n\nfunc TestMain(m *testing.M) {\n\tfmt.Println(\"Testing...\")\n\tfmt.Println(\"TestA\")\n\tos.Exit(m.Run())\n}\n\n" +
-			"func TestA(t *testing.T) {}\nfunc TestB(t *testing.T) {}\nfunc TestC(t *testing.T) {}\n",
+			"func TestA(t *testing.T) {}\nfunc TestB(t *testing.T) {}\nfunc TestC(t *testing.T) {}\n" +
+			"func FuzzD(f *testing.F) {}\nfunc Example() {\n\t// Output:\n}\nfunc Example_quiet() {}\nfunc Testable() {}\n",
+		"cut/x_test.go": "package cut_test\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {}\nfunc TestE(t *testing.T) {}\n",
 	}
 	for name, content := range files {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
@@ -275,15 +311,16 @@ func TestOnlyDeclaredTopLevelTestsAreListed(t *testing.T) {
 	environ := append(os.Environ(), "GOTOOLCHAIN=local", "GOFLAGS=", "GOWORK=off")
 	s := port.Step{ID: "test", Run: []string{"go test -count=1 ./..."}, Split: &port.Split{By: gotest.Name, Target: time.Millisecond, Options: map[string][]string{"flags": {"-count=1"}, "tests": {"true"}}}}
 	times := map[string]time.Duration{"example.com/g/cut": 3 * time.Second, "example.com/g/cut TestA": time.Second, "example.com/g/cut TestB": time.Second, "example.com/g/cut TestC": time.Second}
-	p, err := gotest.Splitter{Runner: gotest.CLI{Environ: environ}}.Plan(t.Context(), port.SplitRequest{Step: s, Root: dir, Times: times})
+	r := newRecorder(gotest.CLI{Environ: environ})
+	p, err := gotest.Splitter{Runner: r}.Plan(t.Context(), port.SplitRequest{Step: s, Root: dir, Times: times})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := p.Units.Parts["example.com/g/cut"]; !slices.Equal(got, []string{"TestA", "TestB", "TestC"}) {
-		t.Fatalf("listed %q, want only the declared tests: words TestMain or init print are not tests", got)
+	if got := p.Units.Parts["example.com/g/cut"]; !slices.Equal(got, []string{"TestA", "TestB", "TestC", "TestE", "FuzzD", "Example"}) {
+		t.Fatalf("listed %q, want the declared tests, fuzz targets and examples with output: words TestMain or init print are not tests", got)
 	}
-	if strings.Contains(p.Note, "go test -list output alone") {
-		t.Fatalf("note %q: the test files parse, so no fallback", p.Note)
+	if strings.Contains(p.Note, "go test -list") || slices.ContainsFunc(r.calls(), func(c string) bool { return strings.HasPrefix(c, "go test") }) {
+		t.Fatalf("note %q, calls %q: the test files parse, so planning builds and runs no test binary", p.Note, r.calls())
 	}
 }
 
@@ -300,7 +337,7 @@ func TestUnparsableTestFilesFallBackToTheListingAndSaySo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := p.Units.Parts["m/a"]; !slices.Equal(got, []string{"Testing...", "TestA", "TestB"}) || !strings.Contains(p.Note, "m/a: tests listed from go test -list output alone") {
+	if got := p.Units.Parts["m/a"]; !slices.Equal(got, []string{"Testing...", "TestA", "TestB"}) || !strings.Contains(p.Note, "m/a: tests listed by go test -list, which builds and runs the test binary") {
 		t.Fatalf("listed %q note %q: an unparsable file keeps the old rule and says so", got, p.Note)
 	}
 }
@@ -450,7 +487,7 @@ func TestAGoTestPrefixIsMergedInFrontOfTheFlagsEverywhere(t *testing.T) {
 	}
 	s.Split.Options["flags"] = []string{"-count=2"}
 	s.Run = []string{"go test -count=1 -count=2 ./..."}
-	if _, err := (gotest.Splitter{}).Whole(s); !errors.Is(err, port.ErrInvalid) || !strings.Contains(err.Error(), "without -count=1") {
+	if _, err := (gotest.Splitter{}).Whole(s); err != nil || !(gotest.Splitter{}).Replays(s) {
 		t.Fatalf("a later -count=2 wins over -count=1, so cached results may replay: %v", err)
 	}
 }
@@ -689,15 +726,17 @@ func TestANarrowedSplitStaysCompleteOverTheSelectedPackagesOnly(t *testing.T) {
 	}
 }
 
-func TestReplaysOnlyWhenCachedResultsAreAllowedWithoutCountOne(t *testing.T) {
+func TestReplaysUnlessTheFlagsEndOnCountOne(t *testing.T) {
 	cases := map[string]struct {
 		flags, cached string
 		want          bool
 	}{
-		"-count=1":                    {"-count=1", "", false},
-		"allow-cached":                {"-race", "true", true},
-		"allow-cached with -count 1":  {"-count 1", "true", false},
-		"allow-cached: false, count1": {"-count=1", "false", false},
+		"-count=1":                      {"-count=1", "", false},
+		"no -count":                     {"-race", "", true},
+		"-count=2":                      {"-count=2", "", true},
+		"allow-cached, no -count":       {"-race", "true", true},
+		"allow-cached with -count 1":    {"-count 1", "true", false},
+		"allow-cached: false, no count": {"-race", "false", true},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -781,5 +820,118 @@ func TestEveryDocumentedFlagIsDecided(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), "does not know to be safe") {
 			t.Errorf("-%s is documented by go help but neither safe nor refused: decide it in the flag table", name)
 		}
+	}
+}
+
+func TestASplitThatCannotPayRunsAsOneCheckedUnsplitGoTest(t *testing.T) {
+	small := map[string]time.Duration{"m/a": 10 * time.Second, "m/b": 10 * time.Second, "m/c": 10 * time.Second, "m/d": 10 * time.Second, "m/e": 10 * time.Second}
+	cases := map[string]struct {
+		split    port.Split
+		min      string
+		times    map[string]time.Duration
+		jobs     int
+		unsplit  string
+		wantMore bool
+	}{
+		"one shard":                   {split: port.Split{Shards: 1}, jobs: 8, unsplit: "the plan has one shard"},
+		"recorded total under 2x":     {split: port.Split{Target: 30 * time.Second}, times: small, jobs: 2, unsplit: "its recorded total 50s is under the 1m0s a split needs to pay (min)"},
+		"recorded total under min":    {split: port.Split{Target: 10 * time.Second}, min: "1m", times: small, jobs: 2, unsplit: "under the 1m0s"},
+		"recorded total over min":     {split: port.Split{Target: 10 * time.Second}, min: "40s", times: small, jobs: 2, wantMore: true},
+		"no more packages than jobs":  {split: port.Split{Target: 2 * time.Minute}, jobs: 5, unsplit: "5 packages, no more than the 5 jobs"},
+		"more packages than jobs":     {split: port.Split{Target: 2 * time.Minute}, jobs: 4, wantMore: true},
+		"min 0s always splits":        {split: port.Split{Target: 2 * time.Minute}, min: "0s", jobs: 8, wantMore: true},
+		"a shard count is the user's": {split: port.Split{Shards: 3}, jobs: 8, wantMore: true},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := step(c.split)
+			if c.min != "" {
+				s.Split.Options["min"] = []string{c.min}
+			}
+			req := port.SplitRequest{Step: s, Root: "/repo", Times: c.times, Fallback: c.jobs}
+			p, err := gotest.Splitter{Runner: runner()}.Plan(t.Context(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.wantMore {
+				if len(p.Shards) < 2 || strings.Contains(p.Note, "unsplit") {
+					t.Fatalf("plan %+v, want a split", p)
+				}
+				return
+			}
+			want := []string{`go test -json -race -count=1 -timeout 75m m/a m/b m/c m/d m/e > "$SHINSOKU_RESULTS"`}
+			if got := commands(p); !slices.Equal(got, want) || p.Whole || !p.Balanced || !strings.Contains(p.Note, "runs unsplit as one go test") || !strings.Contains(p.Note, c.unsplit) {
+				t.Fatalf("plan %+v, want one unsplit go test that is still checked, saying %q", p, c.unsplit)
+			}
+			req.Units, req.Cut = p.Units, p.Cut
+			pkg := func(name string) port.TestResult { return port.TestResult{Name: name, Result: "pass", Package: name} }
+			all := port.ShardResults{Packages: []port.TestResult{pkg("m/a"), pkg("m/b"), pkg("m/c"), pkg("m/d"), pkg("m/e")}}
+			if err := (gotest.Splitter{}).Check(t.Context(), req, []port.ShardResults{all}); err != nil {
+				t.Fatalf("the one shard ran every listed package: %v", err)
+			}
+			short := port.ShardResults{Packages: all.Packages[:4]}
+			if err := (gotest.Splitter{}).Check(t.Context(), req, []port.ShardResults{short}); err == nil || !strings.Contains(err.Error(), "missing m/e") {
+				t.Fatalf("err %v: the completeness check still judges the unsplit run against the frozen listing", err)
+			}
+			again, err := gotest.Splitter{Runner: runner()}.Verify(t.Context(), req)
+			if err != nil || !slices.Equal(commands(again), want) {
+				t.Fatalf("verify %+v: %v", again, err)
+			}
+		})
+	}
+}
+
+func TestMinMustBeADuration(t *testing.T) {
+	for _, v := range []string{"soon", "-1s"} {
+		s := step(port.Split{Target: time.Minute})
+		s.Split.Options["min"] = []string{v}
+		if _, err := (gotest.Splitter{}).Whole(s); !errors.Is(err, port.ErrInvalid) || !strings.Contains(err.Error(), "min that is not a duration") {
+			t.Fatalf("min %q: err %v", v, err)
+		}
+	}
+}
+
+func TestTestFilesAreReadThroughTheOverlay(t *testing.T) {
+	files := map[string]string{
+		"go.mod":         "module example.com/o\n\ngo 1.21\n",
+		"p/a_test.go":    "package p\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {}\nfunc TestB(t *testing.T) {}\n",
+		"p/gone_test.go": "package p\n\nimport \"testing\"\n\nfunc TestGone(t *testing.T) {}\n",
+		"ov/a.txt":       "package p\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {}\nfunc TestOverlay(t *testing.T) {}\n",
+		"ov/new.txt":     "package p\n\nimport \"testing\"\n\nfunc TestAdded(t *testing.T) {}\n",
+		"ov.json":        `{"Replace":{"p/a_test.go":"ov/a.txt","p/gone_test.go":"","p/new_test.go":"ov/new.txt"}}`,
+	}
+	times := map[string]time.Duration{"example.com/o/p": 3 * time.Second, "example.com/o/p TestA": time.Second, "example.com/o/p TestB": time.Second, "example.com/o/p TestGone": time.Second}
+	for name, c := range map[string]struct{ flags, goflags string }{
+		"in flags":            {flags: "-count=1 -overlay=ov.json"},
+		"in the step GOFLAGS": {flags: "-count=1", goflags: "-overlay=ov.json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for f, content := range files {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, f)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, f), []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s := port.Step{ID: "test", Run: []string{"go test " + c.flags + " ./..."}, Split: &port.Split{By: gotest.Name, Target: time.Millisecond,
+				Options: map[string][]string{"flags": {c.flags}, "tests": {"true"}, "min": {"0s"}}}}
+			if c.goflags != "" {
+				s.Env = map[string]string{"GOFLAGS": c.goflags}
+			}
+			environ := append(os.Environ(), "GOTOOLCHAIN=local", "GOFLAGS=", "GOWORK=off")
+			r := newRecorder(gotest.CLI{Environ: environ})
+			p, err := gotest.Splitter{Runner: r}.Plan(t.Context(), port.SplitRequest{Step: s, Root: dir, Times: times})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := p.Units.Parts["example.com/o/p"]; !slices.Equal(got, []string{"TestA", "TestOverlay", "TestAdded"}) {
+				t.Fatalf("listed %q, want the tests of the files the overlay gives go test, not the files on disk (note %q)", got, p.Note)
+			}
+			if slices.ContainsFunc(r.calls(), func(c string) bool { return strings.HasPrefix(c, "go test") }) {
+				t.Fatalf("calls %q: the overlay is read, not run", r.calls())
+			}
+		})
 	}
 }
