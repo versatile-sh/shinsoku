@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -145,6 +146,9 @@ func countingGit(t *testing.T) string {
 }
 
 func TestFilesAtReadsARevisionInOneGitProcess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the git shim is a shell script, which Windows does not run as git")
+	}
 	dir := changedRepo(t)
 	log := countingGit(t)
 	names := []string{"packages/a/x.txt", "packages/b/y.txt", "packages/c/z.txt", "packages/new/missing.txt"}

@@ -93,7 +93,7 @@ func (c Cache) Put(key string, e port.CacheEntry) error {
 	}
 	_, werr := tmp.Write(data)
 	cerr := tmp.Close()
-	if err := errors.Join(werr, cerr, os.Rename(tmp.Name(), path)); err != nil {
+	if err := errors.Join(werr, cerr, replace(tmp.Name(), path)); err != nil {
 		_ = os.Remove(tmp.Name())
 		return fmt.Errorf("write cache entry: %w", err)
 	}

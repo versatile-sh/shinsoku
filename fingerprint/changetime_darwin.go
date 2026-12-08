@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func changeTime(info iofs.FileInfo) (time.Time, bool) {
+func changeTime(_ string, info iofs.FileInfo) (time.Time, bool) {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return time.Time{}, false
@@ -16,7 +16,7 @@ func changeTime(info iofs.FileInfo) (time.Time, bool) {
 	return time.Unix(st.Ctimespec.Sec, st.Ctimespec.Nsec), true
 }
 
-func stampOf(info iofs.FileInfo) (stamp, bool) {
+func stampOf(_ string, info iofs.FileInfo) (stamp, bool) {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || !info.Mode().IsRegular() {
 		return stamp{}, false

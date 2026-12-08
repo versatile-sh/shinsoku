@@ -38,7 +38,7 @@ func watchWorkspace(t *testing.T, buildInputs, lintInputs string) (string, []str
 		"packages/ui/node_modules/.x": "1\n",
 	}
 	dir, extra := jsProject(t, files)
-	bin, _, _ := strings.Cut(strings.TrimPrefix(extra[0], "PATH="), ":")
+	bin := strings.TrimSuffix(strings.TrimPrefix(extra[0], "PATH="), ":"+os.Getenv("PATH"))
 	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte(watchNPM), 0o755); err != nil {
 		t.Fatal(err)
 	}

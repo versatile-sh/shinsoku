@@ -10,8 +10,8 @@ import (
 
 func digestsFixture(t *testing.T) (root, file, store string) {
 	t.Helper()
-	if runtime.GOOS != "linux" {
-		t.Skip("the stat a digest is kept under is read on Linux only")
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		t.Skip("the stat a digest is kept under is read on Linux and Windows only")
 	}
 	root = t.TempDir()
 	file = filepath.Join(root, "a.go")
