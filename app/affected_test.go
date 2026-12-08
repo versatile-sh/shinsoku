@@ -196,3 +196,44 @@ func TestLsAffectedListsTheTasksAndWhy(t *testing.T) {
 		t.Errorf("text:\n%s", text.stdout)
 	}
 }
+
+func commitChanges(t *testing.T, dir, msg string) {
+	t.Helper()
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "commit", "-q", "-m", msg)
+}
+
+func everyPackageFor(t *testing.T, steps map[string]schema.StepRun, why string) {
+	t.Helper()
+	if got := idsOf(steps); !slices.Equal(got, []string{"a#build", "b#build", "c#build", "d#build", "web#build"}) {
+		t.Fatalf("ran %v, want every package", got)
+	}
+	for id, s := range steps {
+		if s.Affected != why {
+			t.Errorf("%s affected %q, want %q", id, s.Affected, why)
+		}
+	}
+}
+
+func TestAffectedRootTurboConfigReachesEveryPackage(t *testing.T) {
+	for _, name := range []string{"turbo.json", "turbo.jsonc"} {
+		t.Run(name, func(t *testing.T) {
+			dir, extra := filterProject(t)
+			gitIn(t, dir, "rm", "-q", "shinsoku.json", "turbo.json")
+			writeFile(t, dir, name, `{"tasks":{"build":{"dependsOn":["^build"],"cache":false}}}`)
+			commitChanges(t, dir, "turbo only")
+			writeFile(t, dir, name, `{"tasks":{"build":{"dependsOn":["^build"],"cache":false,"outputs":[]}}}`)
+			commitChanges(t, dir, "edit turbo")
+			steps := stepsOf(t, affectedRun(t, dir, append(extra, "SHINSOKU_SCM_BASE=HEAD~1")))
+			everyPackageFor(t, steps, "global dependency "+name+" changed")
+		})
+	}
+}
+
+func TestAffectedRootPackageJSONReachesEveryPackage(t *testing.T) {
+	dir, extra := filterProject(t)
+	writeFile(t, dir, "package.json", `{"name":"root","private":true,"packageManager":"npm@10.9.0","workspaces":["packages/*","apps/*"],"devDependencies":{"typescript":"5.0.0"}}`)
+	commitChanges(t, dir, "root deps")
+	steps := stepsOf(t, affectedRun(t, dir, append(extra, "SHINSOKU_SCM_BASE=HEAD~1")))
+	everyPackageFor(t, steps, "global dependency package.json changed")
+}
