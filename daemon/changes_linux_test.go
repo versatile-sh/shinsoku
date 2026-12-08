@@ -16,7 +16,7 @@ func changes(t *testing.T, root string) *watcher {
 	t.Helper()
 	ticks := make(chan time.Time)
 	pw, err := Changes{Root: root, MaxWatches: 1000, Skip: func(dir string) bool { return path.Base(dir) == "node_modules" },
-		Ticker: func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} }}.Start()
+		Ticker: func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} }, Now: fixedClock}.Start()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestChangesEmitsLostAfterARewatch(t *testing.T) {
 func TestChangesWatchEmitsOnATickAndStopsWithItsContext(t *testing.T) {
 	root := tree(t)
 	ticks := make(chan time.Time)
-	pw, err := Changes{Root: root, Ticker: func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} }}.Start()
+	pw, err := Changes{Root: root, Ticker: func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} }, Now: fixedClock}.Start()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,3 +90,5 @@ func TestChangesWatchEmitsOnATickAndStopsWithItsContext(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func fixedClock() time.Time { return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC) }

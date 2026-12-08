@@ -26,8 +26,8 @@ type Changes struct {
 
 // Start watches the tree at once and returns the port.Watcher that emits from then on, or why inotify cannot watch it.
 func (c Changes) Start() (port.Watcher, error) {
-	if c.Ticker == nil {
-		return nil, errors.New("watch: no ticker")
+	if c.Ticker == nil || c.Now == nil {
+		return nil, errors.New("watch: no ticker or no clock")
 	}
 	var st syscall.Stat_t
 	if err := syscall.Stat(c.Root, &st); err != nil {
@@ -37,11 +37,7 @@ func (c Changes) Start() (port.Watcher, error) {
 	if limit <= 0 {
 		limit = DefaultMaxWatches
 	}
-	now := c.Now
-	if now == nil {
-		now = time.Now
-	}
-	w := &watcher{root: c.Root, dev: st.Dev, fd: -1, maxWatches: limit, quiet: quietFor, buf: make([]byte, 64<<10), now: now,
+	w := &watcher{root: c.Root, dev: st.Dev, fd: -1, maxWatches: limit, quiet: quietFor, buf: make([]byte, 64<<10), now: c.Now,
 		changed: map[string]bool{}, skip: c.Skip}
 	if err := w.rewatch(""); err != nil {
 		w.close()
