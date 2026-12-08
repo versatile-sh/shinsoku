@@ -44,11 +44,12 @@ func Hash(key string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Tier asks the remote for a key Local lacks and uploads what it stores; remote artifacts pass through Local, their tar decoded
-// within Limit bytes (MaxArtifact when zero) and dated by Now. Context supplies each request's context; the first failure, kept for Drain, ends remote use.
+// Tier asks the remote for a key Local lacks and uploads what it stores; downloads are unpacked in Scratch (the temp folder when
+// empty) within Limit bytes (MaxArtifact when zero), dated by Now. The first request failure, kept for Drain, ends remote use.
 type Tier struct {
 	Context   func() context.Context
 	Now       func() time.Time
+	Scratch   string
 	Local     Local
 	Client    *Client
 	LocalRead bool
@@ -107,7 +108,13 @@ func (t *Tier) Get(key string) (port.CacheEntry, bool, error) {
 }
 
 func (t *Tier) fetch(key string) (port.CacheEntry, bool, error) {
-	dir, err := os.MkdirTemp("", "shinsoku-remote-*")
+	if t.Scratch != "" {
+		if err := os.MkdirAll(t.Scratch, 0o750); err != nil {
+			t.fail("read", err, false)
+			return port.CacheEntry{}, false, nil
+		}
+	}
+	dir, err := os.MkdirTemp(t.Scratch, "fetch-*")
 	if err != nil {
 		t.fail("read", err, false)
 		return port.CacheEntry{}, false, nil
@@ -252,7 +259,7 @@ func (t *Tier) entry(key string, data []byte) (port.CacheEntry, error) {
 		}
 		seen[f.Path] = true
 	}
-	e.Remote, e.Signed = true, len(t.Client.SignKey) > 0
+	e.Version, e.Remote, e.Signed = port.CacheEntryVersion, true, len(t.Client.SignKey) > 0
 	e.Run, e.RunDir, e.Commit, e.Tree, e.Time = remoteRun, "", "", "", time.Time{}
 	if t.Now != nil {
 		e.Time = t.Now().UTC()

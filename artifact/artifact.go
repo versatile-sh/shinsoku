@@ -182,7 +182,7 @@ func validate(globs []string, files []port.OutputFile) error {
 	}
 	for _, f := range files {
 		clean := path.Clean(f.Path)
-		if clean != f.Path || clean == "." || path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
+		if clean != f.Path || clean == "." || path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") || strings.ContainsAny(f.Path, `\:`) {
 			return fmt.Errorf("stored path %q: %w", f.Path, ErrOutside)
 		}
 		if ok, _ := pats.Match(f.Path); !ok {

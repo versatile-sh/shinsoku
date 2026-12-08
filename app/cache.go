@@ -68,7 +68,7 @@ func (env Env) specStore(ctx context.Context, spec *cacheSpec) (port.Cache, erro
 	if !ok {
 		return store, nil
 	}
-	return &remote.Tier{Context: func() context.Context { return ctx }, Now: env.Now, Local: local, Client: spec.remote, LocalRead: spec.access.Local.Read, Read: spec.access.Remote.Read, Write: spec.access.Remote.Write}, nil
+	return &remote.Tier{Context: func() context.Context { return ctx }, Now: env.Now, Scratch: filepath.Join(env.cacheRoot(spec.cfg), ".remote"), Local: local, Client: spec.remote, LocalRead: spec.access.Local.Read, Read: spec.access.Remote.Read, Write: spec.access.Remote.Write}, nil
 }
 
 func drainRemote(store port.Cache, w io.Writer) {
@@ -601,7 +601,7 @@ func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate,
 					_, _ = store.Delete(kd.Key)
 				}
 			}
-			if hit && e.Remote && e.Step != s.ID {
+			if hit && (e.Version != port.CacheEntryVersion || (e.Remote && e.Step != s.ID)) {
 				hit = false
 			}
 			if hit {
@@ -760,7 +760,7 @@ func (rc *resultCache) check(pt *part, part, verdict, reason string) {
 		Def: rc.pre.defs[pt.logical], Key: pt.key, Verdict: verdict, Reason: reason,
 	}
 	if pt.hit {
-		c.Origin, c.OriginTree = pt.entry.Run, pt.entry.Tree
+		c.Origin, c.OriginTree, c.Unverified = pt.entry.Run, pt.entry.Tree, pt.entry.Remote && !pt.entry.Signed
 	}
 	if rc.start != nil {
 		c.Commit, c.Tree = rc.start.Head, rc.start.Tree
@@ -841,7 +841,7 @@ func (r *stepRunner) toCache(ctx context.Context, step port.Step, inv port.Invoc
 		return
 	}
 	e := port.CacheEntry{
-		Key: pt.key, Step: pt.logical, Part: step.ID, Status: out.Status, ExitCode: out.ExitCode, WallMS: rc.env.Now().Sub(pt.start).Milliseconds(),
+		Version: port.CacheEntryVersion, Key: pt.key, Step: pt.logical, Part: step.ID, Status: out.Status, ExitCode: out.ExitCode, WallMS: rc.env.Now().Sub(pt.start).Milliseconds(),
 		Run: r.dir.Name, RunDir: r.dir.Path, Time: rc.env.Now().UTC(), LogTail: tail, HasLog: kept, Files: files, Restores: kept && len(rc.keyer.original(step.ID).Outputs) > 0,
 	}
 	if kept {

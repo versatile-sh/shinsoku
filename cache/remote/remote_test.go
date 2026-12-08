@@ -501,3 +501,19 @@ func TestARemoteArtifactOverTheLimitIsAMissAndNothingIsKept(t *testing.T) {
 		t.Fatalf("the same gzip artifact within the default limit: %v %v %s", hit, err, g.tier.Drain())
 	}
 }
+
+func TestARemoteDownloadIsUnpackedUnderScratchAndLeavesNothingThere(t *testing.T) {
+	c, _ := newPair(t, "", nil)
+	a := newTier(t, c, false, true)
+	store(t, a, "built")
+	b := newTier(t, c, true, false)
+	b.tier.Scratch = filepath.Join(t.TempDir(), "cache", ".remote")
+	got, hit, err := b.tier.Get(key)
+	if err != nil || !hit || got.Version != port.CacheEntryVersion {
+		t.Fatalf("hit %v err %v %+v %s", hit, err, got, b.tier.Drain())
+	}
+	entries, err := os.ReadDir(b.tier.Scratch)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("scratch left %v: %v", entries, err)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -26,8 +27,10 @@ func remoteBuild(t *testing.T) *cacheProject {
 func TestAResultStoredByOneCheckoutIsServedToAnotherThroughTheRemoteCache(t *testing.T) {
 	srv := httptest.NewServer(remote.Server{Dir: t.TempDir(), Token: "tok"})
 	t.Cleanup(srv.Close)
-	flags := []string{"--api=" + srv.URL, "--token=tok", "--team=team_x"}
+	flags := []string{"--api=" + srv.URL, "--token=tok", "--team=team_x", "--signature"}
+	sig := append(os.Environ(), "SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY=0123456789abcdef0123456789abcdef")
 	a := remoteBuild(t)
+	a.setEnviron(sig)
 	a.run(t, append([]string{"--cache=local:rw,remote:rw"}, flags...)...)
 	a.commit(2)
 	if r, rep := a.run(t, append([]string{"--cache=local:rw,remote:rw"}, flags...)...); r.code != app.ExitOK || byID(rep)["build"].Cache.Verdict != schema.VerdictAgree {
@@ -35,6 +38,7 @@ func TestAResultStoredByOneCheckoutIsServedToAnotherThroughTheRemoteCache(t *tes
 	}
 
 	b := remoteBuild(t)
+	b.setEnviron(sig)
 	r, rep := b.run(t, append([]string{"--cache=local:rw,remote:r"}, flags...)...)
 	if got := byID(rep)["build"].Cache; r.code != app.ExitOK || got.Decision != schema.CacheShadow {
 		t.Fatalf("the remote hit must be known to the second checkout: %d %+v\n%s", r.code, got, r.stderr)
@@ -213,5 +217,33 @@ func TestASignedRemoteHitIsServedOnceTheStepIsTrusted(t *testing.T) {
 	}
 	if readFile(t, p.dir, "dist/a.js") != "built" {
 		t.Fatal("the outputs of the signed remote artifact are not back")
+	}
+}
+
+func TestAnEntryWrittenBeforeEntryVersionsIsAMiss(t *testing.T) {
+	p := buildProject(t, nil)
+	trust(t, p)
+	stripped := 0
+	err := filepath.WalkDir(p.env.Cache, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".json") {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if old := strings.Replace(string(data), `"version":2,`, "", 1); old != string(data) {
+			stripped++
+			return os.WriteFile(path, []byte(old), 0o600)
+		}
+		return nil
+	})
+	if err != nil || stripped == 0 {
+		t.Fatalf("no entry to strip: %v", err)
+	}
+	p.commit(3)
+	r, rep := p.run(t)
+	if build := byID(rep)["build"]; r.code != app.ExitOK || build.Cache.Decision == schema.CacheServed || build.Status == schema.StatusCached {
+		t.Fatalf("an entry without a version was used: %d %s %+v\n%s", r.code, build.Status, build.Cache, r.stderr)
 	}
 }

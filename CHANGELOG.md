@@ -6,7 +6,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Security
 
-- Remote cache: a remote hit is used only when its signature is verified (`--signature`) and the step is trusted locally; an unsigned remote hit always runs and is checked. The local cache records the origin of a remote entry and takes its tree, commit and run from local data. An entry that is not a passing result, or that lists a file with a mode beyond the permission bits, is refused, and a restore never applies setuid, setgid or sticky bits. A remote artifact is streamed to disk and unpacked with a hard cap on the archive and on its decoded tar, instead of being held whole in memory.
+- Remote cache: a remote hit is used only when its signature is verified (`--signature`) and the step is trusted locally; an unsigned remote hit always runs and is checked. The local cache records the origin of a remote entry and takes its tree, commit and run from local data. An entry that is not a passing result, or that lists a file with a mode beyond the permission bits, is refused, and a restore never applies setuid, setgid or sticky bits. A remote artifact is streamed to disk and unpacked with a hard cap on the archive and on its decoded tar, instead of being held whole in memory, in a folder inside the local cache. An agreement with an unsigned remote entry never adds to the streak. Cache entries carry a format version, so an entry written before it (including one fetched from a remote before remote entries were marked) is a miss. A stored path with `\` or `:` is refused on restore.
 
 ### Added
 

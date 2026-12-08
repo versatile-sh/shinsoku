@@ -214,3 +214,13 @@ func TestRestoreRefusesAStoredModeBeyondThePermissionBits(t *testing.T) {
 		t.Fatalf("a refused restore changed the disk: %v", err)
 	}
 }
+
+func TestRestoreRefusesABackslashOrAColonInAStoredPath(t *testing.T) {
+	root := t.TempDir()
+	for _, p := range []string{`dist/..\..\evil.js`, `dist/a\b.js`, "dist/c:evil.js"} {
+		f, body := file(p, "x", 0o644)
+		if err := artifact.Restore(root, []string{"dist/**"}, []port.OutputFile{f}, opener([]string{body})); !errors.Is(err, artifact.ErrOutside) {
+			t.Errorf("%q: err = %v, want ErrOutside", p, err)
+		}
+	}
+}

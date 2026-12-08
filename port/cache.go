@@ -22,9 +22,13 @@ type CacheConfig struct {
 	MaxSize    int64
 }
 
+// CacheEntryVersion is the Version of an entry this build writes; an entry with another version is a miss.
+const CacheEntryVersion = 2
+
 // CacheEntry is the stored result of one passing step: where it came from and the end of its log. Remote marks an entry
 // fetched from a remote cache, and Signed one whose artifact passed signature verification.
 type CacheEntry struct {
+	Version  int           `json:"version,omitempty"`
 	Key      string        `json:"key"`
 	Step     string        `json:"step"`
 	Part     string        `json:"part"`
