@@ -7,25 +7,76 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 var hashPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
+const block = 4 << 10
+
+var (
+	storeMu sync.Mutex
+	usages  = map[string]*usage{}
+)
+
+type usage struct {
+	used     int64
+	reserved int64
+	sizes    map[string]int64
+}
+
+func cost(size int64) int64 { return (max(size, 1)+block-1)/block*block + block }
+
 type meta struct {
 	Tag      string `json:"tag,omitempty"`
 	Duration int64  `json:"duration"`
+	Size     int64  `json:"size"`
 }
 
-// Server keeps artifacts under Dir and answers the Turborepo remote cache API; a non-empty Token is required as a Bearer
-// token, and the team query of a request is ignored.
+// Server keeps artifacts under Dir and answers the Turborepo remote cache API, ignoring the team query; a non-empty Token is required
+// as a Bearer token, else only loopback hosts are answered. MaxUpload bounds one artifact (MaxArtifact when zero), MaxStore all (none when zero).
 type Server struct {
-	Dir   string
-	Token string
+	Dir       string
+	Token     string
+	MaxUpload int64
+	MaxStore  int64
+}
+
+// LoopbackHost reports whether host, without a port, is localhost, a loopback address or a bracketed loopback IPv6 literal.
+func LoopbackHost(host string) bool {
+	if inner, ok := strings.CutPrefix(host, "["); ok {
+		inner, ok = strings.CutSuffix(inner, "]")
+		ip := net.ParseIP(inner)
+		return ok && ip != nil && strings.Contains(inner, ":") && ip.IsLoopback()
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func requestHost(host string) string {
+	if strings.HasPrefix(host, "[") {
+		i := strings.Index(host, "]")
+		if i < 0 {
+			return host
+		}
+		if rest := host[i+1:]; rest == "" || (strings.HasPrefix(rest, ":") && !strings.Contains(rest[1:], ":")) {
+			return host[:i+1]
+		}
+		return host
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return h
+	}
+	return host
 }
 
 func (s Server) authorized(r *http.Request) bool {
@@ -34,6 +85,13 @@ func (s Server) authorized(r *http.Request) bool {
 	}
 	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	return ok && subtle.ConstantTimeCompare([]byte(got), []byte(s.Token)) == 1
+}
+
+func (s Server) maxUpload() int64 {
+	if s.MaxUpload > 0 {
+		return s.MaxUpload
+	}
+	return MaxArtifact
 }
 
 func artifactName(hash string) string { return hash + ".artifact" }
@@ -46,6 +104,9 @@ func (s Server) readMeta(root *os.Root, hash string) (meta, int64, bool) {
 	var m meta
 	if data, err := root.ReadFile(hash + ".meta"); err == nil {
 		_ = json.Unmarshal(data, &m)
+	}
+	if m.Size != info.Size() {
+		m = meta{}
 	}
 	return m, info.Size(), true
 }
@@ -71,6 +132,10 @@ func fail(w http.ResponseWriter, code int, msg string) {
 
 // ServeHTTP implements http.Handler for the artifact, status, query and events routes of the API.
 func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.Token == "" && !LoopbackHost(requestHost(r.Host)) {
+		fail(w, http.StatusForbidden, "a server without a token answers only requests addressed to a loopback host")
+		return
+	}
 	if !s.authorized(r) {
 		fail(w, http.StatusUnauthorized, "missing or wrong token")
 		return
@@ -128,21 +193,34 @@ func (s Server) read(w http.ResponseWriter, r *http.Request, hash string) {
 }
 
 func (s Server) write(w http.ResponseWriter, r *http.Request, hash string) {
+	if r.ContentLength > s.maxUpload() {
+		fail(w, http.StatusRequestEntityTooLarge, "the artifact is over the upload limit")
+		return
+	}
 	root, ok := s.open(w)
 	if !ok {
 		return
 	}
 	defer root.Close()
+	want := r.ContentLength
+	if want < 0 {
+		want = s.maxUpload()
+	}
+	if !s.reserve(w, root, hash, cost(want)) {
+		return
+	}
+	defer s.release(cost(want))
 	var nonce [8]byte
 	_, _ = rand.Read(nonce[:])
 	tmpName := hash + "." + hex.EncodeToString(nonce[:]) + ".tmp"
+	metaTmp := tmpName + ".meta"
 	tmp, err := root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "cannot write the store")
 		return
 	}
-	defer func() { _ = root.Remove(tmpName) }()
-	_, cerr := io.Copy(tmp, http.MaxBytesReader(w, r.Body, MaxArtifact))
+	defer func() { _ = root.Remove(tmpName); _ = root.Remove(metaTmp) }()
+	n, cerr := io.Copy(tmp, http.MaxBytesReader(w, r.Body, want))
 	if err := errors.Join(cerr, tmp.Close()); err != nil {
 		code := http.StatusBadRequest
 		var tooBig *http.MaxBytesError
@@ -153,18 +231,89 @@ func (s Server) write(w http.ResponseWriter, r *http.Request, hash string) {
 		return
 	}
 	d, _ := strconv.ParseInt(r.Header.Get(headerTime), 10, 64)
-	data, _ := json.Marshal(meta{Tag: r.Header.Get(headerTag), Duration: d})
-	if err := root.WriteFile(hash+".meta", data, 0o600); err != nil {
+	data, _ := json.Marshal(meta{Tag: r.Header.Get(headerTag), Duration: d, Size: n})
+	if err := root.WriteFile(metaTmp, data, 0o600); err != nil {
 		fail(w, http.StatusInternalServerError, "cannot write the store")
 		return
 	}
+	storeMu.Lock()
+	defer storeMu.Unlock()
 	if err := root.Rename(tmpName, artifactName(hash)); err != nil {
+		fail(w, http.StatusInternalServerError, "cannot write the store")
+		return
+	}
+	u := usages[s.Dir]
+	if old, found := u.sizes[hash]; found {
+		u.used -= cost(old)
+	}
+	u.sizes[hash], u.used = n, u.used+cost(n)
+	if err := root.Rename(metaTmp, hash+".meta"); err != nil {
 		fail(w, http.StatusInternalServerError, "cannot write the store")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_, _ = io.WriteString(w, `{"urls":[]}`)
+}
+
+func (s Server) reserve(w http.ResponseWriter, root *os.Root, hash string, size int64) bool {
+	storeMu.Lock()
+	defer storeMu.Unlock()
+	u, err := s.usage(root)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "cannot read the store")
+		return false
+	}
+	free := int64(0)
+	if old, found := u.sizes[hash]; found {
+		free = cost(old)
+	}
+	if s.MaxStore > 0 && u.used-free+u.reserved+size > s.MaxStore {
+		fail(w, http.StatusInsufficientStorage, "the store is full")
+		return false
+	}
+	u.reserved += size
+	return true
+}
+
+func (s Server) release(size int64) {
+	storeMu.Lock()
+	defer storeMu.Unlock()
+	usages[s.Dir].reserved -= size
+}
+
+func (s Server) usage(root *os.Root) (*usage, error) {
+	if u := usages[s.Dir]; u != nil {
+		return u, nil
+	}
+	d, err := root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	entries, err := d.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	u := &usage{sizes: map[string]int64{}}
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasSuffix(name, ".tmp") || strings.HasSuffix(name, ".tmp.meta") {
+			_ = root.Remove(name)
+			continue
+		}
+		hash, ok := strings.CutSuffix(name, ".artifact")
+		if !ok {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			return nil, err
+		}
+		u.sizes[hash], u.used = info.Size(), u.used+cost(info.Size())
+	}
+	usages[s.Dir] = u
+	return u, nil
 }
 
 func (s Server) query(w http.ResponseWriter, r *http.Request) {
