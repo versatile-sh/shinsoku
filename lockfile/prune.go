@@ -63,8 +63,10 @@ func Prune(fsys iofs.FS, manager string, w port.Workspace, keep []string) (Prune
 		var p pnpmPatches
 		out, p, err = prunePNPM(data, s, patchUsed(g, s))
 		if err == nil {
-			patches = p.kept
 			err = dropPNPMPatches(fsys, p.dropped, root)
+		}
+		if err == nil {
+			patches, err = pnpmPatchFiles(fsys, p.kept)
 		}
 	case kindYarn:
 		out, err = pruneYarn(data, s, false)
@@ -124,7 +126,7 @@ func dropPNPMPatches(fsys iofs.FS, dropped map[string]bool, root map[string][]by
 			pre, entries, rest := segment(k.body[1:], func(ln string) bool { return lineIndent(ln) == 2 })
 			var use []kid
 			for _, e := range entries {
-				if dropped[e.key] {
+				if dropped[unquoteScalar(e.key)] {
 					changed = true
 					continue
 				}
@@ -151,6 +153,51 @@ func dropPNPMPatches(fsys iofs.FS, dropped map[string]bool, root map[string][]by
 	writeLines(&b, tail)
 	root[pnpmWorkspaceFile] = []byte(b.String())
 	return nil
+}
+
+func pnpmPatchFiles(fsys iofs.FS, keys []string) ([]string, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	files := map[string]string{}
+	if data, err := iofs.ReadFile(fsys, "package.json"); err == nil {
+		var m struct {
+			PNPM struct {
+				Patched map[string]string `json:"patchedDependencies"`
+			} `json:"pnpm"`
+		}
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, fmt.Errorf("package.json: %w", err)
+		}
+		maps.Copy(files, m.PNPM.Patched)
+	}
+	data, err := iofs.ReadFile(fsys, pnpmWorkspaceFile)
+	if err != nil && !errors.Is(err, iofs.ErrNotExist) {
+		return nil, fmt.Errorf("%s: %w", pnpmWorkspaceFile, err)
+	}
+	_, kids, _ := segment(splitLines(data), func(ln string) bool { return lineIndent(ln) == 0 && !strings.HasPrefix(ln, "#") })
+	for _, k := range kids {
+		if k.key != "patchedDependencies" {
+			continue
+		}
+		doc, err := parseYAML([]byte(strings.Join(k.body, "")))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", pnpmWorkspaceFile, err)
+		}
+		section, _ := doc.get("patchedDependencies")
+		for _, pair := range section.pairs {
+			files[unquoteScalar(pair.k)] = pair.v.s
+		}
+	}
+	var out []string
+	for _, key := range keys {
+		file, ok := files[key]
+		if !ok || file == "" {
+			return nil, fmt.Errorf("the lockfile patches %s and no patchedDependencies in package.json or %s names its patch file (fix: run pnpm patch-commit again, or pnpm install)", key, pnpmWorkspaceFile)
+		}
+		out = append(out, file)
+	}
+	return out, nil
 }
 
 func selectFor(fsys iofs.FS, g *parsed, w port.Workspace, keep []string) (selection, error) {

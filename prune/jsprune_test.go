@@ -169,10 +169,11 @@ func TestPruneJSRefusesWhatItCannotPrune(t *testing.T) {
 
 func TestPruneJSCopiesOnlyThePatchesTheKeptPackagesUse(t *testing.T) {
 	for _, c := range []struct {
-		fixture, lock, patch, dropped string
+		fixture, lock, patch, dropped, inLock string
 	}{
-		{"pnpm-patched", "pnpm-lock.yaml", "patches/ms@2.1.3.patch", "patches/is-number@7.0.0.patch"},
-		{"berry-patched", "yarn.lock", ".yarn/patches/ms-npm-2.1.3-0a1b2c3d4e.patch", ""},
+		{"pnpm-patched", "pnpm-lock.yaml", "patches/ms@2.1.3.patch", "patches/is-number@7.0.0.patch", "path: patches/ms@2.1.3.patch"},
+		{"pnpm11-patched", "pnpm-lock.yaml", "patches/ms@2.1.3.patch", "patches/is-number@7.0.0.patch", "ms@2.1.3: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		{"berry-patched", "yarn.lock", ".yarn/patches/ms-npm-2.1.3-0a1b2c3d4e.patch", "", "ms@patch:ms@npm%3A2.1.3#~/.yarn/patches/ms-npm-2.1.3-0a1b2c3d4e.patch"},
 	} {
 		t.Run(c.fixture, func(t *testing.T) {
 			root := jsFixture(t, c.fixture)
@@ -190,7 +191,7 @@ func TestPruneJSCopiesOnlyThePatchesTheKeptPackagesUse(t *testing.T) {
 				t.Errorf("out holds the patch of a dropped package: %v", got)
 			}
 			lock, err := os.ReadFile(filepath.Join(out, c.lock))
-			if err != nil || !strings.Contains(string(lock), "patches/ms") || strings.Contains(string(lock), "is-number") {
+			if err != nil || !strings.Contains(string(lock), c.inLock) || strings.Contains(string(lock), "is-number") {
 				t.Fatalf("pruned lockfile (%v):\n%s", err, lock)
 			}
 		})

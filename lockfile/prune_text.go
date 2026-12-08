@@ -107,12 +107,10 @@ func prunePNPM(data []byte, s selection, patchUsed func(key string) bool) ([]byt
 			switch name {
 			case "patchedDependencies":
 				if !patchUsed(k.key) {
-					patches.dropped[k.key] = true
+					patches.dropped[unquoteScalar(k.key)] = true
 					continue
 				}
-				if p := pnpmPatchPath(k.body); p != "" {
-					patches.kept = append(patches.kept, p)
-				}
+				patches.kept = append(patches.kept, unquoteScalar(k.key))
 			case "importers":
 				if !s.dirs[k.key] {
 					continue
@@ -146,24 +144,6 @@ func prunePNPM(data []byte, s selection, patchUsed func(key string) bool) ([]byt
 		writeLines(&b, tail)
 	}
 	return []byte(b.String()), patches, nil
-}
-
-func pnpmPatchPath(body []string) string {
-	if len(body) == 1 {
-		_, v, _ := splitYAMLKey(strings.TrimSpace(body[0]))
-		if flow, err := parseFlowMap(v); err == nil {
-			p, _ := flow.get("path")
-			return p.s
-		}
-		return unquoteScalar(v)
-	}
-	for _, ln := range body[1:] {
-		if lineKey(ln) == "path" {
-			_, v, _ := splitYAMLKey(strings.TrimSpace(ln))
-			return unquoteScalar(v)
-		}
-	}
-	return ""
 }
 
 func pruneBun(data []byte, s selection) ([]byte, error) {

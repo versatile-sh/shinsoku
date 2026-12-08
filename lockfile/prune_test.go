@@ -196,3 +196,34 @@ func TestPNPMPrunesThePatchesOfDroppedPackages(t *testing.T) {
 		}
 	}
 }
+
+func TestPNPM11LockfileTakesThePatchFilesFromTheConfig(t *testing.T) {
+	dir, w := pruneFixture(t, "pnpm11-patched")
+	got := prune(t, dir, w, webClosure)
+	if text := string(got.Data); strings.Contains(text, "is-number") || !strings.Contains(text, "patchedDependencies:\n  ms@2.1.3: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n") {
+		t.Errorf("pruned pnpm 11 lockfile patches:\n%s", text)
+	}
+	if !slices.Equal(got.Patches, []string{"patches/ms@2.1.3.patch"}) {
+		t.Errorf("patches = %v", got.Patches)
+	}
+	if body := string(got.Root["pnpm-workspace.yaml"]); strings.Contains(body, "is-number") || !strings.Contains(body, "  ms@2.1.3: patches/ms@2.1.3.patch\n") {
+		t.Errorf("pnpm-workspace.yaml:\n%s", body)
+	}
+	if _, ok := got.Root["package.json"]; ok {
+		t.Errorf("package.json rewritten with no pnpm.patchedDependencies:\n%s", got.Root["package.json"])
+	}
+
+	tmp := fixtureFrom(t, dir)
+	conf := filepath.Join(tmp, "pnpm-workspace.yaml")
+	body, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(conf, []byte(strings.Replace(string(body), "  ms@2.1.3: patches/ms@2.1.3.patch\n", "", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = lockfile.Prune(os.DirFS(tmp), w.Manager, w, webClosure)
+	if err == nil || !strings.Contains(err.Error(), "ms@2.1.3") || !strings.Contains(err.Error(), "fix:") {
+		t.Fatalf("lockfile patch the config does not name: %v", err)
+	}
+}
