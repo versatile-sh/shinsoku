@@ -101,7 +101,7 @@ shinsoku <command> [flags]
 | `init [--format yml\|json] [--from mise:<task>]` | Writes `shinsoku.yml` or `shinsoku.json`. `--from mise` reads one mise task. |
 | `run [task...] [-- args]` | Runs the gate, or the named tasks and the tasks they need. Arguments after `--` are appended to the command of each named task (after `--` for an npm script), not of the tasks it needs, and are part of its cache key. |
 | `<task...>` | Short for `run <task...>` when the first word is not a command: `shinsoku build` is `shinsoku run build`. |
-| `ls [--packages]` | Lists the tasks. With `--packages`, lists the Go packages of each `go:` task and the packages of a JS workspace. |
+| `ls [package...] [--packages] [--output=pretty\|json]` | Lists the tasks and, in a JS workspace, the package manager and every package with its directory. `ls <package...>` prints each named package: directory, the workspace packages it depends on, its dependents and its tasks. With `--packages`, lists the Go packages of each `go:` task. `--output=json` is `--json`. |
 | `report [run]` | Prints a run. The default is the latest. |
 | `query packages\|tasks\|affected` | The workspace packages, the tasks, or what a change affects and why, as a table or stable JSON. See [Query](#query). |
 | `cache status` | How many entries each task has, and the agreement streak. |

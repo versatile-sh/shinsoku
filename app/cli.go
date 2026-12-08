@@ -89,14 +89,17 @@ var commands = []command{
 		cwdOption,
 	}},
 	runCommand,
-	{name: "ls", summary: "List the tasks: their needs, their command, and with --packages the Go packages.", options: []option{
-		{[]string{"packages"}, "", "also list the Go packages each task covers"},
-		filterOption,
-		affectedOption,
-		gateOption,
-		{[]string{"json"}, "", "print JSON"},
-		cwdOption,
-	}},
+	{name: "ls", args: "[package...]", summary: "List the tasks: their needs, their command, and with --packages the Go packages.",
+		about: "In a JS workspace, ls also prints the package manager and every package with its directory;\n" +
+			"ls <package...> prints each named package: its directory, the workspace packages it depends on and its tasks.", options: []option{
+			{[]string{"packages"}, "", "also list the Go packages each task covers"},
+			filterOption,
+			affectedOption,
+			gateOption,
+			{[]string{"json"}, "", "print JSON (the same as --output=json)"},
+			{[]string{"output"}, "<pretty|json>", "the output format (default pretty)"},
+			cwdOption,
+		}},
 	{name: "report", args: "[run]", summary: "Print the last run, or the run named.", options: []option{
 		{[]string{"json"}, "", "print JSON"}, cwdOption,
 	}},

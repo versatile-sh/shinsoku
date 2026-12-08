@@ -28,6 +28,7 @@ func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer
 	fs := flagSet(c)
 	withPackages := fs.Bool("packages", false, "")
 	asJSON := fs.Bool("json", false, "")
+	output := fs.String("output", "pretty", "")
 	name := fs.String("gate", "", "")
 	cwd := fs.String("cwd", "", "")
 	var filters []string
@@ -37,8 +38,15 @@ func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer
 	if err != nil {
 		return err
 	}
-	if len(positional) > 0 {
-		return badUsage("ls takes no arguments (see shinsoku ls --help)")
+	switch *output {
+	case "json":
+		*asJSON = true
+	case "pretty":
+	default:
+		return badUsage(fmt.Sprintf("--output=%s is not pretty or json", *output))
+	}
+	if len(positional) > 0 && (len(filters) > 0 || *affected) {
+		return badUsage("ls takes package names or --filter/--affected, not both (fix: name the packages in --filter)")
 	}
 	if env, err = env.at(*cwd); err != nil {
 		return err
@@ -50,6 +58,9 @@ func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer
 	g, err := pickGate(cfg, *name)
 	if err != nil {
 		return err
+	}
+	if len(positional) > 0 {
+		return lsPackages(env, g, positional, *asJSON, stdout)
 	}
 	var chosen selection
 	var keep map[string]bool
@@ -76,14 +87,12 @@ func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer
 		}
 		tasks = append(tasks, t)
 	}
-	var ws *workspaceJSON
-	if *withPackages {
-		if ws, err = listWorkspace(env); err != nil {
-			return err
-		}
-		if chosen.set != nil && ws != nil {
-			ws.Packages = slices.DeleteFunc(ws.Packages, func(p packageJSON) bool { return !chosen.set[p.Name] })
-		}
+	ws, err := listWorkspace(env)
+	if err != nil {
+		return err
+	}
+	if chosen.set != nil && ws != nil {
+		ws.Packages = slices.DeleteFunc(ws.Packages, func(p packageJSON) bool { return !chosen.set[p.Name] })
 	}
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
@@ -189,4 +198,72 @@ func printWorkspace(w io.Writer, ws *workspaceJSON) {
 		}
 		fmt.Fprintln(w, strings.TrimRight(line, " "))
 	}
+}
+
+type packageTaskJSON struct {
+	Name string   `json:"name"`
+	ID   string   `json:"id"`
+	Run  []string `json:"run"`
+}
+
+type packageDetailJSON struct {
+	Name         string            `json:"name"`
+	Path         string            `json:"path"`
+	Dependencies []string          `json:"dependencies"`
+	Dependents   []string          `json:"dependents"`
+	Tasks        []packageTaskJSON `json:"tasks"`
+}
+
+func lsPackages(env Env, g port.Gate, names []string, asJSON bool, stdout io.Writer) error {
+	ws, err := listWorkspace(env)
+	if err != nil {
+		return err
+	}
+	if ws == nil {
+		return badUsage("ls <package> lists packages of a JS workspace, and " + env.Dir + " holds none (fix: run ls without arguments)")
+	}
+	byName := map[string]packageJSON{}
+	for _, p := range ws.Packages {
+		byName[p.Name] = p
+	}
+	out := make([]packageDetailJSON, 0, len(names))
+	for _, n := range names {
+		p, ok := byName[n]
+		if !ok {
+			return badUsage(fmt.Sprintf("no workspace package is named %q (fix: use the name field of a package.json; shinsoku ls lists them)", n))
+		}
+		d := packageDetailJSON{Name: p.Name, Path: p.Path, Dependencies: p.Needs, Dependents: p.Dependents, Tasks: []packageTaskJSON{}}
+		for _, s := range g.Steps {
+			if s.Package == p.Name {
+				d.Tasks = append(d.Tasks, packageTaskJSON{Name: strings.TrimPrefix(s.ID, p.Name+"#"), ID: s.ID, Run: s.Run})
+			}
+		}
+		out = append(out, d)
+	}
+	if asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(map[string]any{"gate": g.Name, "packageManager": ws.Manager, "packages": out})
+	}
+	for i, d := range out {
+		if i > 0 {
+			fmt.Fprintln(stdout)
+		}
+		fmt.Fprintf(stdout, "%s\n  path          %s\n  dependencies  %s\n  dependents    %s\n  %s\n", d.Name, d.Path, listOrNone(d.Dependencies), listOrNone(d.Dependents), plural(len(d.Tasks), "task"))
+		width := 0
+		for _, t := range d.Tasks {
+			width = max(width, len(t.Name))
+		}
+		for _, t := range d.Tasks {
+			fmt.Fprintf(stdout, "    %-*s  run %s\n", width, t.Name, strings.Join(t.Run, "; "))
+		}
+	}
+	return nil
+}
+
+func listOrNone(s []string) string {
+	if len(s) == 0 {
+		return "none"
+	}
+	return strings.Join(s, ", ")
 }
