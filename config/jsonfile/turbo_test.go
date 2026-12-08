@@ -227,3 +227,44 @@ func TestBoundariesReadTagRulesAndRefuseAnUnknownKey(t *testing.T) {
 		}
 	}
 }
+
+func TestTheConcurrencyKeyIsReadAsTextOrANumber(t *testing.T) {
+	for file, want := range map[string]string{
+		`{"concurrency": "50%", "tasks": {"b": {}}}`: "50%",
+		`{"concurrency": 4, "tasks": {"b": {}}}`:     "4",
+	} {
+		cfg, err := jsonfile.Parse("turbo.json", []byte(file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.Gates[0].Concurrency; got != want || len(cfg.Notices) != 0 {
+			t.Errorf("%s: concurrency %q notices %q, want %q", file, got, cfg.Notices, want)
+		}
+	}
+	if _, err := jsonfile.Parse("turbo.json", []byte(`{"concurrency": true, "tasks": {"b": {}}}`)); !errors.Is(err, port.ErrInvalid) || !strings.Contains(err.Error(), "concurrency must be") {
+		t.Errorf("a boolean concurrency: %v", err)
+	}
+}
+
+func TestJitInputsParseAndBadShapesNameTheFix(t *testing.T) {
+	cfg, err := jsonfile.Parse("turbo.json", []byte(`{"tasks": {"b": {"inputs": ["$TURBO_DEFAULT$", "!gen/**", {"mode": "jit", "globs": ["gen/**"]}]}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := cfg.Gates[0].Steps[0]
+	if !reflect.DeepEqual(s.Inputs, []string{"$TURBO_DEFAULT$", "!gen/**"}) || !reflect.DeepEqual(s.Deferred, []port.DeferredInput{{Mode: port.DeferJIT, Globs: []string{"gen/**"}}}) {
+		t.Fatalf("inputs %q deferred %+v", s.Inputs, s.Deferred)
+	}
+	for file, want := range map[string]string{
+		`{"tasks": {"b": {"inputs": [{"mode": "later", "globs": ["a"]}]}}}`:                             `mode "later" is not "jit" or "dependencyOutputs"`,
+		`{"tasks": {"b": {"inputs": [{"mode": "jit", "globs": ["a"], "from": ["^b"]}]}}}`:               "from is only valid with mode dependencyOutputs",
+		`{"tasks": {"b": {"inputs": [{"mode": "jit", "globs": []}]}}}`:                                  "globs is empty",
+		`{"tasks": {"b": {"inputs": [{"mode": "jit", "glob": ["a"]}]}}}`:                                `unknown key "glob"`,
+		`{"tasks": {"b": {"inputs": [3]}}}`:                                                             "an entry is a glob or an object",
+		`{"tasks": {"b": {"inputs": [{"mode": "dependencyOutputs", "globs": ["a"], "from": ["^b"]}]}}}`: "not supported yet",
+	} {
+		if _, err := jsonfile.Parse("turbo.json", []byte(file)); !errors.Is(err, port.ErrInvalid) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", file, err, want)
+		}
+	}
+}

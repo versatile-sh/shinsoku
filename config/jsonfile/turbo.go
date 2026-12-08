@@ -12,7 +12,7 @@ import (
 	"github.com/versatile-sh/shinsoku/port"
 )
 
-const topFix = "$schema, tasks, globalDependencies, globalEnv (or env), globalPassThroughEnv, envMode, cache, cacheDir, cacheMaxAge, cacheMaxSize, tools, ui and boundaries; the keys of the turbo.json table in the README are accepted and ignored or refused by name"
+const topFix = "$schema, tasks, globalDependencies, globalEnv (or env), globalPassThroughEnv, envMode, concurrency, cache, cacheDir, cacheMaxAge, cacheMaxSize, tools, ui and boundaries; the keys of the turbo.json table in the README are accepted and ignored or refused by name"
 
 const taskFix = "command, dependsOn, inputs, outputs, outputLogs, cache, env, passThroughEnv, dir, locks, isolate, timeout, go, persistent, interactive, interruptible, with and tags; description is accepted and ignored"
 
@@ -23,7 +23,6 @@ var ignoredTopTable = []reason{
 	{"tags", "in the root file they label the root package, which shinsoku boundaries does not check"},
 	{"remoteCache", "shinsoku has no remote cache; results are cached on this machine"},
 	{"daemon", "Turborepo no longer uses it"},
-	{"concurrency", "pass --concurrency to shinsoku run"},
 	{"noUpdateNotifier", "shinsoku has no update notifier"},
 	{"dangerouslyDisablePackageManagerCheck", "shinsoku does not check the package manager version"},
 }

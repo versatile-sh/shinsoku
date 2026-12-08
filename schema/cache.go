@@ -3,7 +3,7 @@ package schema
 import "time"
 
 // The cache decisions for one step: no key, no entry, an entry checked against a real run, an entry a running
-// dependent overruled, an entry used instead of running, or a run that only writes.
+// dependent overruled, an entry used instead of running, a run that only writes, or a key made only when it starts.
 const (
 	CacheUncacheable = "uncacheable"
 	CacheAbsent      = "absent"
@@ -11,6 +11,7 @@ const (
 	CacheProducer    = "producer"
 	CacheServed      = "served"
 	CacheWriteOnly   = "write-only"
+	CacheDeferred    = "deferred"
 )
 
 // The cache modes of a run: read and write by default, or only write the passing steps with --force.

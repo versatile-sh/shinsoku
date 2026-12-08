@@ -139,6 +139,9 @@ func (x *expander) packageStep(s port.Step, p port.Package) (port.Step, error) {
 	}
 	t.Inputs = inputs
 	t.DefaultInputs = defaults
+	if t.Deferred, err = packageDeferred(p.Dir, s.Deferred); err != nil {
+		return port.Step{}, invalid(x.g.Name, s.ID, "has deferred inputs "+err.Error(), "use $TURBO_ROOT$/ followed by a glob, or a glob inside the package")
+	}
 	if s.OutputsSet {
 		t.Outputs = inPackage(p.Dir, s.Outputs)
 	}

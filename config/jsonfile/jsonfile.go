@@ -39,7 +39,7 @@ func (Format) Encode(cfg port.Config) ([]byte, error) { return Encode(cfg) }
 // Starter implements port.ConfigFormat.
 func (Format) Starter() []byte { return Starter() }
 
-var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "globalPassThroughEnv", "envMode", "cache", "cacheDir", "cacheMaxAge", "cacheMaxSize", "tools", "ui", "boundaries"}
+var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "globalPassThroughEnv", "envMode", "concurrency", "cache", "cacheDir", "cacheMaxAge", "cacheMaxSize", "tools", "ui", "boundaries"}
 
 var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "outputLogs", "env", "passThroughEnv", "dir", "locks", "isolate", "timeout", "go", "persistent", "interactive", "interruptible", "with", "tags"}
 
@@ -121,6 +121,9 @@ func read(data []byte) (document, error) {
 	}
 	if g.EnvMode != "" && g.EnvMode != "loose" && g.EnvMode != "strict" {
 		return document{}, fmt.Errorf("envMode %q is not loose or strict", g.EnvMode)
+	}
+	if g.Concurrency, err = concurrencyOf(top["concurrency"]); err != nil {
+		return document{}, err
 	}
 	if top["cache"] != nil {
 		if g.Cache, err = cacheConfig(top["cache"]); err != nil {
@@ -224,7 +227,7 @@ func task(id string, raw json.RawMessage) (port.Step, error) {
 	if err := decode(fields["dependsOn"], &s.Needs, where+" dependsOn", "a list of task names"); err != nil {
 		return port.Step{}, err
 	}
-	if err := decode(fields["inputs"], &s.Inputs, where+" inputs", "a list of globs"); err != nil {
+	if s.Inputs, s.Deferred, err = inputsOf(fields["inputs"], where+" inputs"); err != nil {
 		return port.Step{}, err
 	}
 	if err := decode(fields["tags"], &s.Tags, where+" tags", "a list of strings"); err != nil {
@@ -460,6 +463,9 @@ func Encode(cfg port.Config) ([]byte, error) {
 	if cfg.UI != "" {
 		doc = append(doc, pair{"ui", cfg.UI})
 	}
+	if g.Concurrency != "" {
+		doc = append(doc, pair{"concurrency", g.Concurrency})
+	}
 	if len(g.Always) > 0 {
 		doc = append(doc, pair{"globalDependencies", g.Always})
 	}
@@ -539,8 +545,8 @@ func taskOf(s port.Step) ordered {
 	if s.Isolate != "" {
 		t = append(t, pair{"isolate", s.Isolate})
 	}
-	if len(s.Inputs) > 0 {
-		t = append(t, pair{"inputs", s.Inputs})
+	if len(s.Inputs) > 0 || len(s.Deferred) > 0 {
+		t = append(t, pair{"inputs", encodeInputs(s)})
 	}
 	if len(s.Tags) > 0 {
 		t = append(t, pair{"tags", s.Tags})
@@ -591,4 +597,84 @@ func Starter() []byte {
 		panic(err)
 	}
 	return data
+}
+
+func concurrencyOf(raw json.RawMessage) (string, error) {
+	if raw == nil {
+		return "", nil
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil && text != "" {
+		return text, nil
+	}
+	var n json.Number
+	if json.Unmarshal(raw, &n) == nil {
+		return n.String(), nil
+	}
+	return "", errors.New(`concurrency must be a whole number of at least 1 or a percentage of the CPUs, for example "4" or "50%"`)
+}
+
+const inputsWant = `a list of globs and {"mode": "jit", "globs": [...]} objects`
+
+func inputsOf(raw json.RawMessage, where string) ([]string, []port.DeferredInput, error) {
+	if raw == nil {
+		return nil, nil, nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, nil, fmt.Errorf("%s must be %s", where, inputsWant)
+	}
+	globs, deferred := []string{}, []port.DeferredInput(nil)
+	for i, item := range items {
+		var glob string
+		if json.Unmarshal(item, &glob) == nil {
+			globs = append(globs, glob)
+			continue
+		}
+		d, err := deferredOf(item, fmt.Sprintf("%s entry %d", where, i+1))
+		if err != nil {
+			return nil, nil, err
+		}
+		deferred = append(deferred, d)
+	}
+	return globs, deferred, nil
+}
+
+func deferredOf(raw json.RawMessage, where string) (port.DeferredInput, error) {
+	fields, _, err := object(raw, where, []string{"mode", "globs", "from"}, `an object takes mode, globs and, with mode dependencyOutputs, from`)
+	if err != nil {
+		return port.DeferredInput{}, fmt.Errorf("%w (an entry is a glob or an object)", err)
+	}
+	var d port.DeferredInput
+	if err := decode(fields["mode"], &d.Mode, where+" mode", `"jit" or "dependencyOutputs"`); err != nil {
+		return port.DeferredInput{}, err
+	}
+	switch d.Mode {
+	case port.DeferJIT:
+	case "dependencyOutputs":
+		return port.DeferredInput{}, fmt.Errorf(`%s: mode dependencyOutputs is not supported yet (fix: use mode "jit" with the globs of the dependency's outputs)`, where)
+	default:
+		return port.DeferredInput{}, fmt.Errorf(`%s: mode %q is not "jit" or "dependencyOutputs"`, where, d.Mode)
+	}
+	if fields["from"] != nil {
+		return port.DeferredInput{}, fmt.Errorf("%s: from is only valid with mode dependencyOutputs (fix: remove from)", where)
+	}
+	if err := decode(fields["globs"], &d.Globs, where+" globs", "a list of globs"); err != nil {
+		return port.DeferredInput{}, err
+	}
+	if len(d.Globs) == 0 {
+		return port.DeferredInput{}, fmt.Errorf("%s: globs is empty (fix: list the files to hash when the task starts)", where)
+	}
+	return d, nil
+}
+
+func encodeInputs(s port.Step) []any {
+	out := make([]any, 0, len(s.Inputs)+len(s.Deferred))
+	for _, g := range s.Inputs {
+		out = append(out, g)
+	}
+	for _, d := range s.Deferred {
+		out = append(out, ordered{{"mode", d.Mode}, {"globs", d.Globs}})
+	}
+	return out
 }

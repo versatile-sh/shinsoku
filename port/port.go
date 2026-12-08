@@ -66,7 +66,17 @@ type Step struct {
 	Interruptible bool
 	With          []string
 	Tags          []string
+	Deferred      []DeferredInput
 }
+
+// DeferredInput is an inputs entry hashed when its task starts, after its needs ended; Mode jit hashes the files Globs match.
+type DeferredInput struct {
+	Mode  string
+	Globs []string
+}
+
+// DeferJIT is the mode of a deferred input whose files are hashed just before its task runs.
+const DeferJIT = "jit"
 
 // SourceOptions names the nested tasks whose commands become steps, and those whose commands do not chain.
 type SourceOptions struct {
@@ -74,16 +84,17 @@ type SourceOptions struct {
 	Independent []string
 }
 
-// Gate is a named list of steps in file order.
-// Always reaches every step, Cache turns the cache on, Tools join every key; Tasks maps a workspace task to the steps it runs; EnvMode is loose or strict.
+// Gate is a named list of steps in file order. Always reaches every step, Cache turns the cache on, Tools join every key;
+// Tasks maps a workspace task to the steps it runs; EnvMode is loose or strict; Concurrency is the configured run --concurrency.
 type Gate struct {
-	Name    string
-	Steps   []Step
-	Always  []string
-	Cache   *CacheConfig
-	Tools   []string
-	Tasks   map[string][]string
-	EnvMode string
+	Name        string
+	Steps       []Step
+	Always      []string
+	Cache       *CacheConfig
+	Tools       []string
+	Tasks       map[string][]string
+	EnvMode     string
+	Concurrency string
 }
 
 // Package is one package of a JS workspace: name, directory, scripts and the workspace packages it depends on, sorted.

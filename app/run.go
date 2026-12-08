@@ -54,6 +54,15 @@ type runOptions struct {
 	executor   string
 	ui         string
 	cwd        string
+	globalDeps []string
+	noInfer    bool
+	workers    int
+	parallel   bool
+	jobsFlag   bool
+	notices    []string
+	profile    bool
+	anon       bool
+	profName   string
 	logOrder   string
 	logPrefix  string
 }
@@ -105,15 +114,43 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	fs.StringVar(&o.executor, "executor", "local", "")
 	fs.StringVar(&o.ui, "ui", "", "")
 	fs.StringVar(&o.cwd, "cwd", "", "")
+	fs.Var(filterValue{list: &o.globalDeps}, "global-deps", "")
+	infer := true
+	fs.BoolVar(&infer, "framework-inference", true, "")
+	fs.IntVar(&o.workers, "cache-workers", defaultCacheWorkers, "")
+	fs.BoolVar(&o.parallel, "parallel", false, "")
+	var daemon, noDaemon, remoteOnly bool
+	fs.BoolVar(&daemon, "daemon", false, "")
+	fs.BoolVar(&noDaemon, "no-daemon", false, "")
+	fs.BoolVar(&remoteOnly, "remote-only", false, "")
+	seconds := 0
+	fs.IntVar(&seconds, "remote-cache-timeout", 0, "")
+	var anonName string
+	fs.Var(graphValue{on: &o.profile, file: &o.profName}, "profile", "")
+	fs.Var(graphValue{on: &o.anon, file: &anonName}, "anon-profile", "")
 	fs.StringVar(&o.logOrder, "log-order", "", "")
 	fs.StringVar(&o.logPrefix, "log-prefix", prefixAuto, "")
 	tasks, rest, err := parseArgsRest(runCommand, fs, args)
-	fs.Visit(func(f *flag.Flag) { o.logsFlag = o.logsFlag || f.Name == "output-logs" })
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	if err != nil {
 		return runOptions{}, err
 	}
 	o.tasks, o.passArgs = tasks, rest
+	o.logsFlag, o.jobsFlag, o.noInfer = set["output-logs"], set["concurrency"] || set["jobs"], !infer
+	if o.profile && o.anon {
+		return runOptions{}, badUsage("--profile and --anon-profile write the same files: give one of them")
+	}
+	if o.anon {
+		o.profile, o.profName = true, anonName
+	}
+	if o.profName != "" && !filepath.IsAbs(o.profName) && !filepath.IsLocal(o.profName) {
+		return runOptions{}, badUsage(fmt.Sprintf("--profile=%s leaves the profile folder (fix: a plain name, kept under .shinsoku/profiles, or an absolute path)", o.profName))
+	}
 	if o.jobs, err = concurrency(jobs, cpus); err != nil {
+		return runOptions{}, err
+	}
+	if err := o.deprecated(set, remoteOnly, seconds); err != nil {
 		return runOptions{}, err
 	}
 	if o.sources, err = cache.ParseSources(o.cache); err != nil {
@@ -123,6 +160,37 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 		o.dry = "json"
 	}
 	return o, o.check()
+}
+
+const defaultCacheWorkers = 10
+
+func (o *runOptions) deprecated(set map[string]bool, remoteOnly bool, seconds int) error {
+	switch {
+	case set["remote-only"] && set["cache"]:
+		return badUsage("--remote-only is --cache=local:,remote:rw: give one of them")
+	case set["remote-cache-timeout"] && set["remote-timeout"]:
+		return badUsage("--remote-cache-timeout and --remote-timeout set the same bound: give one of them")
+	case set["remote-cache-timeout"] && seconds < 1:
+		return badUsage(fmt.Sprintf("--remote-cache-timeout %d: give a whole number of seconds of at least 1", seconds))
+	case o.workers < 1:
+		return badUsage(fmt.Sprintf("--cache-workers %d: give a whole number of at least 1", o.workers))
+	}
+	if set["remote-cache-timeout"] {
+		o.remoteWait = time.Duration(seconds) * time.Second
+	}
+	if remoteOnly {
+		o.cache = "local:,remote:rw"
+		o.notices = append(o.notices, "--remote-only is deprecated and will be removed: use --cache=local:,remote:rw")
+	}
+	if o.parallel {
+		o.notices = append(o.notices, "--parallel is deprecated and will be removed: it ignores the task graph and --concurrency; declare needs, persistent and with instead")
+	}
+	for _, name := range []string{"daemon", "no-daemon"} {
+		if set[name] {
+			o.notices = append(o.notices, "--"+name+" is deprecated and ignored: run uses no daemon")
+		}
+	}
+	return nil
 }
 
 func (o runOptions) explicitLogs() string {
@@ -193,6 +261,9 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	}
 	rec := startRecording(env, o)
 	stdout, stderr = rec.tee(stdout, stderr)
+	for _, n := range o.notices {
+		fmt.Fprintf(stderr, "shinsoku: %s\n", n)
+	}
 	o = o.withRemote(env, stderr)
 	cfg, err := loadConfig(env)
 	if err != nil {
@@ -205,16 +276,32 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	if err != nil {
 		return err
 	}
-	g = withEnvMode(withArgs(g, o), o.envMode, env.Dir)
+	if o, err = o.withConfigJobs(g, env.CPUs); err != nil {
+		return err
+	}
+	g = withEnvMode(withArgs(withRunGraph(g, o), o), o.envMode, env.Dir, !o.noInfer)
 	scoped, why, err := scopeFiltered(ctx, env, g, cfg, o, stderr)
 	if err != nil {
 		return err
+	}
+	if o.parallel {
+		o.jobs = max(1, len(scoped.Steps))
 	}
 	if o.graph {
 		return graphRun(ctx, env, scoped, o.graphFile, stdout)
 	}
 	cached := newCacheSpec(g, o)
+	var prof *profiler
+	if o.profile && o.dry == "" {
+		prof = &profiler{origin: env.Now(), now: env.Now}
+		if cached != nil {
+			cached.prof = prof
+		}
+	}
 	if o.dry != "" {
+		if o.profile {
+			fmt.Fprintln(stderr, "shinsoku: --dry runs no task, so --profile writes nothing")
+		}
 		return dryRun(ctx, env, scoped, cached, o, stdout, stderr)
 	}
 	if n := plan.Persistent(scoped); n > o.jobs {
@@ -243,6 +330,13 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	if err != nil {
 		return err
 	}
+	if prof != nil {
+		base, err := prof.write(env.Dir, o.profName, report, o.anon)
+		if err != nil {
+			return fmt.Errorf("profile: %w", err)
+		}
+		fmt.Fprintf(stderr, "profile: %s.json (trace events) and %s.md\n", base, base)
+	}
 	if !report.Succeeded() {
 		return errFailed
 	}
@@ -250,7 +344,32 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	return nil
 }
 
-func withEnvMode(g port.Gate, flagMode, root string) port.Gate {
+func (o runOptions) withConfigJobs(g port.Gate, cpus int) (runOptions, error) {
+	if o.jobsFlag || g.Concurrency == "" {
+		return o, nil
+	}
+	n, err := concurrency(g.Concurrency, cpus)
+	if err != nil {
+		return o, badUsage(fmt.Sprintf("concurrency of the configuration: %s", strings.TrimPrefix(err.Error(), "--concurrency ")))
+	}
+	o.jobs = n
+	return o, nil
+}
+
+func withRunGraph(g port.Gate, o runOptions) port.Gate {
+	if len(o.globalDeps) > 0 {
+		g.Always = slices.Concat(g.Always, o.globalDeps)
+	}
+	if o.parallel {
+		g.Steps = slices.Clone(g.Steps)
+		for i := range g.Steps {
+			g.Steps[i].Needs = nil
+		}
+	}
+	return g
+}
+
+func withEnvMode(g port.Gate, flagMode, root string, infer bool) port.Gate {
 	mode := cmp.Or(flagMode, g.EnvMode)
 	if mode != envStrict {
 		return g
@@ -258,7 +377,9 @@ func withEnvMode(g port.Gate, flagMode, root string) port.Gate {
 	g.Steps = slices.Clone(g.Steps)
 	for i := range g.Steps {
 		g.Steps[i].EnvStrict = true
-		g.Steps[i].Declared = slices.Concat(inferredEnv(filepath.Join(root, g.Steps[i].Dir)), g.Steps[i].Declared)
+		if infer {
+			g.Steps[i].Declared = slices.Concat(inferredEnv(filepath.Join(root, g.Steps[i].Dir)), g.Steps[i].Declared)
+		}
 	}
 	return g
 }
