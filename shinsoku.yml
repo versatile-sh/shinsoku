@@ -19,9 +19,9 @@ gates:
           shards: 4
           tests: true
           flags: "-race -count=1 -timeout=0"
-  portability:
+  os:
     steps:
-      - id: portability
+      - id: t
         run: go test -count=1 -timeout=0 ./...
         split:
           by: gotest
