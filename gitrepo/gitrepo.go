@@ -180,17 +180,19 @@ func tree(ctx context.Context, dir string, depth int, st listing, since time.Tim
 	var (
 		top, prefix string
 		f           format
+		co          checkout
 		err         error
 	)
 	if snap != nil {
 		top, prefix, f, err = snap.layout()
+		co = checkoutOf(snap.config)
 	} else {
-		top, prefix, f, err = layout(ctx, dir)
+		top, prefix, f, co, err = layout(ctx, dir)
 	}
 	if err != nil {
 		return "", err
 	}
-	entries, ignored, nested, links, err := walk(ctx, top, prefix, f, st, snap)
+	entries, ignored, nested, links, err := walk(ctx, top, prefix, f, st, snap, co)
 	if err != nil {
 		return "", err
 	}
@@ -225,17 +227,43 @@ func field(w io.Writer, s string) {
 	fmt.Fprintf(w, "%d:%s", len(s), s)
 }
 
-func layout(ctx context.Context, dir string) (top, prefix string, f format, err error) {
+func layout(ctx context.Context, dir string) (top, prefix string, f format, co checkout, err error) {
 	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--show-object-format", "--show-prefix").Output()
 	if err != nil {
-		return "", "", format{}, fmt.Errorf("git rev-parse: %w", err)
+		return "", "", format{}, checkout{}, fmt.Errorf("git rev-parse: %w", err)
 	}
 	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
-	sparse, _ := exec.CommandContext(ctx, "git", "-C", dir, "config", "--bool", "core.sparseCheckout").Output()
-	return checkedLayout(lines, string(sparse))
+	cfg, _ := checkoutCmd(ctx, dir).Output()
+	co = checkoutOf(string(cfg))
+	top, prefix, f, err = checkedLayout(lines, co.sparse)
+	return top, prefix, f, co, err
 }
 
-func checkedLayout(lines []string, sparse string) (top, prefix string, f format, err error) {
+type checkout struct {
+	sparse, plainLinks, foldCase bool
+}
+
+func checkoutCmd(ctx context.Context, dir string) *exec.Cmd {
+	return exec.CommandContext(ctx, "git", "-C", dir, "config", "--bool", "--get-regexp", `^core\.(sparsecheckout|symlinks|ignorecase)$`)
+}
+
+func checkoutOf(out string) checkout {
+	var co checkout
+	for line := range strings.SplitSeq(out, "\n") {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+		switch key {
+		case "core.sparsecheckout":
+			co.sparse = value == "true"
+		case "core.symlinks":
+			co.plainLinks = value == "false"
+		case "core.ignorecase":
+			co.foldCase = value == "true"
+		}
+	}
+	return co
+}
+
+func checkedLayout(lines []string, sparse bool) (top, prefix string, f format, err error) {
 	if len(lines) < 2 {
 		return "", "", format{}, fmt.Errorf("git rev-parse printed %q", strings.Join(lines, "\n"))
 	}
@@ -246,7 +274,7 @@ func checkedLayout(lines []string, sparse string) (top, prefix string, f format,
 	if len(lines) > 2 {
 		prefix = lines[2]
 	}
-	if strings.TrimSpace(sparse) == "true" {
+	if sparse {
 		return "", "", format{}, fmt.Errorf("%s is a sparse checkout, whose files outside the cone are not on disk, so its tree cannot be proved", lines[0])
 	}
 	return lines[0], prefix, f, nil
@@ -262,18 +290,21 @@ func skippedState(p, prefix string) bool {
 	return false
 }
 
-func walk(ctx context.Context, top, prefix string, f format, st listing, snap *snapshot) (entries, ignored []entry, nested, links []string, err error) {
+func walk(ctx context.Context, top, prefix string, f format, st listing, snap *snapshot, co checkout) (entries, ignored []entry, nested, links []string, err error) {
 	var (
-		paths    []string
-		gitlinks map[string]string
+		paths []string
+		index map[string]staged
 	)
 	switch {
 	case snap != nil && snap.native != nil:
-		paths, gitlinks = snap.native.paths, map[string]string{}
+		paths, index = snap.native.paths, map[string]staged{}
 	case snap != nil:
-		paths, gitlinks, err = parseStaged(snap.staged.out, snap.staged.err)
+		paths, index, err = parseStaged(snap.staged.out, snap.staged.err)
 	default:
-		paths, gitlinks, err = listed(ctx, top)
+		paths, index, err = listed(ctx, top)
+	}
+	if err == nil && co.foldCase && (snap == nil || snap.native == nil) {
+		err = sameOnDisk(top, paths)
 	}
 	if err != nil {
 		return nil, nil, nil, nil, err
@@ -291,6 +322,8 @@ func walk(ctx context.Context, top, prefix string, f format, st listing, snap *s
 		switch {
 		case err != nil:
 			continue
+		case co.plainLinks && index[p].mode == "120000" && fi.Mode()&os.ModeSymlink == 0:
+			return nil, nil, nil, nil, fmt.Errorf("%s is a symlink in git and a plain file on disk (core.symlinks is false); turn symlinks on and check it out again", p)
 		case fi.Mode()&os.ModeSymlink != 0:
 			entries = append(entries, entry{mode: "120000", path: p, file: full, link: true, sha: snap.knownSHA(p, f, fi)})
 			line, err := outsideLink(top, p)
@@ -301,7 +334,8 @@ func walk(ctx context.Context, top, prefix string, f format, st listing, snap *s
 				links = append(links, line)
 			}
 		case fi.IsDir():
-			sha, tracked := gitlinks[p]
+			ix, tracked := index[p]
+			sha, tracked := ix.sha, tracked && ix.mode == "160000"
 			if isTop(ctx, full) {
 				head, err := exec.CommandContext(ctx, "git", "-C", full, "rev-parse", "HEAD").Output()
 				if err != nil {
@@ -361,27 +395,52 @@ func stagedCmd(ctx context.Context, dir string) *exec.Cmd {
 	return neutralGit(ctx, dir, "ls-files", "-z", "--stage", "--full-name", "--", ":/")
 }
 
-func listed(ctx context.Context, top string) ([]string, map[string]string, error) {
+type staged struct {
+	mode, sha string
+}
+
+func listed(ctx context.Context, top string) ([]string, map[string]staged, error) {
 	return parseStaged(stagedCmd(ctx, top).Output())
 }
 
-func parseStaged(staged []byte, err error) ([]string, map[string]string, error) {
+func parseStaged(out []byte, err error) ([]string, map[string]staged, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("git ls-files --stage: %w", err)
 	}
-	gitlinks := map[string]string{}
+	index := map[string]staged{}
 	var paths []string
-	for line := range strings.SplitSeq(string(staged), "\x00") {
+	for line := range strings.SplitSeq(string(out), "\x00") {
 		meta, p, ok := strings.Cut(line, "\t")
 		if !ok {
 			continue
 		}
-		if fields := strings.Fields(meta); len(fields) == 3 && fields[0] == "160000" {
-			gitlinks[p] = fields[1]
+		if fields := strings.Fields(meta); len(fields) == 3 && (fields[0] == "160000" || fields[0] == "120000") {
+			index[p] = staged{mode: fields[0], sha: fields[1]}
 		}
 		paths = append(paths, p)
 	}
-	return paths, gitlinks, nil
+	return paths, index, nil
+}
+
+func sameOnDisk(top string, paths []string) error {
+	folded := make(map[string]string, len(paths))
+	for _, p := range paths {
+		key := strings.ToLower(p)
+		other, ok := folded[key]
+		if !ok {
+			folded[key] = p
+			continue
+		}
+		if other == p {
+			continue
+		}
+		a, aerr := os.Lstat(filepath.Join(top, other))
+		b, berr := os.Lstat(filepath.Join(top, p))
+		if aerr == nil && berr == nil && os.SameFile(a, b) {
+			return fmt.Errorf("%s and %s differ only by case and this file system holds one file for both; rename one of them", other, p)
+		}
+	}
+	return nil
 }
 
 func hashFiles(ctx context.Context, f format, entries []entry, since time.Time) error {
@@ -442,6 +501,7 @@ func blob(f format, e entry, buf []byte) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		target = filepath.ToSlash(target)
 		fmt.Fprintf(h, "blob %d\x00%s", len(target), target)
 		return h.Sum(nil), nil
 	}
@@ -614,7 +674,7 @@ type snapshot struct {
 	native *nativeState
 	head   string
 	lines  []string
-	sparse string
+	config string
 	status output
 	staged output
 }
@@ -623,7 +683,7 @@ func (s snapshot) layout() (top, prefix string, f format, err error) {
 	if s.native != nil {
 		return s.native.top, s.native.prefix, s.native.f, nil
 	}
-	return checkedLayout(s.lines, s.sparse)
+	return checkedLayout(s.lines, checkoutOf(s.config).sparse)
 }
 
 func (s snapshot) listing() (listing, error) {
@@ -660,15 +720,15 @@ func probe(ctx context.Context, dir string) (snapshot, bool) {
 	var (
 		wg                sync.WaitGroup
 		snap              snapshot
-		layoutOut, sparse output
+		layoutOut, config output
 	)
 	rev := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--is-inside-work-tree", "--path-format=absolute", "--show-toplevel", "--show-object-format", "--show-prefix", "--short", "HEAD")
-	cfg := exec.CommandContext(ctx, "git", "-C", dir, "config", "--bool", "core.sparseCheckout")
+	cfg := checkoutCmd(ctx, dir)
 	st, ls := statusCmd(ctx, dir, ignoreState...), stagedCmd(ctx, dir)
 	for _, job := range []struct {
 		cmd *exec.Cmd
 		dst *output
-	}{{rev, &layoutOut}, {cfg, &sparse}, {st, &snap.status}, {ls, &snap.staged}} {
+	}{{rev, &layoutOut}, {cfg, &config}, {st, &snap.status}, {ls, &snap.staged}} {
 		wg.Go(func() {
 			out, err := job.cmd.Output()
 			*job.dst = output{out, err}
@@ -688,6 +748,6 @@ func probe(ctx context.Context, dir string) (snapshot, bool) {
 		return snapshot{}, false
 	}
 	snap.lines = lines[1:4]
-	snap.sparse = string(sparse.out)
+	snap.config = string(config.out)
 	return snap, true
 }

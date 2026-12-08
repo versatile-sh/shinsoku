@@ -71,7 +71,7 @@ func TestFilesRefuseWhatLeavesTheProject(t *testing.T) {
 	if _, err := tree.Files([]string{"in/**"}); !errors.Is(err, fingerprint.ErrUnhashable) || !strings.Contains(err.Error(), "links outside the project") {
 		t.Fatalf("symlink: %v", err)
 	}
-	if os.Getuid() == 0 {
+	if os.Getuid() == 0 || runtime.GOOS == "windows" {
 		return
 	}
 	if err := os.Chmod(filepath.Join(root, "in", "a.txt"), 0o000); err != nil {
