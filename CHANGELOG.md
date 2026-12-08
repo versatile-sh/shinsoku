@@ -6,6 +6,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Added
 
+- `--filter` on `run`, `ls`, `graph` and `prune`: package names and globs, `./dir/*` and `{dir}`, `...pkg` dependents, `pkg...` dependencies, `^` to leave the package out, `[ref]` and `[from...to]` git ranges, and `!` exclusion; several filters union and exclusions subtract; a syntax error exits 2 with the fix.
 - Workspace `dependsOn`: `^task` waits for that task of each workspace package depended on, `package#task` for one package's; a package without the script passes its own needs on; an unknown package or task stops the load with the fix.
 - JS workspaces (npm, pnpm, yarn, yarn 2 and later, bun): a `shinsoku.json` task without `command` runs the package script of that name in each workspace package as `<package>#<task>`, with same-package `dependsOn`; `shinsoku ls --packages [--json]` lists the packages, their paths, scripts and dependencies; the dependency edges follow how each manager links a workspace package; duplicate names and dependency cycles stop the load.
 

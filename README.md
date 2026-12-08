@@ -114,6 +114,7 @@ shinsoku <command> [flags]
 | Flag | Meaning |
 |---|---|
 | `--only` | Run the named tasks and not the tasks they need. |
+| `--filter <selector>` | Run the tasks of the workspace packages the selector chooses. Repeat it to union selectors. See [Filtering packages](#filter). |
 | `--dry`, `--dry-run`, `--dry=json` | Print the waves and the cache plan. Nothing runs and nothing is written. |
 | `--graph[=file]` | Print the task graph instead of running. |
 | `--force` | Run every task and write the cache. Do not read it. |
@@ -205,9 +206,29 @@ A task can be cached when it has `inputs:` or `go:`, its outputs are declared wh
 | `turbo watch` | `shinsoku watch` |
 | `turbo prune` | `shinsoku prune <package pattern...>` |
 | `turbo run --dry` | `shinsoku run --dry` |
-| `turbo run --filter` | absent |
+| `turbo run --filter`, `turbo ls --filter` | `shinsoku run --filter`, `ls`, `graph` and `prune --filter`: [Filtering packages](#filter) |
 
 `shinsoku.json` reads the task fields Turborepo uses (`command`, `dependsOn`, `inputs`, `outputs`, `env`, `cache`) and adds `go`.
+
+<a id="filter"></a>
+
+### Filtering packages
+
+`--filter` chooses workspace packages for `run`, `ls`, `graph` and `prune`; the tasks of the chosen packages run, with the tasks they need unless `--only` is set. Several `--filter` flags union, and each `!` selector then subtracts. With only `!` selectors, every package is the start.
+
+| Selector | Chooses |
+|---|---|
+| `web`, `@acme/*`, `*-app` | A package by name, or every name a `*` glob matches. A name that is not a glob and matches no package stops the run with the list of names. |
+| `./apps/*`, `{./apps/web}` | The packages whose directory matches the glob, relative to the project root. |
+| `...web` | `web` and the packages that depend on it, directly or not. |
+| `web...` | `web` and the packages it depends on. |
+| `...^web`, `web^...` | The same without `web`. |
+| `[HEAD~1]` | The packages with changes since the merge base of that ref and `HEAD`, including staged, unstaged and untracked files. |
+| `[main...HEAD]` | The packages changed from the merge base of the two refs to the second, committed changes only. |
+| `web{./apps/*}[HEAD~1]` | A name, a directory and a range together narrow to the packages that match all of them. |
+| `!web`, `!./apps/*`, `!...[main...HEAD]` | The packages the selector chooses are removed from the result. |
+
+A rename counts both paths. A changed file reaches the package whose directory holds it; a file that matches `globalDependencies` or the default `always` list (the configuration, task runner files, `mise.toml`, `.tool-versions`) reaches every package. A changed file outside every package reaches none. A shallow clone that lacks the history a range needs counts every package as changed and says so on stderr. A syntax error or an unknown ref exits 2 with the fix. `prune --filter` adds `./<dir>/...` for each chosen package to the Go package patterns. The range is read with `git diff` and `git merge-base`, because decoding a range needs delta decoding and rename rules the in-process reader does not carry.
 
 <a id="isolation"></a>
 

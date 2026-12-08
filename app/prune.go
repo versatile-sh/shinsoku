@@ -20,6 +20,7 @@ var pruneCommand = command{
 		"deps/ (the module files alone, for a cached download layer) and full/ (the whole pruned tree).",
 	options: []option{
 		{[]string{"docker"}, "", "write deps/ and full/ under the out directory instead of one tree"},
+		filterOption,
 		{[]string{"out-dir"}, "<dir>", "where to write; it must be empty or not exist (default out)"},
 		gateOption,
 		cwdOption,
@@ -32,12 +33,14 @@ func pruneCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	out := fs.String("out-dir", "out", "")
 	name := fs.String("gate", "", "")
 	cwd := fs.String("cwd", "", "")
+	var filters []string
+	fs.Var(filterValue{list: &filters}, "filter", "")
 	patterns, err := parseArgs(pruneCommand, fs, args)
 	if err != nil {
 		return err
 	}
-	if len(patterns) == 0 {
-		return badUsage("prune needs at least one Go package pattern, for example ./cmd/server (see shinsoku prune --help)")
+	if len(patterns) == 0 && len(filters) == 0 {
+		return badUsage("prune needs at least one Go package pattern, for example ./cmd/server, or a --filter (see shinsoku prune --help)")
 	}
 	if env, err = env.at(*cwd); err != nil {
 		return err
@@ -49,6 +52,15 @@ func pruneCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	g, err := pickGate(cfg, *name)
 	if err != nil {
 		return err
+	}
+	if len(filters) > 0 {
+		set, w, err := selectPackages(ctx, env, g, filters, stderr)
+		if err != nil {
+			return err
+		}
+		if patterns = append(patterns, packageDirs(w, set)...); len(patterns) == 0 {
+			return badUsage("--filter selected no package (fix: loosen the selectors)")
+		}
 	}
 	dir := *out
 	if !filepath.IsAbs(dir) {
