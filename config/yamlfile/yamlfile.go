@@ -48,7 +48,6 @@ type gateDef struct {
 	Env    map[string]string `yaml:"env"`
 	Steps  []stepDef         `yaml:"steps"`
 	Always []string          `yaml:"always"`
-	Trust  *trustDef         `yaml:"trust"`
 	Cache  *cacheDef         `yaml:"cache"`
 	Tools  []string          `yaml:"tools"`
 }
@@ -57,10 +56,6 @@ type cacheDef struct {
 	Agreements int      `yaml:"agreements"`
 	Store      string   `yaml:"store"`
 	IgnoreEnv  []string `yaml:"ignore-env"`
-}
-
-type trustDef struct {
-	Agreements int `yaml:"agreements"`
 }
 
 type stepDef struct {
@@ -73,78 +68,14 @@ type stepDef struct {
 	Timeout duration          `yaml:"timeout"`
 	Isolate string            `yaml:"isolate"`
 	Inputs  []string          `yaml:"inputs"`
-	Select  *selectDef        `yaml:"select"`
-	Split   *splitDef         `yaml:"split"`
+	Go      *goDef            `yaml:"go"`
 	Outputs *[]string         `yaml:"outputs"`
 	Cache   *bool             `yaml:"cache"`
 }
 
-type selectDef port.Select
-
-func (s *selectDef) UnmarshalYAML(n *yaml.Node) error {
-	if n.Kind == yaml.ScalarNode {
-		s.By = n.Value
-		return nil
-	}
-	if n.Kind != yaml.MappingNode {
-		return fmt.Errorf("line %d: select must be a selector name or a mapping with by and its options", n.Line)
-	}
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		key, val := n.Content[i], n.Content[i+1]
-		if key.Value == "by" {
-			s.By = val.Value
-			continue
-		}
-		var c commands
-		if err := c.UnmarshalYAML(val); err != nil {
-			return fmt.Errorf("line %d: select option %q must be a value or a list of values", val.Line, key.Value)
-		}
-		if s.Options == nil {
-			s.Options = map[string][]string{}
-		}
-		s.Options[key.Value] = c
-	}
-	return nil
-}
-
-type splitDef port.Split
-
-func (s *splitDef) UnmarshalYAML(n *yaml.Node) error {
-	if n.Kind != yaml.MappingNode {
-		return fmt.Errorf("line %d: split must be a mapping with by and target or shards", n.Line)
-	}
-	seen := map[string]bool{}
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		key, val := n.Content[i], n.Content[i+1]
-		if seen[key.Value] {
-			return fmt.Errorf("line %d: split has %s twice (fix: keep one)", key.Line, key.Value)
-		}
-		seen[key.Value] = true
-		switch key.Value {
-		case "by":
-			s.By = val.Value
-		case "target":
-			var d duration
-			if err := d.UnmarshalYAML(val); err != nil {
-				return fmt.Errorf("line %d: split target %q is not a duration such as 2m", val.Line, val.Value)
-			}
-			s.Target = time.Duration(d)
-		case "shards":
-			if err := val.Decode(&s.Shards); err != nil {
-				return fmt.Errorf("line %d: split shards must be a whole number", val.Line)
-			}
-		default:
-			var c commands
-			if err := c.UnmarshalYAML(val); err != nil {
-				return fmt.Errorf("line %d: split option %q must be a value or a list of values", val.Line, key.Value)
-			}
-			if s.Options == nil {
-				s.Options = map[string][]string{}
-			}
-			s.Options[key.Value] = c
-		}
-	}
-	return nil
+type goDef struct {
+	Packages []string `yaml:"packages"`
+	Flags    string   `yaml:"flags"`
 }
 
 type commands []string
@@ -204,9 +135,6 @@ func Parse(path string, data []byte) (port.Config, error) {
 	for _, name := range order {
 		def := f.Gates[name]
 		g := port.Gate{Name: name, Always: def.Always}
-		if def.Trust != nil {
-			g.Trust = def.Trust.Agreements
-		}
 		if def.Cache != nil {
 			if def.Cache.Agreements < 1 {
 				return port.Config{}, wrap(path, fmt.Errorf("gate %q has cache agreements %d (fix: set cache: {agreements: 20}, at least 1, or remove cache to turn caching off)", name, def.Cache.Agreements))
@@ -216,13 +144,12 @@ func Parse(path string, data []byte) (port.Config, error) {
 		g.Tools = def.Tools
 		for _, s := range def.Steps {
 			step := port.Step{ID: s.ID, Run: s.Run, Needs: s.Needs, Locks: s.Locks, Env: plan.MergeEnv(f.Gates[name].Env, s.Env), Dir: strings.TrimSuffix(s.Dir, "/"), Timeout: time.Duration(s.Timeout), Isolate: s.Isolate, Inputs: s.Inputs}
-			if s.Select != nil {
-				sel := port.Select(*s.Select)
-				step.Select = &sel
-			}
-			if s.Split != nil {
-				sp := port.Split(*s.Split)
-				step.Split = &sp
+			if s.Go != nil {
+				var packages []string
+				if s.Go.Packages != nil {
+					packages = append([]string{}, s.Go.Packages...)
+				}
+				step.Go = &port.GoTask{Packages: packages, Flags: s.Go.Flags}
 			}
 			if s.Outputs != nil {
 				step.Outputs, step.OutputsSet = append([]string{}, *s.Outputs...), true
@@ -230,7 +157,7 @@ func Parse(path string, data []byte) (port.Config, error) {
 			step.NoCache = s.Cache != nil && !*s.Cache
 			g.Steps = append(g.Steps, step)
 		}
-		if err := plan.ValidateFile(g, def.Trust != nil); err != nil {
+		if err := plan.ValidateFile(g); err != nil {
 			return port.Config{}, wrap(path, err)
 		}
 		cfg.Gates = append(cfg.Gates, g)
@@ -280,8 +207,8 @@ func kind(t string) string {
 		return "step"
 	case "gateDef":
 		return "gate"
-	case "trustDef":
-		return "trust"
+	case "goDef":
+		return "go"
 	case "cacheDef":
 		return "cache"
 	default:
@@ -292,11 +219,11 @@ func kind(t string) string {
 func allowed(t string) string {
 	switch t {
 	case "stepDef":
-		return "a step takes id, run, needs, locks, env, dir, timeout, isolate, inputs, select, split, outputs and cache"
+		return "a step takes id, run, needs, locks, env, dir, timeout, isolate, inputs, go, outputs and cache"
 	case "gateDef":
-		return "a gate takes env, steps, always, trust, cache and tools"
-	case "trustDef":
-		return "trust takes agreements"
+		return "a gate takes env, steps, always, cache and tools"
+	case "goDef":
+		return "go takes packages and flags"
 	case "cacheDef":
 		return "cache takes agreements, store and ignore-env"
 	default:
@@ -325,9 +252,6 @@ func Encode(cfg port.Config) ([]byte, error) {
 		pairs := []any{"steps", steps}
 		if len(g.Always) > 0 {
 			pairs = append(pairs, "always", flow(list(g.Always)))
-		}
-		if g.Trust > 0 {
-			pairs = append(pairs, "trust", flow(mapping("agreements", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprint(g.Trust)})))
 		}
 		if g.Cache != nil {
 			pairs = append(pairs, "cache", cacheNode(*g.Cache))
@@ -388,11 +312,8 @@ func stepNode(s port.Step) *yaml.Node {
 	if len(s.Inputs) > 0 {
 		pairs = append(pairs, "inputs", flow(list(s.Inputs)))
 	}
-	if s.Select != nil {
-		pairs = append(pairs, "select", selectNode(*s.Select))
-	}
-	if s.Split != nil {
-		pairs = append(pairs, "split", splitNode(*s.Split))
+	if s.Go != nil {
+		pairs = append(pairs, "go", goNode(*s.Go))
 	}
 	if s.OutputsSet {
 		pairs = append(pairs, "outputs", flow(list(s.Outputs)))
@@ -414,29 +335,18 @@ func cacheNode(c port.CacheConfig) *yaml.Node {
 	return flow(mapping(pairs...))
 }
 
-func selectNode(sel port.Select) *yaml.Node {
-	if len(sel.Options) == 0 {
-		return str(sel.By)
+func goNode(g port.GoTask) *yaml.Node {
+	var pairs []any
+	if len(g.Packages) > 0 {
+		pairs = append(pairs, "packages", flow(list(g.Packages)))
 	}
-	pairs := []any{"by", str(sel.By)}
-	for _, k := range slices.Sorted(maps.Keys(sel.Options)) {
-		pairs = append(pairs, k, flow(list(sel.Options[k])))
+	if g.Flags != "" {
+		pairs = append(pairs, "flags", str(g.Flags))
 	}
-	return mapping(pairs...)
-}
-
-func splitNode(sp port.Split) *yaml.Node {
-	pairs := []any{"by", str(sp.By)}
-	if sp.Target > 0 {
-		pairs = append(pairs, "target", str(sp.Target.String()))
+	if len(pairs) == 0 {
+		return flow(mapping())
 	}
-	if sp.Shards > 0 {
-		pairs = append(pairs, "shards", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprint(sp.Shards)})
-	}
-	for _, k := range slices.Sorted(maps.Keys(sp.Options)) {
-		pairs = append(pairs, k, flow(list(sp.Options[k])))
-	}
-	return mapping(pairs...)
+	return flow(mapping(pairs...))
 }
 
 func mapping(pairs ...any) *yaml.Node {

@@ -104,9 +104,9 @@ func TestSelectPullsTransitiveNeeds(t *testing.T) {
 }
 
 func TestSelectKeepsWhatTheGateSaysBesideItsSteps(t *testing.T) {
-	g := port.Gate{Name: "check", Always: []string{"tools/**"}, Trust: 7, Steps: []port.Step{{ID: "a", Run: []string{"true"}}, {ID: "b", Run: []string{"true"}, Needs: []string{"a"}}}}
+	g := port.Gate{Name: "check", Always: []string{"tools/**"}, Steps: []port.Step{{ID: "a", Run: []string{"true"}}, {ID: "b", Run: []string{"true"}, Needs: []string{"a"}}}}
 	out, err := plan.Select(g, []string{"b"})
-	if err != nil || out.Trust != 7 || len(out.Always) != 1 || len(out.Steps) != 2 {
+	if err != nil || len(out.Always) != 1 || len(out.Steps) != 2 {
 		t.Fatalf("%v %+v", err, out)
 	}
 }

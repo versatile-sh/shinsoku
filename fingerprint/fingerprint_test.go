@@ -10,8 +10,8 @@ import (
 
 	"github.com/versatile-sh/shinsoku/core/cache"
 	"github.com/versatile-sh/shinsoku/fingerprint"
+	"github.com/versatile-sh/shinsoku/golist"
 	"github.com/versatile-sh/shinsoku/port"
-	"github.com/versatile-sh/shinsoku/split/gotest"
 )
 
 func write(t *testing.T, root string, files map[string]string) {
@@ -86,7 +86,7 @@ func TestAnIsolatedStepSeesOnlyTrackedFiles(t *testing.T) {
 	if err != nil || !slices.Equal(paths(got), []string{"src/a.go"}) {
 		t.Fatalf("%v %v", paths(got), err)
 	}
-	pkgs := []gotest.Package{{ImportPath: "m/src", Dir: filepath.Join(root, "src"), Files: []string{"a.go", "gen.go"}, Module: &gotest.Module{Main: true}}}
+	pkgs := []golist.Package{{ImportPath: "m/src", Dir: filepath.Join(root, "src"), GoFiles: []string{"a.go", "gen.go"}, Module: &golist.Module{Main: true}}}
 	if _, _, err := (fingerprint.Tree{Root: root, Tracked: map[string]bool{"src/a.go": true}}).Go("", pkgs); !errors.Is(err, fingerprint.ErrUnhashable) {
 		t.Fatalf("an untracked Go file of an isolated step: %v", err)
 	}
@@ -98,11 +98,11 @@ func TestGoHashesLocalPackagesTestdataAndModuleFilesAndNamesVersionedModules(t *
 		"go.mod": "module m\n", "go.sum": "", "a/a.go": "package a", "a/a_test.go": "package a", "a/testdata/in.txt": "in",
 		"b/b.go": "package b", "unrelated/u.go": "package u",
 	})
-	pkgs := []gotest.Package{
+	pkgs := []golist.Package{
 		{ImportPath: "fmt", Standard: true},
-		{ImportPath: "m/a", Dir: filepath.Join(root, "a"), Files: []string{"a.go", "a_test.go"}, Module: &gotest.Module{Main: true, GoMod: filepath.Join(root, "go.mod")}},
-		{ImportPath: "m/a.test", TestMain: true, Dir: filepath.Join(root, "a"), Files: []string{"/cache/_testmain.go"}},
-		{ImportPath: "x/y", Dir: "/mod/x/y", Files: []string{"y.go"}, Module: &gotest.Module{Path: "x", Version: "v1.2.3"}},
+		{ImportPath: "m/a", Dir: filepath.Join(root, "a"), GoFiles: []string{"a.go"}, TestGoFiles: []string{"a_test.go"}, Module: &golist.Module{Main: true, GoMod: filepath.Join(root, "go.mod")}},
+		{ImportPath: "m/a.test", Name: "main", Dir: filepath.Join(root, "a"), GoFiles: []string{"_testmain.go"}},
+		{ImportPath: "x/y", Dir: "/mod/x/y", GoFiles: []string{"y.go"}, Module: &golist.Module{Path: "x", Version: "v1.2.3"}},
 	}
 	files, modules, err := fingerprint.Tree{Root: root}.Go("a", pkgs)
 	if err != nil {
@@ -111,7 +111,7 @@ func TestGoHashesLocalPackagesTestdataAndModuleFilesAndNamesVersionedModules(t *
 	if want := []string{"a/a.go", "a/a_test.go", "a/testdata/in.txt", "go.mod", "go.sum"}; !slices.Equal(paths(files), want) || !slices.Equal(modules, []string{"x@v1.2.3"}) {
 		t.Fatalf("files %v modules %v", paths(files), modules)
 	}
-	pkgs = append(pkgs, gotest.Package{ImportPath: "m/gone", Dir: filepath.Join(root, "gone"), Files: []string{"gone.go"}})
+	pkgs = append(pkgs, golist.Package{ImportPath: "m/gone", Dir: filepath.Join(root, "gone"), GoFiles: []string{"gone.go"}})
 	if _, _, err := (fingerprint.Tree{Root: root}).Go("", pkgs); !errors.Is(err, fingerprint.ErrUnhashable) {
 		t.Fatalf("a listed file that cannot be read: %v", err)
 	}

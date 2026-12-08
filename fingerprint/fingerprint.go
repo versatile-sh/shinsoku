@@ -18,8 +18,8 @@ import (
 
 	"github.com/versatile-sh/shinsoku/core/affect"
 	"github.com/versatile-sh/shinsoku/core/cache"
+	"github.com/versatile-sh/shinsoku/golist"
 	"github.com/versatile-sh/shinsoku/port"
-	"github.com/versatile-sh/shinsoku/split/gotest"
 )
 
 // ErrUnhashable wraps every reason a step's inputs cannot be hashed: an unreadable file, a path outside the project, a file
@@ -102,7 +102,7 @@ func (t Tree) walk(rel string, visit func(rel string) error) error {
 		}
 		r = filepath.ToSlash(r)
 		if d.IsDir() {
-			if d.Name() == ".git" || r == ".shinsoku" {
+			if d.Name() == ".git" || r == ".shinsoku" || r == ".vtc" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -167,7 +167,7 @@ func digestFile(abs, prefix string) (string, error) {
 
 // Go returns the files that build pkgs and their tests, every testdata folder of theirs, and the module files from dir up to
 // the root; a package of a module at a version is named path@version instead, since go.sum pins its content.
-func (t Tree) Go(dir string, pkgs []gotest.Package) ([]cache.File, []string, error) {
+func (t Tree) Go(dir string, pkgs []golist.Package) ([]cache.File, []string, error) {
 	var files []cache.File
 	var modules []string
 	seen := map[string]bool{}
@@ -188,7 +188,7 @@ func (t Tree) Go(dir string, pkgs []gotest.Package) ([]cache.File, []string, err
 		return nil
 	}
 	for _, p := range pkgs {
-		if p.Standard || p.TestMain {
+		if p.Standard || golist.GeneratedTestMain(p) {
 			continue
 		}
 		if m := versioned(p.Module); m != "" {
@@ -200,7 +200,7 @@ func (t Tree) Go(dir string, pkgs []gotest.Package) ([]cache.File, []string, err
 		if p.Dir == "" {
 			return nil, nil, fmt.Errorf("%w: package %s has no folder", ErrUnhashable, p.ImportPath)
 		}
-		for _, f := range p.Files {
+		for _, f := range append(p.BuildFiles(), p.TestFiles()...) {
 			if !filepath.IsAbs(f) {
 				f = filepath.Join(p.Dir, f)
 			}
@@ -262,7 +262,7 @@ func (t Tree) name(abs string) string {
 	return abs
 }
 
-func versioned(m *gotest.Module) string {
+func versioned(m *golist.Module) string {
 	switch {
 	case m == nil || m.Main:
 		return ""
@@ -311,29 +311,44 @@ func Inherited(environ []string, env map[string]string, ignore []string) []strin
 }
 
 type definition struct {
-	ID      string            `json:"id"`
-	Run     []string          `json:"run"`
-	Dir     string            `json:"dir"`
-	Env     map[string]string `json:"env"`
-	Needs   []string          `json:"needs"`
-	Locks   []string          `json:"locks"`
-	Timeout int64             `json:"timeout_ns"`
-	Isolate string            `json:"isolate"`
-	Inputs  []string          `json:"inputs"`
-	Select  *port.Select      `json:"select"`
-	Split   *port.Split       `json:"split"`
-	Outputs []string          `json:"outputs"`
-	Known   bool              `json:"outputs_known"`
+	ID       string            `json:"id"`
+	Run      []string          `json:"run"`
+	Dir      string            `json:"dir"`
+	Env      map[string]string `json:"env"`
+	Needs    []string          `json:"needs"`
+	Locks    []string          `json:"locks"`
+	Timeout  int64             `json:"timeout_ns"`
+	Isolate  string            `json:"isolate"`
+	Inputs   []string          `json:"inputs"`
+	Outputs  []string          `json:"outputs"`
+	Known    bool              `json:"outputs_known"`
+	Packages []string          `json:"packages,omitempty"`
+	Flags    string            `json:"flags,omitempty"`
+	Go       bool              `json:"go,omitempty"`
 }
 
 // Definition is the digest of a step as the configuration defines it, before it is split or narrowed.
 func Definition(s port.Step) string {
 	data, err := json.Marshal(definition{
 		ID: s.ID, Run: s.Run, Dir: s.Dir, Env: s.Env, Needs: s.Needs, Locks: s.Locks, Timeout: int64(s.Timeout),
-		Isolate: s.Isolate, Inputs: s.Inputs, Select: s.Select, Split: s.Split, Outputs: s.Outputs, Known: s.OutputsSet,
+		Isolate: s.Isolate, Inputs: s.Inputs, Outputs: s.Outputs, Known: s.OutputsSet, Packages: goPackages(s), Flags: goFlags(s), Go: s.Go != nil,
 	})
 	if err != nil {
 		return ""
 	}
 	return cache.Digest(data)
+}
+
+func goPackages(s port.Step) []string {
+	if s.Go == nil {
+		return nil
+	}
+	return s.Go.Packages
+}
+
+func goFlags(s port.Step) string {
+	if s.Go == nil {
+		return ""
+	}
+	return s.Go.Flags
 }

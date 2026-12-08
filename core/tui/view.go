@@ -35,7 +35,6 @@ var palette = map[schema.Status]string{
 // KeyHelp is the key table the ? key shows.
 var KeyHelp = [][2]string{
 	{"up/down, k/j", "select a task; scroll in the log pane"},
-	{"right/left, l/h, space", "expand or collapse a split step"},
 	{"enter / esc", "focus the log pane / back to the list"},
 	{"pgup/pgdn, home/end", "scroll the log pane"},
 	{"f", "follow the end of the log"},
@@ -106,9 +105,6 @@ func (st *State) paint(code, s string) string {
 func (st *State) header() string {
 	counts := map[schema.Status]int{}
 	for _, t := range st.tasks {
-		if t.Group && len(t.Shards) > 0 {
-			continue
-		}
 		s := t.Status
 		if s == schema.StatusTimedOut || s == schema.StatusCancelled {
 			s = schema.StatusFailed
@@ -189,12 +185,7 @@ func (st *State) help(width, height int) []string {
 func (st *State) listNeed() int {
 	n := 0
 	for _, r := range st.rows() {
-		t := st.tasks[r.id]
-		w := min(Width(r.id), maxNameCells) + 4 + 2*r.depth
-		if t.Group {
-			w += 6
-		}
-		n = max(n, w)
+		n = max(n, min(Width(r.id), maxNameCells)+4)
 	}
 	return n + rightWidth + 1
 }
@@ -222,32 +213,14 @@ func (st *State) row(r row, width int) string {
 	t := st.tasks[r.id]
 	mark := "  "
 	name := r.id
-	if r.depth > 0 {
-		name = t.ID
-	}
 	if r.id == st.selected {
 		mark = "> "
 		if st.focus == FocusList {
 			name = st.paint("1", name)
 		}
 	}
-	lead := strings.Repeat("  ", r.depth)
-	if t.Group {
-		arrow := "▸ "
-		if st.expanded[t.ID] {
-			arrow = "▾ "
-		}
-		lead += arrow
-	} else if r.depth == 0 {
-		lead += "  "
-	}
-	left := mark + lead + name
-	if t.Group {
-		if done, total := st.progress(t); total > 0 {
-			left += fmt.Sprintf(" %d/%d", done, total)
-		}
-	}
-	status := st.status(t)
+	left := mark + "  " + name
+	status := t.Status
 	right := st.paint(palette[status], fmt.Sprintf("%-10s", status)) + fmt.Sprintf(" %7s", st.taskDuration(t, status))
 	if width <= rightWidth+5 {
 		return Fit(left, width)
@@ -257,15 +230,6 @@ func (st *State) row(r row, width int) string {
 
 func (st *State) taskDuration(t *Task, status schema.Status) string {
 	start, took := t.Start, t.Duration
-	if t.Group {
-		for _, id := range t.Shards {
-			s := st.tasks[id]
-			if !s.Start.IsZero() && (start.IsZero() || s.Start.Before(start)) {
-				start = s.Start
-			}
-			took = max(took, s.Duration)
-		}
-	}
 	switch {
 	case status == StatusRunning && !start.IsZero():
 		return duration(st.now.Sub(start))
@@ -285,7 +249,7 @@ func (st *State) pane(width, height int) []string {
 	if t == nil || height == 0 {
 		return out
 	}
-	status := st.status(t)
+	status := t.Status
 	title := t.ID + "  " + st.paint(palette[status], string(status))
 	if d := st.taskDuration(t, status); d != "" {
 		title += " " + d
@@ -302,8 +266,6 @@ func (st *State) pane(width, height int) []string {
 	}
 	where := "full log: " + t.Log
 	switch {
-	case t.Group:
-		where = "shards of " + t.ID
 	case t.Log == "":
 		where = "no log yet"
 	case t.Out.Dropped() > 0:
@@ -311,17 +273,6 @@ func (st *State) pane(width, height int) []string {
 	}
 	out[1] = Fit(st.paint("2", where), width)
 	lines := height - 2
-	if t.Group {
-		for i, id := range t.Shards {
-			if i >= lines {
-				break
-			}
-			s := st.tasks[id]
-			ss := st.status(s)
-			out[2+i] = Fit(fmt.Sprintf("  %s  %s %s", id, st.paint(palette[ss], string(ss)), st.taskDuration(s, ss)), width)
-		}
-		return out
-	}
 	top := st.top
 	if st.follow {
 		top = max(t.Out.Dropped(), t.Out.Total()-lines)

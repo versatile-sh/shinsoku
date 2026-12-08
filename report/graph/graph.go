@@ -75,16 +75,7 @@ func number(g graph.Graph) ids {
 	return n
 }
 
-func taskLabel(t graph.Task) string {
-	if t.Split == nil {
-		return t.ID
-	}
-	size := t.Split.Target
-	if size == "" {
-		size = fmt.Sprintf("%d shards", t.Split.Shards)
-	}
-	return fmt.Sprintf("%s (split by %s, %s)", t.ID, t.Split.By, size)
-}
+func taskLabel(t graph.Task) string { return t.ID }
 
 // DOT writes g as a Graphviz digraph.
 func DOT(w io.Writer, g graph.Graph) error {

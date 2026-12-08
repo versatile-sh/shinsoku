@@ -17,8 +17,6 @@ const (
 	StatusUnaffected schema.Status = "unaffected"
 )
 
-const checkSuffix = "#check"
-
 // Focus is the pane that takes the arrow keys.
 type Focus int
 
@@ -37,10 +35,9 @@ const (
 	modeHelp
 )
 
-// Planned is one step of the run in plan order; Split marks a step that runs as shards.
+// Planned is one step of the run in plan order.
 type Planned struct {
-	ID    string
-	Split bool
+	ID string
 }
 
 // Options configure a new state: the run start, colour, the lines kept per task and the run directory shown to the user.
@@ -51,17 +48,14 @@ type Options struct {
 	RunPath string
 }
 
-// Task is one row: a step, a shard, or a split step grouping its shards.
+// Task is one row: a step.
 type Task struct {
 	ID       string
-	SplitOf  string
 	Log      string
 	Status   schema.Status
 	Reason   string
 	Start    time.Time
 	Duration time.Duration
-	Shards   []string
-	Group    bool
 	Out      *Ring
 	started  bool
 }
@@ -70,7 +64,6 @@ type Task struct {
 type State struct {
 	order      []string
 	tasks      map[string]*Task
-	expanded   map[string]bool
 	selected   string
 	focus      Focus
 	mode       mode
@@ -96,13 +89,12 @@ type State struct {
 
 // New returns the state of a run about to start with the given steps.
 func New(opts Options, steps []Planned) State {
-	st := State{tasks: map[string]*Task{}, expanded: map[string]bool{}, follow: true, start: opts.Start, now: opts.Start, color: opts.Color, lines: opts.Lines, runPath: opts.RunPath, width: 80, height: 24}
+	st := State{tasks: map[string]*Task{}, follow: true, start: opts.Start, now: opts.Start, color: opts.Color, lines: opts.Lines, runPath: opts.RunPath, width: 80, height: 24}
 	if st.lines <= 0 {
 		st.lines = DefaultLines
 	}
 	for _, s := range steps {
-		t := st.task(s.ID, "")
-		t.Group = s.Split
+		st.task(s.ID)
 	}
 	if len(st.order) > 0 {
 		st.selected = st.order[0]
@@ -113,18 +105,11 @@ func New(opts Options, steps []Planned) State {
 // Event is something that changes the state.
 type Event interface{ event() }
 
-// Started says a step or shard began; Log is the path of its full log as shown to the user.
+// Started says a step began; Log is the path of its full log as shown to the user.
 type Started struct {
-	ID      string
-	SplitOf string
-	Log     string
-	At      time.Time
-}
-
-// Expanded says a split step was planned into these shards.
-type Expanded struct {
-	ID     string
-	Shards []string
+	ID  string
+	Log string
+	At  time.Time
 }
 
 // Output is a chunk of what a task wrote to its log.
@@ -135,12 +120,11 @@ type Output struct {
 
 // Finished says a task ended with a status, as the run record has it.
 type Finished struct {
-	ID      string
-	SplitOf string
-	Log     string
-	Status  schema.Status
-	Reason  string
-	Wall    time.Duration
+	ID     string
+	Log    string
+	Status schema.Status
+	Reason string
+	Wall   time.Duration
 }
 
 // Ended says the whole run ended.
@@ -162,7 +146,6 @@ type Resized struct{ Width, Height int }
 type Tick struct{ Now time.Time }
 
 func (Started) event()    {}
-func (Expanded) event()   {}
 func (Output) event()     {}
 func (Finished) event()   {}
 func (Ended) event()      {}
@@ -212,19 +195,12 @@ func (st State) Selected() string { return st.selected }
 // Task returns the task with id, or nil.
 func (st State) Task(id string) *Task { return st.tasks[id] }
 
-func (st *State) task(id, splitOf string) *Task {
+func (st *State) task(id string) *Task {
 	if t, ok := st.tasks[id]; ok {
 		return t
 	}
-	t := &Task{ID: id, SplitOf: splitOf, Status: StatusPending, Out: NewRing(st.lines)}
+	t := &Task{ID: id, Status: StatusPending, Out: NewRing(st.lines)}
 	st.tasks[id] = t
-	if splitOf != "" && splitOf != id {
-		parent := st.task(splitOf, "")
-		parent.Group = true
-		parent.Shards = append(parent.Shards, id)
-		return t
-	}
-	t.SplitOf = ""
 	st.order = append(st.order, id)
 	return t
 }
@@ -233,14 +209,10 @@ func (st *State) task(id, splitOf string) *Task {
 func Update(st State, ev Event) State {
 	switch e := ev.(type) {
 	case Started:
-		t := st.task(e.ID, e.SplitOf)
+		t := st.task(e.ID)
 		t.Status, t.Start, t.started = StatusRunning, e.At, true
 		if e.Log != "" {
 			t.Log = e.Log
-		}
-	case Expanded:
-		for _, id := range e.Shards {
-			st.task(id, e.ID)
 		}
 	case Output:
 		if t := st.tasks[e.ID]; t != nil {
@@ -267,11 +239,7 @@ func Update(st State, ev Event) State {
 }
 
 func (st *State) finish(e Finished) {
-	splitOf := e.SplitOf
-	if splitOf == e.ID {
-		splitOf = ""
-	}
-	t := st.task(e.ID, splitOf)
+	t := st.task(e.ID)
 	t.Status, t.Reason, t.Duration = e.Status, e.Reason, e.Wall
 	if e.Log != "" {
 		t.Log = e.Log
@@ -331,17 +299,6 @@ func (st *State) listKey(k Key) {
 		st.selectAt(rows, 0)
 	case k.Code == KeyEnd:
 		st.selectAt(rows, len(rows)-1)
-	case k.Code == KeyRight || k.Code == KeyRune && (k.Rune == 'l' || k.Rune == ' '):
-		if t := st.tasks[st.selected]; t != nil && t.Group {
-			st.expanded[t.ID] = k.Code == KeyRight || k.Rune == 'l' || !st.expanded[t.ID]
-		}
-	case k.Code == KeyLeft || k.Code == KeyRune && k.Rune == 'h':
-		if t := st.tasks[st.selected]; t != nil {
-			if t.SplitOf != "" {
-				st.selected = t.SplitOf
-			}
-			st.expanded[st.selected] = false
-		}
 	case k.Code == KeyEnter:
 		st.focus, st.follow = FocusLog, true
 	case k.Code == KeyRune:
@@ -456,8 +413,7 @@ func (st *State) tailTop() int {
 }
 
 type row struct {
-	id    string
-	depth int
+	id string
 }
 
 func indexOf(rows []row, id string) int {
@@ -472,89 +428,25 @@ func indexOf(rows []row, id string) int {
 func (st *State) rows() []row {
 	var out []row
 	for _, id := range st.order {
-		t := st.tasks[id]
-		var shards []row
-		for _, sid := range t.Shards {
-			if st.visible(st.tasks[sid], id) {
-				shards = append(shards, row{id: sid, depth: 1})
-			}
-		}
-		if !st.visible(t, "") && len(shards) == 0 {
-			continue
-		}
-		out = append(out, row{id: id})
-		if st.expanded[id] {
-			out = append(out, shards...)
+		if st.visible(st.tasks[id]) {
+			out = append(out, row{id: id})
 		}
 	}
 	return out
 }
 
-func (st *State) visible(t *Task, parent string) bool {
-	if st.failedOnly && !failure(st.status(t)) {
+func (st *State) visible(t *Task) bool {
+	if st.failedOnly && !failure(t.Status) {
 		return false
 	}
 	if st.filter == "" {
 		return true
 	}
-	f := strings.ToLower(st.filter)
-	return strings.Contains(strings.ToLower(t.ID), f) || parent != "" && strings.Contains(strings.ToLower(parent), f)
+	return strings.Contains(strings.ToLower(t.ID), strings.ToLower(st.filter))
 }
 
 func failure(s schema.Status) bool {
 	return s == schema.StatusFailed || s == schema.StatusTimedOut || s == schema.StatusCancelled
-}
-
-func (st *State) status(t *Task) schema.Status {
-	if !t.Group || len(t.Shards) == 0 || t.Status != StatusPending && t.Status != StatusRunning {
-		return t.Status
-	}
-	var running, pending, failed, skipped bool
-	first := st.tasks[t.Shards[0]].Status
-	same := true
-	var bad schema.Status
-	for _, id := range t.Shards {
-		s := st.tasks[id].Status
-		same = same && s == first
-		switch {
-		case s == StatusRunning:
-			running = true
-		case s == StatusPending:
-			pending = true
-		case failure(s):
-			if !failed || s == schema.StatusFailed {
-				bad = s
-			}
-			failed = true
-		case s == schema.StatusSkipped:
-			skipped = true
-		}
-	}
-	switch {
-	case running || pending && (failed || skipped || !same):
-		return StatusRunning
-	case same:
-		return first
-	case failed:
-		return bad
-	case skipped:
-		return schema.StatusSkipped
-	default:
-		return schema.StatusPassed
-	}
-}
-
-func (st *State) progress(t *Task) (done, total int) {
-	for _, id := range t.Shards {
-		if strings.HasSuffix(id, checkSuffix) {
-			continue
-		}
-		total++
-		if s := st.tasks[id].Status; s != StatusPending && s != StatusRunning {
-			done++
-		}
-	}
-	return done, total
 }
 
 func (st *State) paneHeight() int {

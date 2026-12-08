@@ -2,41 +2,29 @@ package cache
 
 import (
 	"fmt"
-	"maps"
-	"slices"
-	"strings"
 
-	"github.com/versatile-sh/shinsoku/core/compare"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/schema"
 )
 
-const listed = 5
-
-// Real is how a real run of a step ended: its status, exit code and, for a step with a splitter, its test results.
+// Real is how a real run of a step ended: its status and exit code.
 type Real struct {
 	Status   schema.Status
 	ExitCode int
-	Tests    []port.TestResult
-	Packages []port.TestResult
 }
 
-// Check is the verdict of a real run against the stored entry of the same key: agree, miss when the run failed or its
-// results differ, or unproven when it timed out, was cancelled or did not run; Differ names what differs.
+// Check is the verdict of a real run against the stored entry of the same key: agree when status and exit match,
+// miss when the run failed or the exit differs, or unproven when it timed out, was cancelled or did not run.
 func Check(e port.CacheEntry, r Real) (verdict, reason string, differ []string) {
 	switch r.Status {
 	case schema.StatusPassed:
 	case schema.StatusFailed:
-		return schema.VerdictMiss, fmt.Sprintf("the entry says %s, the real run failed with exit %d", e.Status, r.ExitCode), failed(r.Tests)
+		return schema.VerdictMiss, fmt.Sprintf("the entry says %s, the real run failed with exit %d", e.Status, r.ExitCode), nil
 	default:
 		return schema.VerdictUnproven, fmt.Sprintf("the real run ended %s, which proves nothing", r.Status), nil
 	}
 	if r.ExitCode != e.ExitCode {
 		return schema.VerdictMiss, fmt.Sprintf("exit %d in the entry, %d in the real run", e.ExitCode, r.ExitCode), nil
-	}
-	differ = diff(e, r)
-	if len(differ) > 0 {
-		return schema.VerdictMiss, "the test results differ: " + names(differ), differ
 	}
 	return schema.VerdictAgree, "", nil
 }
@@ -54,70 +42,6 @@ func Confirm(first, firstReason, again string) (string, string) {
 		return schema.VerdictMiss, firstReason + "; confirmed by a rerun"
 	}
 	return schema.VerdictUnproven, firstReason + "; the rerun proved nothing"
-}
-
-func diff(e port.CacheEntry, r Real) []string {
-	var out []string
-	pe, pr := compare.Packages(e.Packages), compare.Packages(r.Packages)
-	for _, name := range slices.Sorted(maps.Keys(pe)) {
-		got, ok := pr[name]
-		switch {
-		case !ok:
-			out = append(out, "package "+name+" only in the entry")
-		case got != pe[name]:
-			out = append(out, fmt.Sprintf("package %s %s in the entry, %s in the real run", name, pe[name], got))
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(pr)) {
-		if _, ok := pe[name]; !ok {
-			out = append(out, "package "+name+" only in the real run")
-		}
-	}
-	te, tr := results(e.Tests), results(r.Tests)
-	for _, name := range slices.Sorted(maps.Keys(te)) {
-		got, ok := tr[name]
-		switch {
-		case !ok:
-			out = append(out, name+" only in the entry")
-		case !slices.Equal(got, te[name]):
-			out = append(out, fmt.Sprintf("%s %s in the entry, %s in the real run", name, strings.Join(te[name], ","), strings.Join(got, ",")))
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(tr)) {
-		if _, ok := te[name]; !ok {
-			out = append(out, name+" only in the real run")
-		}
-	}
-	return out
-}
-
-func results(tests []port.TestResult) map[string][]string {
-	out := map[string][]string{}
-	for _, t := range tests {
-		out[t.Name] = append(out[t.Name], t.Result)
-	}
-	for _, r := range out {
-		slices.Sort(r)
-	}
-	return out
-}
-
-func failed(tests []port.TestResult) []string {
-	var out []string
-	for _, t := range tests {
-		if t.Result == "fail" && !slices.Contains(out, t.Name) {
-			out = append(out, t.Name)
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
-func names(list []string) string {
-	if len(list) <= listed {
-		return strings.Join(list, ", ")
-	}
-	return fmt.Sprintf("%s and %d more", strings.Join(list[:listed], ", "), len(list)-listed)
 }
 
 // Standing is the record of one step across the cache ledger of a gate: its streak for the current definition, the hits

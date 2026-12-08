@@ -76,22 +76,10 @@ func (t Reporter) Run(w io.Writer, dir port.RunDir, r schema.Report) error {
 			fmt.Fprintf(w, "UNAFFECTED %s: %s\n", s.ID, s.Reason)
 		case s.Status == schema.StatusCached:
 			fmt.Fprintf(w, "CACHED %s: %s\n", s.ID, s.Reason)
-		case s.ReusedFrom != "":
-			fmt.Fprintf(w, "REUSED %s: from run %s\n", s.ID, s.ReusedFrom)
 		}
 	}
-	if sel := r.Selection; sel != nil {
-		fmt.Fprintf(w, "selection since %s: %s changed, %s unaffected", sel.Since, plural(sel.Changed, "file"), plural(unaffected, "step"))
-		if sel.All != "" {
-			fmt.Fprintf(w, "; every step affected: %s", sel.All)
-		}
-		if sel.Forced {
-			fmt.Fprint(w, "; forced")
-		}
-		fmt.Fprintln(w)
-		if unaffected == len(r.Steps) {
-			fmt.Fprintln(w, "nothing affected: no step ran")
-		}
+	if unaffected == len(r.Steps) && unaffected > 0 {
+		fmt.Fprintln(w, "nothing affected: no step ran")
 	}
 	ratio := ""
 	if r.WallMS > 0 {
@@ -101,10 +89,9 @@ func (t Reporter) Run(w io.Writer, dir port.RunDir, r schema.Report) error {
 	return nil
 }
 
-// Plan prints the waves of a gate with the needs, locks and estimate of each step, the balance of each split step, and the selection.
+// Plan prints the waves of a gate with the needs and locks of each step, and the cache when one is configured.
 func (Reporter) Plan(w io.Writer, p port.PlanView) error {
 	defer planCache(w, p.Cache)
-	defer planSelection(w, p.Selection)
 	n := 0
 	var all []schema.StepRun
 	for _, wave := range p.Waves {
@@ -119,9 +106,6 @@ func (Reporter) Plan(w io.Writer, p port.PlanView) error {
 		fmt.Fprintf(w, "wave %d\n", i+1)
 		for _, s := range wave.Steps {
 			line := fmt.Sprintf("  %-*s", width, s.ID)
-			if s.SplitOf != "" && s.Estimate > 0 {
-				line += "  est " + ms(s.Estimate.Milliseconds())
-			}
 			if len(s.Needs) > 0 {
 				line += "  needs " + strings.Join(s.Needs, ",")
 			}
@@ -134,79 +118,6 @@ func (Reporter) Plan(w io.Writer, p port.PlanView) error {
 			fmt.Fprintln(w, strings.TrimRight(line, " "))
 		}
 	}
-	for _, sp := range p.Splits {
-		line := fmt.Sprintf("split %s by %s: %s", sp.ID, sp.Splitter, plural(sp.Shards, "shard"))
-		if sp.Balanced {
-			ratio := 1.0
-			if sp.Max > 0 {
-				ratio = float64(sp.Min) / float64(sp.Max)
-			}
-			line += fmt.Sprintf(", est max %s min %s, balance %.2f", ms(sp.Max.Milliseconds()), ms(sp.Min.Milliseconds()), ratio)
-		} else {
-			line += ", UNBALANCED"
-		}
-		if sp.Note != "" {
-			line += ": " + sp.Note
-		}
-		fmt.Fprintln(w, line)
-	}
-	return nil
-}
-
-func planSelection(w io.Writer, sel *schema.Selection) {
-	if sel == nil {
-		return
-	}
-	fmt.Fprintf(w, "selection since %s: %s changed", sel.Since, plural(sel.Changed, "file"))
-	if sel.Base != "" {
-		fmt.Fprintf(w, " from merge base %s", sel.Base)
-	}
-	fmt.Fprintln(w)
-	if sel.All != "" {
-		fmt.Fprintf(w, "every step is affected: %s\n", sel.All)
-	}
-	if sel.Forced {
-		fmt.Fprintln(w, "forced: trust is not checked")
-	}
-	ran := 0
-	for _, d := range sel.Steps {
-		if d.Decision != schema.DecisionUnaffected {
-			ran++
-		}
-		line := fmt.Sprintf("  %-10s  %s  %s", d.Decision, d.ID, d.Rule)
-		if len(d.Units) > 0 {
-			line += fmt.Sprintf(" [%s]", strings.Join(d.Units, " "))
-		}
-		fmt.Fprintln(w, line)
-	}
-	if ran == 0 {
-		fmt.Fprintln(w, "nothing affected: no step would run")
-	}
-}
-
-// Compare prints SAME or DIFF per step, the notes on what was accepted or not compared, and one final verdict line.
-func (Reporter) Compare(w io.Writer, c port.Comparison) error {
-	for _, n := range c.Notes {
-		fmt.Fprintf(w, "note  %s\n", n)
-	}
-	diff := 0
-	for _, r := range c.Rows {
-		if r.Same {
-			if r.Detail != "" {
-				fmt.Fprintf(w, "SAME  %s  (%s)\n", r.ID, r.Detail)
-				continue
-			}
-			fmt.Fprintf(w, "SAME  %s\n", r.ID)
-			continue
-		}
-		diff++
-		fmt.Fprintf(w, "DIFF  %s: %s\n", r.ID, r.Reason)
-	}
-	if diff == 0 {
-		fmt.Fprintf(w, "SAME: %d steps agree between %s and %s\n", len(c.Rows), c.A, c.B)
-		return nil
-	}
-	fmt.Fprintf(w, "DIFF: %d of %d steps differ between %s and %s\n", diff, len(c.Rows), c.A, c.B)
 	return nil
 }
 
@@ -275,7 +186,7 @@ func planCache(w io.Writer, c *schema.CachePlan) {
 	}
 	switch {
 	case c.Mode == schema.CacheWrite:
-		fmt.Fprintln(w, "cache: write-only, passing results are stored and none is used (--force or --serial)")
+		fmt.Fprintln(w, "cache: write-only, passing results are stored and none is used (--force)")
 	default:
 		fmt.Fprintf(w, "cache: read-write, a hit is used after %d agreements in a row\n", c.Agreements)
 	}

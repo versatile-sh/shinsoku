@@ -16,7 +16,6 @@ const sameCheckJSON = `{
   "$schema": "https://example.com/shinsoku.schema.json",
   "globalDependencies": ["tools/**"],
   "globalEnv": {"CGO_ENABLED": "0", "LEVEL": "gate"},
-  "trust": {"agreements": 5},
   "cache": {"agreements": 20, "store": "fs", "ignore-env": ["CI_*"]},
   "tools": ["node --version"],
   "tasks": {
@@ -28,10 +27,9 @@ const sameCheckJSON = `{
       "timeout": "30m",
       "outputs": ["coverage.out"],
       "cache": false,
-      "select": "gotest",
-      "split": {"by": "gotest", "target": "2m", "flags": "-race -count=1", "tests": true}
+      "go": {"packages": ["./..."], "flags": "-race -count=1"}
     },
-    "docs": {"command": "make docs", "dir": "site/", "isolate": "worktree", "select": {"by": "gotest", "packages": ["./docs/..."]}}
+    "docs": {"command": "make docs", "dir": "site/", "isolate": "worktree", "go": {}}
   }
 }
 `
@@ -41,7 +39,6 @@ gates:
   check:
     always: ["tools/**"]
     env: {CGO_ENABLED: "0", LEVEL: gate}
-    trust: {agreements: 5}
     cache: {agreements: 20, store: fs, ignore-env: ["CI_*"]}
     tools: ["node --version"]
     steps:
@@ -58,13 +55,12 @@ gates:
         timeout: 30m
         outputs: [coverage.out]
         cache: false
-        select: gotest
-        split: {by: gotest, target: 2m, flags: "-race -count=1", tests: true}
+        go: {packages: ["./..."], flags: "-race -count=1"}
       - id: docs
         run: make docs
         dir: site
         isolate: worktree
-        select: {by: gotest, packages: ["./docs/..."]}
+        go: {}
 `
 
 func TestTheSameCheckInBothFormatsIsTheSameConfig(t *testing.T) {
@@ -149,8 +145,8 @@ func TestParseRefusesWhatHasNoMeaningHere(t *testing.T) {
 		"turbo default marker":  {`{"tasks": {"t": {"command": "y", "inputs": ["$TURBO_DEFAULT$"]}}}`, "$TURBO_ marker"},
 		"no tasks":              {`{}`, "no tasks"},
 		"no command":            {`{"tasks": {"t": {}}}`, "has nothing to run"},
-		"bad trust":             {`{"trust": {"agreements": 0}, "tasks": {"t": {"command": "y"}}}`, "has trust agreements 0"},
-		"trust shape":           {`{"trust": 3, "tasks": {"t": {"command": "y"}}}`, `trust must be {"agreements": N}`},
+		"unknown go key":        {`{"tasks": {"t": {"command": "y", "go": {"shards": 2}}}}`, `unknown key "shards" in task "t" go`},
+		"go flags type":         {`{"tasks": {"t": {"command": "y", "go": {"flags": ["-race"]}}}}`, `task "t" go flags must be a string`},
 		"bad cache":             {`{"cache": {"agreements": 0}, "tasks": {"t": {"command": "y"}}}`, "cache has agreements 0"},
 		"cache shape":           {`{"cache": {"agreements": 2, "ttl": 3}, "tasks": {"t": {"command": "y"}}}`, `cache must be {"agreements": N}`},
 		"task cache type":       {`{"tasks": {"t": {"command": "y", "cache": "no"}}}`, `task "t" cache must be true or false`},

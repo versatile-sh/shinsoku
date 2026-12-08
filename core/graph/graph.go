@@ -1,4 +1,4 @@
-// Package graph builds the task graph of a gate: steps, needs, locks, splits and, when asked, the Go packages each step
+// Package graph builds the task graph of a gate: steps, needs, locks and, when asked, the Go packages each step
 // covers with the imports between them. Pure and deterministic: every list is sorted.
 package graph
 
@@ -24,7 +24,7 @@ type Graph struct {
 	Packages []Package `json:"packages,omitempty"`
 }
 
-// Task is one step: what it runs, what it needs, the locks it holds, its split and the Go packages it covers.
+// Task is one step: what it runs, what it needs, the locks it holds and the Go packages it covers.
 type Task struct {
 	ID       string   `json:"id"`
 	Run      []string `json:"run"`
@@ -32,15 +32,7 @@ type Task struct {
 	Needs    []string `json:"needs,omitempty"`
 	Locks    []string `json:"locks,omitempty"`
 	Isolate  string   `json:"isolate,omitempty"`
-	Split    *Split   `json:"split,omitempty"`
 	Packages []string `json:"packages,omitempty"`
-}
-
-// Split is how a task is sharded: the splitter and one of Target or Shards.
-type Split struct {
-	By     string `json:"by"`
-	Target string `json:"target,omitempty"`
-	Shards int    `json:"shards,omitempty"`
 }
 
 // Lock is a named exclusive resource and the tasks that hold it.
@@ -73,12 +65,6 @@ func Build(g port.Gate, level *GoLevel) (Graph, error) {
 	for _, s := range g.Steps {
 		known[s.ID] = true
 		t := Task{ID: s.ID, Run: slices.Clone(s.Run), Dir: s.Dir, Isolate: s.Isolate, Needs: sorted(s.Needs), Locks: sorted(s.Locks)}
-		if s.Split != nil {
-			t.Split = &Split{By: s.Split.By, Shards: s.Split.Shards}
-			if s.Split.Target > 0 {
-				t.Split.Target = s.Split.Target.String()
-			}
-		}
 		for _, l := range t.Locks {
 			holders[l] = append(holders[l], s.ID)
 		}

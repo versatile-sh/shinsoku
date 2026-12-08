@@ -18,7 +18,7 @@ type Mode struct {
 }
 
 // Keyed is one step before the run: its key or why it has none, its entry (Hit, from EntryTree), its streak, and whether
-// it declares no inputs (Undeclared); Deferred marks a split step whose shards are keyed when the run plans them.
+// it declares no inputs (Undeclared).
 type Keyed struct {
 	Key        string
 	Reason     string
@@ -26,7 +26,6 @@ type Keyed struct {
 	EntryTree  string
 	Streak     int
 	Undeclared bool
-	Deferred   bool
 }
 
 // Uncacheable returns why step can have no key in g, empty when it can: nothing sourced says what its result depends on,
@@ -36,7 +35,7 @@ func Uncacheable(g port.Gate, step port.Step, sourced bool, keyed map[string]Key
 		return "cache: false in the configuration"
 	}
 	if !sourced {
-		return "no inputs and no gotest select or split, so nothing says what its result depends on (fix: add inputs:)"
+		return "no inputs and no go task, so nothing says what its result depends on (fix: add inputs: or go:)"
 	}
 	var dependents []string
 	for _, s := range g.Steps {
@@ -48,8 +47,6 @@ func Uncacheable(g port.Gate, step port.Step, sourced bool, keyed map[string]Key
 	case len(dependents) == 0:
 	case !step.OutputsSet:
 		return fmt.Sprintf("its outputs are unknown and %s needs it (fix: declare outputs: [] when it makes no file others read, or list their globs)", strings.Join(dependents, ", "))
-	case step.Split != nil && len(step.Outputs) > 0:
-		return fmt.Sprintf("a split step's outputs cannot be planned before it runs, and %s needs it", strings.Join(dependents, ", "))
 	}
 	for _, n := range step.Needs {
 		if k, ok := keyed[n]; !ok || k.Key == "" {
@@ -59,7 +56,7 @@ func Uncacheable(g port.Gate, step port.Step, sourced bool, keyed map[string]Key
 	return ""
 }
 
-// Use is the decision for one keyed step or shard and why. A trusted hit of a step that declares no inputs is used only on
+// Use is the decision for one keyed step and why. A trusted hit of a step that declares no inputs is used only on
 // the tree its entry was stored from, since the step may read any file of it; on any other tree it runs and is checked.
 func Use(k Keyed, m Mode) (decision, why string) {
 	switch {
@@ -92,8 +89,6 @@ func Decide(run port.Gate, keyed map[string]Keyed, m Mode) []schema.CacheStep {
 		switch {
 		case k.Key == "":
 			d.Decision, d.Reason, d.Key = schema.CacheUncacheable, k.Reason, ""
-		case k.Deferred:
-			d.Decision, d.Reason = schema.CacheShards, "each shard is keyed and decided when the run plans it"
 		default:
 			d.Decision, d.Reason = Use(k, m)
 		}
@@ -133,7 +128,7 @@ func find(g port.Gate, id string) port.Step {
 func reason(decision string, streak int, m Mode) string {
 	switch decision {
 	case schema.CacheWriteOnly:
-		return "with --force or --serial a run only stores passing results"
+		return "with --force a run only stores passing results"
 	case schema.CacheAbsent:
 		return "no entry for this key"
 	case schema.CacheShadow:

@@ -1,4 +1,4 @@
-// Package affect decides which steps a change reaches: globs over the changed files, the always list, selector answers and trust. Pure.
+// Package affect matches changed files against globs. Pure.
 package affect
 
 import (
@@ -82,4 +82,11 @@ func matchSegs(pat, name []string) bool {
 		pat, name = pat[1:], name[1:]
 	}
 	return len(name) == 0
+}
+
+// DefaultAlways are the files that reach every step whatever the gate says: the configuration, the task runners and the tool versions.
+var DefaultAlways = []string{
+	"shinsoku.yml", "shinsoku.json", "mise.toml", ".mise.toml", "mise.*.toml", ".mise.*.toml", "mise/**", ".mise/**",
+	".config/mise.toml", ".config/mise/**", ".tool-versions",
+	"Makefile", "GNUmakefile", "makefile", "justfile", ".justfile", "Justfile", "Taskfile.yml", "Taskfile.yaml",
 }
