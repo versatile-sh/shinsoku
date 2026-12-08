@@ -63,7 +63,7 @@ func (r *recording) keep(env Env, spec runSpec, report schema.Report, dir port.R
 		Exit: ExitOK, Stdout: slices.Clone(r.out.Bytes()), Report: report, Logs: map[string][]byte{}, Checks: checks,
 		Ledger: ledger, LedgerSize: end, Stamps: slices.Clone(r.outside),
 	}
-	entries := cachefs.Cache{Root: filepath.Join(env.cache(), "shinsoku", "results", projectKey(env.Dir))}
+	entries := cachefs.Cache{Root: env.cacheRoot(spec.cache.cfg)}
 	for _, s := range report.Steps {
 		data, err := os.ReadFile(filepath.Join(dir.Path, s.Log))
 		if err != nil || !filepath.IsLocal(s.Log) {

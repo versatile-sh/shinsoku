@@ -235,7 +235,7 @@ func (k *keyer) inherited(def port.Step) []string {
 		return k.plainEnv
 	}
 	if def.EnvStrict {
-		return fingerprint.Unset(envpat.Select(k.env.Environ, def.Declared), def.Env)
+		return fingerprint.Unset(slices.Sorted(slices.Values(envpat.Strict(k.env.Environ, def.Declared, nil))), def.Env)
 	}
 	return envpat.Without(fingerprint.Unset(k.keptEnv(), def.Env), def.PassThrough)
 }
