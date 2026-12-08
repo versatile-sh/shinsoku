@@ -75,6 +75,13 @@ func native(dir string, now time.Time, env environ) (snapshot, error) {
 	if err != nil {
 		return snapshot{}, err
 	}
+	if !cfg.rawNames() {
+		for _, e := range ix.entries {
+			if !ascii(e.path) {
+				return snapshot{}, fallback("%s is not ASCII and git precomposes Unicode names here", e.path)
+			}
+		}
+	}
 	if err := s.loadPacks(); err != nil {
 		return snapshot{}, err
 	}
@@ -427,6 +434,9 @@ func (sc *scanner) walkDir(rel string) error {
 				return fallback("%s holds a nested repository", rel)
 			}
 			continue
+		}
+		if !sc.cfg.rawNames() && !ascii(name) {
+			return fallback("%s%s is not ASCII and git precomposes Unicode names here", rel, name)
 		}
 		p := rel + name
 		if skippedState(p, sc.loc.prefix) {
