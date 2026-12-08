@@ -1,6 +1,7 @@
 package remote_test
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -37,6 +38,7 @@ func TestAServerWithoutATokenAnswersOnlyRequestsAddressedToALoopbackHost(t *test
 	t.Cleanup(open.Close)
 	for host, want := range map[string]int{
 		"localhost:8080": http.StatusOK, "LOCALHOST": http.StatusOK, "127.0.0.1:8080": http.StatusOK, "127.1.2.3": http.StatusOK, "[::1]:8080": http.StatusOK,
+		"[127.0.0.1]:8080": http.StatusForbidden, "[localhost]:80": http.StatusForbidden, "[::1]:80:80": http.StatusForbidden,
 		"attacker.example": http.StatusForbidden, "attacker.example:8080": http.StatusForbidden, "localhost.attacker.example": http.StatusForbidden, "10.0.0.1:8080": http.StatusForbidden,
 	} {
 		if got := statusWithHost(t, open.URL, host, ""); got != want {
@@ -51,7 +53,8 @@ func TestAServerWithoutATokenAnswersOnlyRequestsAddressedToALoopbackHost(t *test
 }
 
 func TestLoopbackHostAcceptsOnlyLocalhostAndLoopbackAddresses(t *testing.T) {
-	for host, want := range map[string]bool{"localhost": true, "127.0.0.1": true, "127.255.0.9": true, "::1": true, "[::1]": true, "": false, "0.0.0.0": false, "example.com": false, "192.0.2.1": false, "localhost.example": false} {
+	for host, want := range map[string]bool{"localhost": true, "127.0.0.1": true, "127.255.0.9": true, "::1": true, "[::1]": true, "": false, "0.0.0.0": false, "example.com": false, "192.0.2.1": false, "localhost.example": false,
+		"[localhost]": false, "[127.0.0.1]": false, "[localhost": false, "[::1": false, "::1]": false, "[::ffff:127.0.0.1]": true} {
 		if got := remote.LoopbackHost(host); got != want {
 			t.Errorf("%q: %v", host, got)
 		}
@@ -59,23 +62,90 @@ func TestLoopbackHostAcceptsOnlyLocalhostAndLoopbackAddresses(t *testing.T) {
 }
 
 func TestTheServerRefusesAnUploadOverItsLimitAndAStorePastItsBound(t *testing.T) {
-	srv := httptest.NewServer(remote.Server{Dir: t.TempDir(), MaxUpload: 8, MaxStore: 12})
+	srv := httptest.NewServer(remote.Server{Dir: t.TempDir(), MaxUpload: 8 << 10, MaxStore: 32 << 10})
 	t.Cleanup(srv.Close)
 	c := &remote.Client{API: srv.URL, Timeout: 5 * time.Second}
-	if err := c.Put(t.Context(), "big", []byte("123456789"), 1); err == nil || !strings.Contains(err.Error(), "413") {
+	if err := c.Put(t.Context(), "big", make([]byte, 8<<10+1), 1); err == nil || !strings.Contains(err.Error(), "413") {
 		t.Fatalf("over the upload limit: %v", err)
 	}
-	if err := c.Put(t.Context(), "a", []byte("12345678"), 1); err != nil {
+	if err := c.Put(t.Context(), "a", make([]byte, 8<<10), 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Put(t.Context(), "b", []byte("12345"), 1); err == nil || !strings.Contains(err.Error(), "507") {
-		t.Fatalf("past the store bound: %v", err)
+	for _, h := range []string{"e1", "e2"} {
+		if err := c.Put(t.Context(), h, nil, 1); err != nil {
+			t.Fatalf("%s: %v", h, err)
+		}
 	}
-	if err := c.Put(t.Context(), "a", []byte("1234567"), 1); err != nil {
+	if err := c.Put(t.Context(), "e3", nil, 1); err == nil || !strings.Contains(err.Error(), "507") {
+		t.Fatalf("an empty artifact still takes room in the store: %v", err)
+	}
+	if err := c.Put(t.Context(), "a", make([]byte, 4<<10), 1); err != nil {
 		t.Fatalf("replacing an artifact counts its new size only: %v", err)
 	}
-	if _, found, _ := c.Get(t.Context(), "b"); found {
+	if err := c.Put(t.Context(), "e3", nil, 1); err != nil {
+		t.Fatalf("the room a smaller replacement freed: %v", err)
+	}
+	if _, found, _ := c.Get(t.Context(), "big"); found {
 		t.Fatal("a refused upload was kept")
+	}
+}
+
+func TestAnUploadInFlightHoldsItsRoomInTheStore(t *testing.T) {
+	srv := httptest.NewServer(remote.Server{Dir: t.TempDir(), MaxStore: 24 << 10})
+	t.Cleanup(srv.Close)
+	pr, pw := io.Pipe()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, srv.URL+"/v8/artifacts/slow", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ContentLength = 12 << 10
+	done := make(chan int, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			done <- 0
+			return
+		}
+		resp.Body.Close()
+		done <- resp.StatusCode
+	}()
+	if _, err := pw.Write(make([]byte, 1<<10)); err != nil {
+		t.Fatal(err)
+	}
+	c := &remote.Client{API: srv.URL, Timeout: 5 * time.Second}
+	if err := c.Put(t.Context(), "other", make([]byte, 8<<10), 1); err == nil || !strings.Contains(err.Error(), "507") {
+		t.Fatalf("the room of the upload in flight was given away: %v", err)
+	}
+	if _, err := pw.Write(make([]byte, 11<<10)); err != nil {
+		t.Fatal(err)
+	}
+	pw.Close()
+	if code := <-done; code != http.StatusAccepted {
+		t.Fatalf("the upload in flight: %d", code)
+	}
+}
+
+func TestTheServerSweepsTemporaryFilesLeftByAnEarlierRun(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"h1.0011223344556677.tmp", "h1.0011223344556677.tmp.meta"} {
+		if err := os.WriteFile(filepath.Join(dir, name), make([]byte, 64<<10), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := httptest.NewServer(remote.Server{Dir: dir, MaxStore: 16 << 10})
+	t.Cleanup(srv.Close)
+	c := &remote.Client{API: srv.URL, Timeout: 5 * time.Second}
+	if err := c.Put(t.Context(), "fresh", []byte("x"), 1); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp") {
+			t.Fatalf("a stale temporary file was kept: %s", e.Name())
+		}
 	}
 }
 
