@@ -116,6 +116,9 @@ func Parse(raw string) (Selector, error) {
 		if tag == "" {
 			return Selector{}, syntax(raw, "the tag is empty", "write tag:<label>")
 		}
+		if strings.ContainsAny(tag, `{}[]^"`) || strings.Contains(tag, "...") {
+			return Selector{}, syntax(raw, fmt.Sprintf("%q is not a plain tag", tag), `quote a tag that holds {, }, [, ], ^ or ...: tag:"<literal>"`)
+		}
 		s.Tag, s.Name = tag, ""
 	}
 	if strings.Contains(s.Name, "#") {

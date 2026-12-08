@@ -271,7 +271,7 @@ func TestParseTaskSelectors(t *testing.T) {
 			t.Errorf("%q parsed as %+v, want %+v", raw, got, want)
 		}
 	}
-	for _, raw := range []string{"tag:", `tag:""`, `tag:"x`, `tag:"x"y`, "web#build{./a}", "web#build[main]", "tag:x^"} {
+	for _, raw := range []string{"tag:", `tag:""`, `tag:"x`, `tag:"x"y`, "web#build{./a}", "web#build[main]", "tag:x^", "tag:a^b", `tag:a"b`} {
 		_, err := filter.Parse(raw)
 		var syn filter.SyntaxError
 		if !errors.As(err, &syn) || !strings.Contains(err.Error(), "fix:") {
