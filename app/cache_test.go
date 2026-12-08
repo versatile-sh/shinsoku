@@ -486,6 +486,41 @@ func TestAnIsolatedStepKeysOnHeadAndIsNotCachedOnADirtyTree(t *testing.T) {
 	}
 }
 
+func TestAnIsolatedStepKeysTheFilesOfHeadSoAnEditGitStatusMissesIsNeverServedLater(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"shinsoku.yml": isolatedCache, "src/a.txt": "a1", ".gitignore": ".shinsoku/\n"})
+	git(t, dir, "init", "-q")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-q", "-m", "init")
+	env := newEnv(t, dir)
+	clean := planKeys(t, env)["iso"]
+	file := filepath.Join(dir, "src", "a.txt")
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "update-index", "--assume-unchanged", "src/a.txt")
+	writeFiles(t, dir, map[string]string{"src/a.txt": "a2"})
+	if err := os.Chtimes(file, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if got := planKeys(t, env)["iso"]; got.Key != clean.Key {
+		t.Fatalf("an edit git status does not report moved the key of a step that runs HEAD: %+v, want %s", got, clean.Key)
+	}
+	r := cli(t, env, "run", "--json")
+	if rep := runReport(t, r); r.code != app.ExitOK || byID(rep)["iso"].Status != schema.StatusPassed {
+		t.Fatalf("run on HEAD: %d %+v\n%s", r.code, byID(rep)["iso"], r.stderr)
+	}
+	git(t, dir, "update-index", "--no-assume-unchanged", "src/a.txt")
+	git(t, dir, "rm", "-q", "--cached", "src/a.txt")
+	git(t, dir, "add", "src/a.txt")
+	git(t, dir, "commit", "-q", "-m", "edit")
+	r = cli(t, env, "run", "--json")
+	if iso := byID(runReport(t, r))["iso"]; r.code != app.ExitOK || iso.Cache.Decision == schema.CacheServed || iso.Cache.Key == clean.Key {
+		t.Fatalf("the committed edit was served the pass of the old HEAD: %d %+v\n%s", r.code, iso.Cache, r.stderr)
+	}
+}
+
 const needWrites = `version: 1
 gates:
   check:

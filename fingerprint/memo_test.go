@@ -9,8 +9,8 @@ import (
 )
 
 func TestAMemoIsUnchangedOnlyWhileNothingItReadIsNewerThanTheRacyMargin(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("change times are read on Linux only; elsewhere a memo is never trusted")
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		t.Skip("change times are read on Linux and Windows only; elsewhere a memo is never trusted")
 	}
 	files := map[string]string{"src/a.go": "a", "src/deep/b.go": "b", "other/c.go": "c"}
 	changes := map[string]map[string]string{

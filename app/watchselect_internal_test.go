@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -62,11 +63,18 @@ func TestContentHashesDropOnlyARewriteWithTheSameContent(t *testing.T) {
 	if got := c.unchanged([]string{"a.txt"}); len(got) != 0 {
 		t.Fatalf("a path seen before a reset counted as unchanged: %v", got)
 	}
-	if err := os.Chmod(filepath.Join(dir, "a.txt"), 0o755); err != nil {
+	mode := os.FileMode(0o755)
+	if runtime.GOOS == "windows" {
+		mode = 0o444
+	}
+	if err := os.Chmod(filepath.Join(dir, "a.txt"), mode); err != nil {
 		t.Fatal(err)
 	}
 	if got := c.unchanged([]string{"a.txt"}); len(got) != 0 {
 		t.Fatalf("a mode change counted as unchanged: %v", got)
+	}
+	if err := os.Chmod(filepath.Join(dir, "a.txt"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.Remove(filepath.Join(dir, "a.txt")); err != nil {
 		t.Fatal(err)

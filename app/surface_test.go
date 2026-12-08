@@ -94,7 +94,7 @@ func TestContinueFalseStopsAtTheFirstFailure(t *testing.T) {
 func TestOutputLogsAndSummarize(t *testing.T) {
 	dir := setup(t)
 	full := cli(t, newEnv(t, dir, "INJECT_FAIL=1"), "run", "--summarize")
-	if !strings.Contains(full.stdout, "start    build") || !strings.Contains(full.stdout, "ok       build") || !strings.Contains(full.stdout, "summary  .shinsoku/runs/") || !strings.Contains(full.stdout, "/report.json") {
+	if !strings.Contains(full.stdout, "start    build") || !strings.Contains(full.stdout, "ok       build") || !strings.Contains(filepath.ToSlash(full.stdout), "summary  .shinsoku/runs/") || !strings.Contains(filepath.ToSlash(full.stdout), "/report.json") {
 		t.Fatalf("full:\n%s", full.stdout)
 	}
 	errs := cli(t, newEnv(t, dir, "INJECT_FAIL=1"), "run", "--output-logs=errors-only")

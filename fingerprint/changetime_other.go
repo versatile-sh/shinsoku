@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !windows
 
 package fingerprint
 
@@ -7,10 +7,10 @@ import (
 	"time"
 )
 
-func changeTime(iofs.FileInfo) (time.Time, bool) {
+func changeTime(string, iofs.FileInfo) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func stampOf(iofs.FileInfo) (stamp, bool) {
+func stampOf(string, iofs.FileInfo) (stamp, bool) {
 	return stamp{}, false
 }
