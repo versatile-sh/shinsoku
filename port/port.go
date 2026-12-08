@@ -65,6 +65,7 @@ type Step struct {
 	Interactive   bool
 	Interruptible bool
 	With          []string
+	Tags          []string
 	Deferred      []DeferredInput
 }
 

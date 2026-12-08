@@ -52,14 +52,20 @@ func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer
 		return err
 	}
 	var chosen selection
+	var keep map[string]bool
 	if len(filters) > 0 || *affected {
-		if chosen, err = selectPackages(ctx, env, g, filters, *affected, stderr); err != nil {
+		ids, sel, err := filteredTasks(ctx, env, g, filters, *affected, stderr)
+		if err != nil {
 			return err
+		}
+		chosen, keep = sel, map[string]bool{}
+		for _, id := range ids {
+			keep[id] = true
 		}
 	}
 	tasks := make([]taskJSON, 0, len(g.Steps))
 	for _, s := range g.Steps {
-		if chosen.set != nil && !chosen.set[s.Package] {
+		if keep != nil && !keep[s.ID] {
 			continue
 		}
 		t := taskJSON{ID: s.ID, Run: s.Run, Dir: s.Dir, Needs: s.Needs, Affected: chosen.why[s.Package]}

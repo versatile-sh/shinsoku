@@ -44,6 +44,17 @@ type changedFiles interface {
 	Changed(ctx context.Context, dir, from, to string) ([]string, error)
 }
 
+func packageSelectors(raw []string) ([]filter.Selector, error) {
+	sels, err := parseSelectors(raw)
+	if err != nil {
+		return nil, err
+	}
+	if i := slices.IndexFunc(sels, filter.Selector.TaskLevel); i >= 0 {
+		return nil, badUsage(fmt.Sprintf("--filter %q selects tasks, and this command selects packages (fix: use it with run, ls or graph, or name packages)", sels[i].Raw))
+	}
+	return sels, nil
+}
+
 func parseSelectors(raw []string) ([]filter.Selector, error) {
 	out := make([]filter.Selector, 0, len(raw))
 	for _, r := range raw {
@@ -74,7 +85,7 @@ type selection struct {
 }
 
 func selectPackages(ctx context.Context, env Env, g port.Gate, raw []string, affected bool, stderr io.Writer) (selection, error) {
-	sels, err := parseSelectors(raw)
+	sels, err := packageSelectors(raw)
 	if err != nil {
 		return selection{}, err
 	}
@@ -162,15 +173,14 @@ func scopeFiltered(ctx context.Context, env Env, g port.Gate, cfg port.Config, o
 		scoped, err := scope(g, cfg, o)
 		return scoped, nil, err
 	}
-	sel, err := selectPackages(ctx, env, g, o.filters, o.affected, stderr)
+	keep, sel, err := filteredTasks(ctx, env, g, o.filters, o.affected, stderr)
 	if err != nil {
 		return port.Gate{}, nil, err
 	}
 	var entries []string
 	if len(o.tasks) == 0 {
-		entries = inPackages(g, sel.set)
+		entries = keep
 	} else {
-		keep := inPackages(g, sel.set)
 		for _, t := range o.tasks {
 			if err := knownTask(g, cfg, t); err != nil {
 				return port.Gate{}, nil, err
@@ -196,6 +206,30 @@ func scopeFiltered(ctx context.Context, env Env, g port.Gate, cfg port.Config, o
 		return scoped, nil, err
 	}
 	return scoped, affectedReasons(scoped, sel), nil
+}
+
+func filteredTasks(ctx context.Context, env Env, g port.Gate, raw []string, affected bool, stderr io.Writer) ([]string, selection, error) {
+	sels, err := parseSelectors(raw)
+	if err != nil {
+		return nil, selection{}, err
+	}
+	if !taskLevel(sels) {
+		sel, err := selectPackages(ctx, env, g, raw, affected, stderr)
+		return inPackages(g, sel.set), sel, err
+	}
+	ids, err := selectTasks(ctx, env, g, sels, stderr)
+	if err != nil || !affected {
+		return ids, selection{}, err
+	}
+	sel, err := selectPackages(ctx, env, g, nil, true, stderr)
+	if err != nil {
+		return nil, selection{}, err
+	}
+	byID := map[string]string{}
+	for _, s := range g.Steps {
+		byID[s.ID] = s.Package
+	}
+	return slices.DeleteFunc(ids, func(id string) bool { return !sel.set[byID[id]] }), sel, nil
 }
 
 func affectedReasons(g port.Gate, sel selection) map[string]string {

@@ -240,7 +240,7 @@ func runQuery(ctx context.Context, env Env, what string, f queryFlags, stderr io
 }
 
 func queryPackageSet(ctx context.Context, env Env, g port.Gate, w port.Workspace, f queryFlags, doc *queryDoc) (map[string]bool, affectedSet, error) {
-	sels, err := parseSelectors(f.filters)
+	sels, err := packageSelectors(f.filters)
 	if err != nil {
 		return nil, affectedSet{}, err
 	}

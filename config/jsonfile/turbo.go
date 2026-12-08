@@ -14,7 +14,7 @@ import (
 
 const topFix = "$schema, tasks, globalDependencies, globalEnv (or env), globalPassThroughEnv, envMode, concurrency, cache, cacheDir, cacheMaxAge, cacheMaxSize, tools, ui and boundaries; the keys of the turbo.json table in the README are accepted and ignored or refused by name"
 
-const taskFix = "command, dependsOn, inputs, outputs, outputLogs, cache, env, passThroughEnv, dir, locks, isolate, timeout, go, persistent, interactive, interruptible and with; description and tags are accepted and ignored"
+const taskFix = "command, dependsOn, inputs, outputs, outputLogs, cache, env, passThroughEnv, dir, locks, isolate, timeout, go, persistent, interactive, interruptible, with and tags; description is accepted and ignored"
 
 type reason struct{ key, why string }
 
@@ -29,7 +29,6 @@ var ignoredTopTable = []reason{
 
 var ignoredTaskTable = []reason{
 	{"description", "it only documents the task"},
-	{"tags", "task tags only label the task"},
 }
 
 var semanticFlags = []string{"affectedUsingTaskInputs", "filterUsingTasks", "globalConfiguration"}
