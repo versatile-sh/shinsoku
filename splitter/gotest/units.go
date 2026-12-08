@@ -7,8 +7,5 @@ import (
 )
 
 func units(sh gotest.Shard) []string {
-	if sh.Rest {
-		return nil
-	}
 	return slices.Clone(sh.Packages)
 }

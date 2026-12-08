@@ -87,8 +87,8 @@ type Split struct {
 	Options map[string][]string
 }
 
-// SplitRequest is one split step to plan, with the unit times recorded by earlier runs and the fallback shard count.
-// Only, when not empty, limits the plan to the units a selector named; for Check, Cut holds the units its plan cut further.
+// SplitRequest is one split step to plan, with recorded unit times and the fallback shard count; Only, when set, limits it
+// to the units a selector named; for Check, Cut and Units hold the units its plan cut further and the universe it froze.
 type SplitRequest struct {
 	Step     Step
 	Root     string
@@ -96,6 +96,14 @@ type SplitRequest struct {
 	Fallback int
 	Cut      []string
 	Only     []string
+	Units    Units
+}
+
+// Units is the universe of a split step, listed once when the step became ready: every unit, and the parts listed
+// for each unit cut further.
+type Units struct {
+	All   []string
+	Parts map[string][]string
 }
 
 // Shard is one command list of a split plan with its estimated time; Units are the units it runs, empty when only known at run time.
@@ -106,12 +114,14 @@ type Shard struct {
 }
 
 // SplitPlan is the shards of a split step; Balanced is false when no recorded time guided it, Note says why, and
-// Cut names the units cut further than whole, to hand back to Check.
+// Cut and Units name the units cut further and the frozen universe, to hand back to Check; Whole marks the unsplit command.
 type SplitPlan struct {
 	Shards   []Shard
 	Balanced bool
 	Note     string
 	Cut      []string
+	Units    Units
+	Whole    bool
 }
 
 // TestResult is one test or package a shard ran and how it ended; Package is the package it belongs to.
