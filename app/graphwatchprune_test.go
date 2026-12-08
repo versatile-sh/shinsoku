@@ -83,8 +83,12 @@ func TestGraphPrintsTheTaskAndPackageGraph(t *testing.T) {
 	}
 	golden(t, "graph-packages.mmd.golden", packages.stdout)
 
-	bad := cli(t, env, "graph", "--format", "svg")
-	if bad.code != app.ExitUsage || !strings.Contains(bad.stderr, "svg") {
+	drawn := cli(t, env, "graph", "--packages", "--format", "svg")
+	if drawn.code != app.ExitOK || !strings.HasPrefix(drawn.stdout, "<svg ") {
+		t.Fatalf("graph --format svg: %d\n%s%s", drawn.code, drawn.stdout, drawn.stderr)
+	}
+	bad := cli(t, env, "graph", "--format", "png")
+	if bad.code != app.ExitUsage || !strings.Contains(bad.stderr, "png") {
 		t.Fatalf("unknown format: %d\n%s", bad.code, bad.stderr)
 	}
 }
@@ -111,9 +115,12 @@ func TestRunGraphPrintsOrWritesTheGraphInsteadOfRunning(t *testing.T) {
 		t.Fatalf("graph file: %v\n%s", err, data)
 	}
 
-	html := cli(t, env, "run", "--graph=tasks.html")
-	if html.code != app.ExitUsage || !strings.Contains(html.stderr, "html is not supported") {
-		t.Fatalf("html: %d\n%s", html.code, html.stderr)
+	for _, name := range []string{"tasks.html", "tasks.svg", "tasks.mermaid"} {
+		r := cli(t, env, "run", "--graph="+name)
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if r.code != app.ExitOK || err != nil || !strings.Contains(string(data), "test") {
+			t.Fatalf("run --graph=%s: %d %v\n%s%s", name, r.code, err, r.stderr, data)
+		}
 	}
 	both := cli(t, env, "run", "--graph", "--dry")
 	if both.code != app.ExitUsage {

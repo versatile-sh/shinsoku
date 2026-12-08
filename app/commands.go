@@ -157,6 +157,8 @@ type runSpec struct {
 	cache      *cacheSpec
 	ui         string
 	affected   map[string]string
+	logOrder   string
+	logPrefix  bool
 }
 
 func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Writer) (schema.Report, port.RunDir, error) {
@@ -219,11 +221,12 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 				return schema.Report{}, port.RunDir{}, err
 			}
 		}
-		s := sched.Scheduler{
-			Now:      env.Now,
-			Observer: liveLines{inner: cacheObserver{inner: textreport.Live{W: live, Log: func(id string) string { return shown(runner.log(id)) }}, rc: runner.cache, w: live}, w: live, flag: spec.logs, per: perTaskLogs(g), served: runner.cache.plannedServed, key: runner.cache.keyOf},
-			Run:      runner.run,
+		var output *taskOutput
+		if spec.ui != term.UITUI && !spec.asJSON {
+			output = newTaskOutput(live, spec.logOrder, spec.logPrefix, runner.log)
 		}
+		lines := liveLines{inner: cacheObserver{inner: textreport.Live{W: live, Log: func(id string) string { return shown(runner.log(id)) }}, rc: runner.cache, w: live}, w: live, flag: spec.logs, per: perTaskLogs(g), served: runner.cache.plannedServed, servedNow: runner.cache.servedNow, key: runner.cache.keyOf, out: output}
+		s := sched.Scheduler{Now: env.Now, Observer: lines, Run: runner.run}
 		opts := sched.Options{Jobs: jobs, FailFast: spec.failFast}
 		var res sched.Result
 		if spec.ui == term.UITUI {
@@ -231,6 +234,7 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 		} else {
 			res = s.Execute(ctx, g, opts)
 		}
+		output.close()
 		report.Start, report.WallMS, report.Status = res.Start.UTC(), res.Wall.Milliseconds(), res.Status
 		runner.finish(res.Steps)
 		var end gitState
@@ -274,12 +278,14 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 }
 
 type liveLines struct {
-	inner  sched.Observer
-	w      io.Writer
-	flag   string
-	per    map[string]string
-	served func(id string) bool
-	key    func(id string) string
+	inner     sched.Observer
+	w         io.Writer
+	flag      string
+	per       map[string]string
+	served    func(id string) bool
+	servedNow func(id string) bool
+	key       func(id string) string
+	out       *taskOutput
 }
 
 func (l liveLines) mode(id string) string {
@@ -293,14 +299,29 @@ func (l liveLines) Started(s port.Step) {
 	switch l.mode(s.ID) {
 	case logsFull:
 		l.inner.Started(s)
+		l.out.start(s.ID)
 	case logsNewOnly:
 		if !l.served(s.ID) {
 			l.inner.Started(s)
+			l.out.start(s.ID)
 		}
 	}
 }
 
+func (l liveLines) shows(r schema.StepRun) bool {
+	switch l.mode(r.ID) {
+	case logsFull:
+		return true
+	case logsNewOnly:
+		return !l.servedNow(r.ID)
+	case logsErrorsOnly:
+		return r.Status == schema.StatusFailed || r.Status == schema.StatusTimedOut
+	}
+	return false
+}
+
 func (l liveLines) Finished(r schema.StepRun) {
+	l.out.finish(r.ID, l.shows(r))
 	switch mode := l.mode(r.ID); {
 	case mode == logsNone:
 	case mode == logsErrorsOnly && (r.Status == schema.StatusPassed || r.Status == schema.StatusUnaffected):

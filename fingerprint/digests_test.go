@@ -54,16 +54,7 @@ func TestAFileUnchangedSinceTheLastRunIsNotReadAgain(t *testing.T) {
 func TestAnEditThatKeepsTheSizeAndTheModifiedTimeIsReadAgain(t *testing.T) {
 	root, file, store := digestsFixture(t)
 	first, _ := runOnce(t, root, store, later())
-	info, err := os.Stat(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(file, []byte("package b\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(file, info.ModTime(), info.ModTime()); err != nil {
-		t.Fatal(err)
-	}
+	editKeepingSizeAndTime(t, file, "package b\n")
 	second, hashed := runOnce(t, root, store, later())
 	if hashed != 1 || second == first {
 		t.Fatalf("an edited file hashed %d times and kept the digest %s: a stale result could be served", hashed, second)
@@ -136,5 +127,34 @@ func TestEveryDigestSurvivesTheRoundTrip(t *testing.T) {
 		if out[k] != v {
 			t.Fatalf("%q: got %+v, want %+v", k, out[k], v)
 		}
+	}
+}
+
+func editKeepingSizeAndTime(t *testing.T, file, content string) {
+	t.Helper()
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _ := stampOf(file, info)
+	stop := time.Now().Add(30 * time.Second)
+	for {
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(file, info.ModTime(), info.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		now, err := os.Stat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at, _ := stampOf(file, now); at != old {
+			return
+		}
+		if time.Now().After(stop) {
+			t.Fatal("the edit never changed the file's change time, so no stat could tell it apart")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
