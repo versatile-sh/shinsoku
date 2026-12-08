@@ -22,6 +22,7 @@ import (
 
 type runOptions struct {
 	tasks      []string
+	passArgs   []string
 	gate       string
 	dry        string
 	graph      bool
@@ -82,7 +83,7 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	fs.Var(continueValue{failFast: &o.failFast}, "continue", "")
 	fs.BoolVar(&o.failFast, "fail-fast", false, "")
 	fs.BoolVar(&o.only, "only", false, "")
-	fs.Var(filterValue{list: &o.filters}, "filter", "")
+	filterFlag(fs, &o.filters)
 	fs.BoolVar(&o.affected, "affected", false, "")
 	fs.StringVar(&o.outputLogs, "output-logs", logsFull, "")
 	fs.StringVar(&o.envMode, "env-mode", "", "")
@@ -102,12 +103,12 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	fs.StringVar(&o.executor, "executor", "local", "")
 	fs.StringVar(&o.ui, "ui", "", "")
 	fs.StringVar(&o.cwd, "cwd", "", "")
-	tasks, err := parseArgs(runCommand, fs, args)
+	tasks, rest, err := parseArgsRest(runCommand, fs, args)
 	fs.Visit(func(f *flag.Flag) { o.logsFlag = o.logsFlag || f.Name == "output-logs" })
 	if err != nil {
 		return runOptions{}, err
 	}
-	o.tasks = tasks
+	o.tasks, o.passArgs = tasks, rest
 	if o.jobs, err = concurrency(jobs, cpus); err != nil {
 		return runOptions{}, err
 	}
@@ -143,6 +144,8 @@ func (o runOptions) check() error {
 		return badUsage("--graph prints the task graph and --dry the plan: use one of them")
 	case o.only && len(o.tasks) == 0:
 		return badUsage("--only runs the tasks named without the tasks they need: name at least one task")
+	case len(o.passArgs) > 0 && len(o.tasks) == 0:
+		return badUsage("the arguments after -- go to the tasks named on the command line: name at least one task")
 	}
 	for _, t := range o.tasks {
 		if strings.HasPrefix(t, "-") {
@@ -190,7 +193,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	if err != nil {
 		return err
 	}
-	g = withEnvMode(g, o.envMode, env.Dir)
+	g = withEnvMode(withArgs(g, o), o.envMode, env.Dir)
 	scoped, why, err := scopeFiltered(ctx, env, g, cfg, o, stderr)
 	if err != nil {
 		return err
@@ -247,6 +250,25 @@ func withEnvMode(g port.Gate, flagMode, root string) port.Gate {
 	return g
 }
 
+func withArgs(g port.Gate, o runOptions) port.Gate {
+	if len(o.passArgs) == 0 {
+		return g
+	}
+	named := map[string]bool{}
+	for _, t := range o.tasks {
+		for _, id := range plan.Named(g, t) {
+			named[id] = true
+		}
+	}
+	g.Steps = slices.Clone(g.Steps)
+	for i, s := range g.Steps {
+		if named[s.ID] {
+			g.Steps[i] = plan.WithArgs(s, o.passArgs)
+		}
+	}
+	return g
+}
+
 func scope(g port.Gate, cfg port.Config, o runOptions) (port.Gate, error) {
 	var named []string
 	for _, t := range o.tasks {
@@ -272,7 +294,7 @@ func knownTask(g port.Gate, cfg port.Config, task string) error {
 	if slices.ContainsFunc(cfg.Gates, func(other port.Gate) bool { return other.Name == task }) {
 		return badUsage(fmt.Sprintf("%q is a gate, not a task of gate %s (fix: --gate %s)", task, g.Name, task))
 	}
-	return badUsage(fmt.Sprintf("no task %q in gate %s: use one of %s", task, g.Name, strings.Join(ids(g), ", ")))
+	return usageError{msg: fmt.Sprintf("no task %q in gate %s: use one of %s", task, g.Name, strings.Join(ids(g), ", ")), task: task}
 }
 
 func dryRun(ctx context.Context, env Env, g port.Gate, cached *cacheSpec, o runOptions, stdout, stderr io.Writer) error {

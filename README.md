@@ -99,7 +99,8 @@ shinsoku <command> [flags]
 | Command | What it does |
 |---|---|
 | `init [--format yml\|json] [--from mise:<task>]` | Writes `shinsoku.yml` or `shinsoku.json`. `--from mise` reads one mise task. |
-| `run [task...]` | Runs the gate, or the named tasks and the tasks they need. |
+| `run [task...] [-- args]` | Runs the gate, or the named tasks and the tasks they need. Arguments after `--` are appended to the command of each named task (after `--` for an npm script), not of the tasks it needs, and are part of its cache key. |
+| `<task...>` | Short for `run <task...>` when the first word is not a command: `shinsoku build` is `shinsoku run build`. |
 | `ls [--packages]` | Lists the tasks. With `--packages`, lists the Go packages of each `go:` task and the packages of a JS workspace. |
 | `report [run]` | Prints a run. The default is the latest. |
 | `query packages\|tasks\|affected` | The workspace packages, the tasks, or what a change affects and why, as a table or stable JSON. See [Query](#query). |
@@ -120,7 +121,7 @@ shinsoku <command> [flags]
 |---|---|
 | `--only` | Run the named tasks and not the tasks they need. |
 | `--affected` | Run the tasks of the packages with changes and of the packages that depend on them. See [Affected packages](#affected). |
-| `--filter <selector>` | Run the tasks of the workspace packages the selector chooses. Repeat it to union selectors. See [Filtering packages](#filter). |
+| `--filter <selector>`, `-F` | Run the tasks of the workspace packages the selector chooses. Repeat it to union selectors. See [Filtering packages](#filter). |
 | `--dry`, `--dry-run`, `--dry=json` | Print the waves and the cache plan. Nothing runs and nothing is written. |
 | `--graph[=file]` | Print the task graph instead of running. |
 | `--force` | Run every task and write the cache. Do not read it. |

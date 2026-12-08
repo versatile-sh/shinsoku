@@ -42,7 +42,7 @@ func pruneCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	name := fs.String("gate", "", "")
 	cwd := fs.String("cwd", "", "")
 	var filters []string
-	fs.Var(filterValue{list: &filters}, "filter", "")
+	filterFlag(fs, &filters)
 	patterns, err := parseArgs(pruneCommand, fs, args)
 	if err != nil {
 		return err
