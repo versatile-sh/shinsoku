@@ -3,6 +3,7 @@ package fs_test
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,5 +103,63 @@ func TestDeleteListAndBadKeys(t *testing.T) {
 	}
 	if err := c.Put("ZZ", port.CacheEntry{}); !errors.Is(err, port.ErrInvalid) {
 		t.Fatalf("bad key put: %v", err)
+	}
+}
+
+func TestAnArtifactIsStagedCommittedOpenedAndDeletedWithItsEntry(t *testing.T) {
+	c := fs.Cache{Root: t.TempDir()}
+	src := filepath.Join(t.TempDir(), "log")
+	if err := os.WriteFile(src, []byte("0123456789"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digests, err := c.Stage(key(7), "run/step", []port.Blob{{Name: "log", Path: src, Tail: 4}, {Name: "f0", Path: src}})
+	if err != nil || len(digests) != 2 || digests[0] == digests[1] {
+		t.Fatalf("%v %v", digests, err)
+	}
+	if _, err := c.Open(key(7), "log"); err == nil {
+		t.Fatal("a staged blob is readable before the commit")
+	}
+	if err := c.Commit(key(7), "run/step"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := c.Open(key(7), "log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := io.ReadAll(r)
+	_ = r.Close()
+	if string(data) != "6789" {
+		t.Fatalf("tail = %q", data)
+	}
+	if err := c.Put(key(7), port.CacheEntry{Step: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	items, _ := c.List()
+	if len(items) != 1 || items[0].Bytes < 14 {
+		t.Fatalf("size must count the blobs: %+v", items)
+	}
+	if _, err := c.Open(key(7), "../x"); err == nil {
+		t.Fatal("a blob name may not climb out of the artifact")
+	}
+	if ok, err := c.Delete(key(7)); !ok || err != nil {
+		t.Fatalf("%v %v", ok, err)
+	}
+	if _, err := c.Open(key(7), "f0"); err == nil {
+		t.Fatal("deleting an entry must delete its blobs")
+	}
+}
+
+func TestADroppedStageLeavesNothingBehind(t *testing.T) {
+	c := fs.Cache{Root: t.TempDir()}
+	src := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(src, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Stage(key(8), "t", []port.Blob{{Name: "f0", Path: src}}); err != nil {
+		t.Fatal(err)
+	}
+	c.Drop(key(8), "t")
+	if err := c.Commit(key(8), "t"); err == nil {
+		t.Fatal("a dropped stage was committed")
 	}
 }

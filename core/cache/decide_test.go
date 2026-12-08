@@ -133,3 +133,47 @@ func TestDecideKeepsTheReasonOfUncacheableOnes(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 }
+
+func TestAHitOfAStepWithOutputFilesIsServedOnlyWhenItsEntryRestoresThem(t *testing.T) {
+	m := cache.Mode{Read: true, Agreements: 1}
+	for name, c := range map[string]struct {
+		k    cache.Keyed
+		want string
+	}{
+		"restorable":   {cache.Keyed{Hit: true, Streak: 1, NeedsFiles: true, Restorable: true}, schema.CacheServed},
+		"no files":     {cache.Keyed{Hit: true, Streak: 1, NeedsFiles: true}, schema.CacheShadow},
+		"no outputs":   {cache.Keyed{Hit: true, Streak: 1}, schema.CacheServed},
+		"absent entry": {cache.Keyed{NeedsFiles: true}, schema.CacheAbsent},
+	} {
+		got, why := cache.Use(c.k, m)
+		if got != c.want || (name == "no files" && why != cache.NoFiles) {
+			t.Errorf("%s: %s (%s), want %s", name, got, why, c.want)
+		}
+	}
+}
+
+func TestARestorableProducerStaysServedWhenADependentRuns(t *testing.T) {
+	run := port.Gate{Steps: []port.Step{
+		{ID: "gen", Outputs: []string{"gen/**"}, OutputsSet: true},
+		{ID: "use", Needs: []string{"gen"}},
+	}}
+	m := cache.Mode{Read: true, Agreements: 1}
+	keyed := map[string]cache.Keyed{
+		"gen": {Key: "g", Hit: true, Streak: 1, NeedsFiles: true, Restorable: true},
+		"use": {Key: "u"},
+	}
+	if d := cache.Decide(run, keyed, m); d[0].Decision != schema.CacheServed {
+		t.Fatalf("gen: %+v", d[0])
+	}
+	keyed["gen"] = cache.Keyed{Key: "g", Hit: true, Streak: 1, NeedsFiles: true}
+	if d := cache.Decide(run, keyed, m); d[0].Decision != schema.CacheShadow {
+		t.Fatalf("gen without files: %+v", d[0])
+	}
+}
+
+func TestAnIsolatedStepWithOutputsHasNoKey(t *testing.T) {
+	step := port.Step{ID: "s", Isolate: port.IsolateWorktree, Outputs: []string{"out/**"}, OutputsSet: true}
+	if why := cache.Uncacheable(port.Gate{Steps: []port.Step{step}}, step, true, nil); !strings.Contains(why, "throwaway checkout") {
+		t.Fatalf("reason %q", why)
+	}
+}

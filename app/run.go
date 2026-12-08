@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -29,6 +30,7 @@ type runOptions struct {
 	only       bool
 	outputLogs string
 	envMode    string
+	logsFlag   bool
 	summarize  bool
 	label      string
 	allowDirty bool
@@ -48,6 +50,8 @@ const (
 	logsFull       = "full"
 	logsErrorsOnly = "errors-only"
 	logsNone       = "none"
+	logsHashOnly   = "hash-only"
+	logsNewOnly    = "new-only"
 )
 
 func parseRun(args []string, cpus int) (runOptions, error) {
@@ -76,6 +80,7 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	fs.StringVar(&o.ui, "ui", "", "")
 	fs.StringVar(&o.cwd, "cwd", "", "")
 	tasks, err := parseArgs(runCommand, fs, args)
+	fs.Visit(func(f *flag.Flag) { o.logsFlag = o.logsFlag || f.Name == "output-logs" })
 	if err != nil {
 		return runOptions{}, err
 	}
@@ -89,10 +94,21 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	return o, o.check()
 }
 
+func (o runOptions) explicitLogs() string {
+	if o.logsFlag {
+		return o.outputLogs
+	}
+	return ""
+}
+
+func validLogs(mode string) bool {
+	return slices.Contains([]string{logsFull, logsHashOnly, logsNewOnly, logsErrorsOnly, logsNone}, mode)
+}
+
 func (o runOptions) check() error {
 	switch {
-	case !slices.Contains([]string{logsFull, logsErrorsOnly, logsNone}, o.outputLogs):
-		return badUsage(fmt.Sprintf("--output-logs %q: use full, errors-only or none", o.outputLogs))
+	case !validLogs(o.outputLogs):
+		return badUsage(fmt.Sprintf("--output-logs %q: use full, hash-only, new-only, errors-only or none", o.outputLogs))
 	case o.envMode != "" && o.envMode != envLoose && o.envMode != envStrict:
 		return badUsage(fmt.Sprintf("--env-mode %q: use loose or strict", o.envMode))
 	case o.ui != "" && o.ui != term.UIStream && o.ui != term.UITUI:
@@ -160,7 +176,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	}
 	spec := runSpec{
 		gate: scoped, jobs: o.jobs, failFast: o.failFast, keepTmp: o.keepTmp, label: o.label, asJSON: o.asJSON,
-		allowDirty: o.allowDirty, executor: executor, logs: o.outputLogs, summarize: o.summarize, cache: cached,
+		allowDirty: o.allowDirty, executor: executor, logs: o.explicitLogs(), summarize: o.summarize, cache: cached,
 	}
 	spec.ui = chooseUI(env, o, cfg, stderr)
 	report, _, err := execute(ctx, env, spec, stdout, stderr)

@@ -2,6 +2,7 @@ package port
 
 import (
 	"errors"
+	"io"
 	"time"
 
 	"github.com/versatile-sh/shinsoku/schema"
@@ -32,6 +33,32 @@ type CacheEntry struct {
 	Tree     string        `json:"tree"`
 	Time     time.Time     `json:"time"`
 	LogTail  []string      `json:"log_tail,omitempty"`
+	HasLog   bool          `json:"has_log,omitempty"`
+	Files    []OutputFile  `json:"files,omitempty"`
+	Restores bool          `json:"restores,omitempty"`
+}
+
+// OutputFile is one file of a step's declared outputs kept beside its entry: its path under the project, the digest of its content and its mode.
+type OutputFile struct {
+	Path   string `json:"path"`
+	Digest string `json:"digest"`
+	Mode   uint32 `json:"mode"`
+}
+
+// Blob is a file copied into the artifact of a key under Name; a Tail above zero keeps only that many last bytes.
+type Blob struct {
+	Name string
+	Path string
+	Tail int64
+}
+
+// Artifacts is a Cache that also keeps blobs beside an entry. Stage copies them under a token and returns their digests,
+// Commit makes the staged set the key's artifact, Drop discards it, and Open reads one blob of the committed set.
+type Artifacts interface {
+	Stage(key, token string, blobs []Blob) ([]string, error)
+	Commit(key, token string) error
+	Drop(key, token string)
+	Open(key, name string) (io.ReadCloser, error)
 }
 
 // CacheItem is one stored entry as a listing sees it: its key, its step and its size on the store.

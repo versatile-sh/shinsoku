@@ -45,7 +45,7 @@ var runCommand = command{
 		{[]string{"continue"}, "[=false]", "keep going after a failure, skipping only the tasks that need it (default true);\n--continue=false stops everything at the first failure"},
 		{[]string{"fail-fast"}, "", "same as --continue=false"},
 		{[]string{"only"}, "", "run only the tasks named, not the tasks they depend on"},
-		{[]string{"output-logs"}, "<mode>", "live lines: full (start and end of every task), errors-only (tasks that did not pass), none"},
+		{[]string{"output-logs"}, "<mode>", "live lines: full (start and end of every task), hash-only (one line with the key per task), new-only (no start line for a task served from the cache),\nerrors-only (tasks that did not pass), none; a task may set outputLogs, and the flag wins"},
 		{[]string{"ui"}, "<tui|stream>", "what the run shows: tui, an interactive view of the tasks and their logs (default on a terminal), or stream, the start and\nend lines (default when stdout is not a terminal or CI is set); tui on a non-terminal falls back to stream with one warning;\nshinsoku.yml and shinsoku.json may set it as ui"},
 		{[]string{"summarize"}, "", "print the path of the run summary, report.json, which every run writes"},
 		gateOption,
