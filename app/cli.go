@@ -34,11 +34,11 @@ var runCommand = command{
 	summary: "Run the check: every task, or the tasks named and the tasks they depend on.",
 	about: "A task is a step id of the configuration; shinsoku <task...> is short for shinsoku run <task...>.\n" +
 		"Arguments after -- are appended to the command of each task named, not of the tasks they need, and change its key.\n" +
-		"A run is kept under .shinsoku/runs/<name>/ with report.json and one log per step. Output of the steps is never streamed:\n" +
-		"the live lines say when each starts and ends, and `shinsoku report` shows the logs of failures.",
+		"A run is kept under .shinsoku/runs/<name>/ with report.json and one log per step. In the stream view each line a task\n" +
+		"writes is also printed, prefixed <package>:<task>: (or <step>: ), between the lines that say when it starts and ends.",
 	options: []option{
 		{[]string{"dry", "dry-run"}, "[=json]", "print the plan (waves, and the cache when one is configured) instead of running it"},
-		{[]string{"graph"}, "[=file]", "print the task graph of the named tasks instead of running: DOT on stdout, or written to a file\nending in .dot, .mmd or .json"},
+		{[]string{"graph"}, "[=file]", "print the task graph of the named tasks instead of running: DOT on stdout, or written to a file\nending in .dot, .mmd (or .mermaid), .json, .svg or .html (a self-contained page)"},
 		{[]string{"force"}, "", "read no cached result: every task runs; passing results are still stored"},
 		{[]string{"no-cache"}, "", "neither read nor store cached results"},
 		{[]string{"env-mode"}, "<loose|strict>", "loose (default) gives a task every variable and hashes all but those it passes through;\nstrict gives it only PATH, SHELL, SYSTEMROOT and the env and passThroughEnv it declares, and hashes the declared ones"},
@@ -62,7 +62,9 @@ var runCommand = command{
 		{[]string{"only"}, "", "run only the tasks named, not the tasks they depend on"},
 		filterOption,
 		affectedOption,
-		{[]string{"output-logs"}, "<mode>", "live lines: full (start and end of every task), hash-only (one line with the key per task), new-only (no start line for a task served from the cache),\nerrors-only (tasks that did not pass), none; a task may set outputLogs, and the flag wins"},
+		{[]string{"output-logs"}, "<mode>", "what a task shows: full (its output, cached output replayed, its start and end), hash-only (one line with the key),\nnew-only (output only of tasks that ran, not of those served from the cache), errors-only (output and end of tasks that\nfailed), none; a task may set outputLogs, and the flag wins"},
+		{[]string{"log-order"}, "<stream|grouped|auto>", "stream prints each output line as it comes; grouped prints a task's output together when it ends;\nauto (default) is grouped when CI is set, else stream (or TURBO_LOG_ORDER); the TUI ignores it"},
+		{[]string{"log-prefix"}, "<task|none|auto>", "task and auto (default) put <package>:<task>: before each output line; none prints the lines bare"},
 		{[]string{"ui"}, "<tui|stream>", "what the run shows: tui, an interactive view of the tasks and their logs (default on a terminal), or stream, the start and\nend lines (default when stdout is not a terminal or CI is set); tui on a non-terminal falls back to stream with one warning;\nshinsoku.yml and shinsoku.json may set it as ui"},
 		{[]string{"summarize"}, "", "print the path of the run summary, report.json, which every run writes"},
 		gateOption,

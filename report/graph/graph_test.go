@@ -79,7 +79,7 @@ func TestGolden(t *testing.T) {
 }
 
 func TestFormatOf(t *testing.T) {
-	for name, want := range map[string]string{"": "dot", "g.dot": "dot", "g.gv": "dot", "g.MMD": "mermaid", "g.mermaid": "mermaid", "x/g.json": "json"} {
+	for name, want := range map[string]string{"": "dot", "g.dot": "dot", "g.gv": "dot", "g.MMD": "mermaid", "g.mermaid": "mermaid", "x/g.json": "json", "g.svg": "svg", "g.HTML": "html", "g.htm": "html"} {
 		if got, err := graph.FormatOf(name); err != nil || got != want {
 			t.Errorf("FormatOf(%q) = %q, %v; want %q", name, got, err, want)
 		}

@@ -470,8 +470,10 @@ func TestAnEditThatKeepsTheSizeAndTheModifiedTimeChangesTheTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	putFiles(t, dir, map[string]string{"a.go": "package b\n"})
-	if err := os.Chtimes(file, info.ModTime(), info.ModTime()); err != nil {
-		t.Fatal(err)
+	for _, p := range []string{file, filepath.Join(dir, ".git", "index")} {
+		if err := os.Chtimes(p, info.ModTime(), info.ModTime()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	after, _ := Repo{Now: time.Now, Environ: os.Environ()}.Head(t.Context(), dir)
 	if after.Tree == "" || after.Tree == before.Tree {

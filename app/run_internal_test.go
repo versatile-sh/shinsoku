@@ -12,7 +12,7 @@ import (
 
 func TestRunFlagsMapToOneSpec(t *testing.T) {
 	const cpus = 8
-	base := runOptions{jobs: 4, outputLogs: logsFull, executor: "local", cache: "local:rw", sources: cache.DefaultSources, workers: defaultCacheWorkers}
+	base := runOptions{jobs: 4, outputLogs: logsFull, executor: "local", cache: "local:rw", sources: cache.DefaultSources, workers: defaultCacheWorkers, logPrefix: prefixAuto}
 	with := func(edit func(*runOptions)) runOptions {
 		o := base
 		edit(&o)
@@ -67,6 +67,8 @@ func TestRunFlagsMapToOneSpec(t *testing.T) {
 		"ui":               {[]string{"--ui", "stream"}, with(func(o *runOptions) { o.ui = "stream" })},
 		"cwd":              {[]string{"--cwd", "sub"}, with(func(o *runOptions) { o.cwd = "sub" })},
 		"gate":             {[]string{"--gate", "ci"}, with(func(o *runOptions) { o.gate = "ci" })},
+		"log-order":        {[]string{"--log-order=grouped"}, with(func(o *runOptions) { o.logOrder = orderGrouped })},
+		"log-prefix":       {[]string{"--log-prefix", "none"}, with(func(o *runOptions) { o.logPrefix = prefixNone })},
 		"kept flags": {[]string{"--label", "x", "--allow-dirty", "--keep-tmp", "--json", "--executor", "e"}, with(func(o *runOptions) {
 			o.label, o.allowDirty, o.keepTmp, o.asJSON, o.executor = "x", true, true, true, "e"
 		})},
@@ -103,6 +105,8 @@ func TestRunFlagsThatCannotGoTogetherAreUsageErrors(t *testing.T) {
 		"zero workers":       {[]string{"--cache-workers=0"}, "--cache-workers 0"},
 		"graph and dry":      {[]string{"--graph", "--dry"}, "use one of them"},
 		"bad ui":             {[]string{"--ui", "web"}, `--ui "web"`},
+		"bad log-order":      {[]string{"--log-order", "random"}, `--log-order "random": use stream, grouped or auto`},
+		"bad log-prefix":     {[]string{"--log-prefix=pkg"}, `--log-prefix "pkg": use task, none or auto`},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
