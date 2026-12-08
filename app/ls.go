@@ -29,6 +29,8 @@ func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer
 	asJSON := fs.Bool("json", false, "")
 	name := fs.String("gate", "", "")
 	cwd := fs.String("cwd", "", "")
+	var filters []string
+	fs.Var(filterValue{list: &filters}, "filter", "")
 	positional, err := parseArgs(c, fs, args)
 	if err != nil {
 		return err
@@ -47,8 +49,17 @@ func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer
 	if err != nil {
 		return err
 	}
+	var chosen map[string]bool
+	if len(filters) > 0 {
+		if chosen, _, err = selectPackages(ctx, env, g, filters, stderr); err != nil {
+			return err
+		}
+	}
 	tasks := make([]taskJSON, 0, len(g.Steps))
 	for _, s := range g.Steps {
+		if chosen != nil && !chosen[s.Package] {
+			continue
+		}
 		t := taskJSON{ID: s.ID, Run: s.Run, Dir: s.Dir, Needs: s.Needs}
 		if l, ok := env.lister(s); ok && *withPackages {
 			if t.Packages, err = l.Packages(ctx, s, env.Dir, nil); err != nil {
@@ -61,6 +72,9 @@ func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer
 	if *withPackages {
 		if ws, err = listWorkspace(env); err != nil {
 			return err
+		}
+		if chosen != nil && ws != nil {
+			ws.Packages = slices.DeleteFunc(ws.Packages, func(p packageJSON) bool { return !chosen[p.Name] })
 		}
 	}
 	if *asJSON {

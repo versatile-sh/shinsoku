@@ -27,6 +27,7 @@ type runOptions struct {
 	jobs       int
 	failFast   bool
 	only       bool
+	filters    []string
 	outputLogs string
 	envMode    string
 	summarize  bool
@@ -64,6 +65,7 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	fs.Var(continueValue{failFast: &o.failFast}, "continue", "")
 	fs.BoolVar(&o.failFast, "fail-fast", false, "")
 	fs.BoolVar(&o.only, "only", false, "")
+	fs.Var(filterValue{list: &o.filters}, "filter", "")
 	fs.StringVar(&o.outputLogs, "output-logs", logsFull, "")
 	fs.StringVar(&o.envMode, "env-mode", "", "")
 	fs.BoolVar(&o.summarize, "summarize", false, "")
@@ -143,7 +145,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 		return err
 	}
 	g = withEnvMode(g, o.envMode, env.Dir)
-	scoped, err := scope(g, cfg, o)
+	scoped, err := scopeFiltered(ctx, env, g, cfg, o, stderr)
 	if err != nil {
 		return err
 	}
