@@ -271,7 +271,7 @@ func Matches(root string, globs []string, files []port.OutputFile, open func(i i
 	}
 	for _, f := range files {
 		c, ok := byPath[f.Path]
-		if !ok || c.Mode != f.Mode || !sameDigest(c.Abs, f.Digest) {
+		if !ok || c.Mode != onDisk(f.Mode) || !sameDigest(c.Abs, f.Digest) {
 			return false
 		}
 	}
