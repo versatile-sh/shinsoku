@@ -6,6 +6,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Added
 
+- `--cache=local:rw,remote:r` modes (`rw`, `r`, `w`, or nothing to turn the cache off; invalid values exit 2; `remote` is ignored with a note), `--cache-dir` and `cacheDir`, and `cacheMaxAge` and `cacheMaxSize` eviction after a write that keeps the newest entries.
 - `persistent`, `interactive`, `interruptible` and `with` on a task: a persistent task is never cached and nothing may need it (refused at load); `with` starts tasks in the same pass and Ctrl-C stops them together; an interactive task gets the terminal's input in the stream view; `watch` restarts only the interruptible ones; the run needs `--concurrency` of at least the persistent tasks it selects.
 - `--affected` on `run` and `ls`: the packages with committed, staged, unstaged or untracked changes and the packages that depend on them (base `main`, then `origin/main`, or `SHINSOKU_SCM_BASE` and `SHINSOKU_SCM_HEAD`, also read as `TURBO_SCM_BASE` and `TURBO_SCM_HEAD`); intersects with `--filter`; a global dependency affects every package; a shallow clone affects every package and says so; each task of `run --json` and `ls --json` carries the reason in `affected`.
 - `--filter` on `run`, `ls`, `graph` and `prune`: package names and globs, `./dir/*` and `{dir}`, `...pkg` dependents, `pkg...` dependencies, `^` to leave the package out, `[ref]` and `[from...to]` git ranges, and `!` exclusion; several filters union and exclusions subtract; a syntax error exits 2 with the fix.

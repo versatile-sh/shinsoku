@@ -135,7 +135,7 @@ func (c Cache) List() ([]port.CacheItem, error) {
 		if err != nil {
 			return err
 		}
-		item := port.CacheItem{Key: key, Bytes: info.Size() + dirSize(c.blobDir(key))}
+		item := port.CacheItem{Key: key, Bytes: info.Size() + dirSize(c.blobDir(key)), Time: info.ModTime()}
 		if e, found, err := c.Get(key); err == nil && found {
 			item.Step = e.Step
 		}

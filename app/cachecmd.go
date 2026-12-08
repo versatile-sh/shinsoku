@@ -27,10 +27,10 @@ func cacheCmd(env Env, args []string, stdout, stderr io.Writer) error {
 }
 
 func cacheSub(name, summary string, options ...option) command {
-	return command{name: "cache " + name, summary: summary, options: append(options, gateOption, cwdOption)}
+	return command{name: "cache " + name, summary: summary, options: append(options, gateOption, cwdOption, cacheDirOption)}
 }
 
-func cacheGate(env Env, name, cwd string, positional []string, c command) (Env, port.Gate, port.Cache, error) {
+func cacheGate(env Env, name, cwd, dir string, positional []string, c command) (Env, port.Gate, port.Cache, error) {
 	if len(positional) > 0 {
 		return env, port.Gate{}, nil, badUsage(fmt.Sprintf("%s takes no arguments (see shinsoku %s --help)", c.name, c.name))
 	}
@@ -49,6 +49,9 @@ func cacheGate(env Env, name, cwd string, positional []string, c command) (Env, 
 	conf := port.CacheConfig{}
 	if g.Cache != nil {
 		conf = *g.Cache
+	}
+	if dir != "" {
+		conf.Dir = dir
 	}
 	store, err := env.cacheStore(conf)
 	return env, g, store, err
@@ -76,11 +79,12 @@ func cacheStatusCmd(env Env, args []string, stdout io.Writer) error {
 	asJSON := fs.Bool("json", false, "")
 	name := fs.String("gate", "", "")
 	cwd := fs.String("cwd", "", "")
+	dir := fs.String("cache-dir", "", "")
 	positional, err := parseArgs(c, fs, args)
 	if err != nil {
 		return err
 	}
-	env, g, store, err := cacheGate(env, *name, *cwd, positional, c)
+	env, g, store, err := cacheGate(env, *name, *cwd, *dir, positional, c)
 	if err != nil {
 		return err
 	}
@@ -186,11 +190,12 @@ func cacheClearCmd(env Env, args []string, stdout io.Writer) error {
 	fs.StringVar(&step, "step", "", "")
 	name := fs.String("gate", "", "")
 	cwd := fs.String("cwd", "", "")
+	dir := fs.String("cache-dir", "", "")
 	positional, err := parseArgs(c, fs, args)
 	if err != nil {
 		return err
 	}
-	_, _, store, err := cacheGate(env, *name, *cwd, positional, c)
+	_, _, store, err := cacheGate(env, *name, *cwd, *dir, positional, c)
 	if err != nil {
 		return err
 	}
@@ -222,3 +227,5 @@ func cacheClearCmd(env Env, args []string, stdout io.Writer) error {
 	fmt.Fprintf(stdout, "deleted %s of %s; the ledger keeps the streaks\n", entries, what)
 	return nil
 }
+
+var cacheDirOption = option{[]string{"cache-dir"}, "<dir>", "read the entries kept in <dir> instead of the default folder"}
