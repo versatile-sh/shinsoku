@@ -20,6 +20,7 @@ import (
 
 	"github.com/versatile-sh/shinsoku/core/affect"
 	"github.com/versatile-sh/shinsoku/core/cache"
+	"github.com/versatile-sh/shinsoku/gitrepo"
 	"github.com/versatile-sh/shinsoku/golist"
 	"github.com/versatile-sh/shinsoku/port"
 )
@@ -31,12 +32,20 @@ var ErrUnhashable = errors.New("cannot be hashed")
 // ModuleFiles are the files of a Go module or workspace that can change every package.
 var ModuleFiles = []string{"go.mod", "go.sum", "go.work", "go.work.sum"}
 
-// Tree is the project root and, for a step isolated in a worktree of HEAD, the tracked files it will see; nil means all.
-// With Memo set, a folder walked and a file digested for one step are not walked or read again for the next.
+// Tree is the project root, for an isolated step the HEAD files it sees keyed by HEAD mode and object id (nil: all), and
+// a Memo that keeps a folder walked or a file digested for one step from being read again for the next.
 type Tree struct {
 	Root    string
-	Tracked map[string]bool
+	Tracked map[string]string
 	Memo    *Memo
+}
+
+func (t Tree) head(rel string) (cache.File, bool) {
+	id := t.Tracked[rel]
+	if !strings.HasPrefix(id, "100644 ") && !strings.HasPrefix(id, "100755 ") {
+		return cache.File{}, false
+	}
+	return cache.File{Path: rel, Digest: cache.Digest([]byte("head:" + id))}, true
 }
 
 // Memo remembers the file lists, files and digests one run has already read, with no new stat, and every path they came from;
@@ -49,15 +58,21 @@ type Memo struct {
 	walks   map[string][]string
 	digests map[string]string
 	read    map[string]bool
+	absent  map[string]bool
+	lists   map[string]map[string]iofs.FileMode
+	folders map[string]iofs.FileInfo
 	reals   map[string]string
 	files   map[fileKey]cache.File
 }
 
-type fileKey struct{ root, rel string }
+type fileKey struct {
+	root, rel string
+	isolated  bool
+}
 
 // NewMemo returns an empty Memo whose reads all start at start, backed by the digests of earlier runs in disk (nil for none).
 func NewMemo(start time.Time, disk *Digests) *Memo {
-	return &Memo{start: start, disk: disk, walks: map[string][]string{}, digests: map[string]string{}, read: map[string]bool{}, reals: map[string]string{}, files: map[fileKey]cache.File{}}
+	return &Memo{start: start, disk: disk, walks: map[string][]string{}, digests: map[string]string{}, read: map[string]bool{}, absent: map[string]bool{}, lists: map[string]map[string]iofs.FileMode{}, folders: map[string]iofs.FileInfo{}, reals: map[string]string{}, files: map[fileKey]cache.File{}}
 }
 
 func (m *Memo) note(abs string) {
@@ -73,22 +88,51 @@ func (m *Memo) noteAbsent(abs string) {
 	if m == nil {
 		return
 	}
-	for d := abs; ; d = filepath.Dir(d) {
-		if _, err := os.Lstat(d); err == nil || d == filepath.Dir(d) {
-			m.note(d)
-			return
+	m.mu.Lock()
+	m.absent[abs] = true
+	m.mu.Unlock()
+}
+
+func (m *Memo) noteEntry(parent, abs string, d iofs.DirEntry, walked bool) {
+	if m == nil {
+		return
+	}
+	var info iofs.FileInfo
+	if walked {
+		info, _ = d.Info()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if parent != "" {
+		if m.lists[parent] == nil {
+			m.lists[parent] = map[string]iofs.FileMode{}
+		}
+		m.lists[parent][d.Name()] = d.Type()
+	}
+	if walked {
+		m.read[abs] = true
+		if m.lists[abs] == nil {
+			m.lists[abs] = map[string]iofs.FileMode{}
+		}
+		if info != nil {
+			m.folders[abs] = pinIdentity(info)
 		}
 	}
 }
 
-// Unchanged reports whether no file or folder the memo read has changed since the memo was made, judged by change times
-// older than that by the 2 second racy margin; false when any is newer, gone, or the system gives no change time.
+// Unchanged reports whether nothing the memo read has changed since it was made: change times older than the 2 second
+// racy margin, or a walked folder that still lists the same entries; an absent path must still be absent.
 func (m *Memo) Unchanged() bool {
 	if m == nil {
 		return false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	for p := range m.absent {
+		if _, err := os.Lstat(p); !errors.Is(err, iofs.ErrNotExist) {
+			return false
+		}
+	}
 	limit := m.start.Add(-racyMargin)
 	for p := range m.read {
 		info, err := os.Lstat(p)
@@ -96,8 +140,8 @@ func (m *Memo) Unchanged() bool {
 			if err != nil {
 				return false
 			}
-			changed, ok := changeTime(info)
-			if !ok || !changed.Before(limit) {
+			changed, ok := changeTime(p, info)
+			if (!ok || !changed.Before(limit)) && !m.sameEntries(p, info) {
 				return false
 			}
 			if info.Mode()&iofs.ModeSymlink == 0 {
@@ -110,6 +154,29 @@ func (m *Memo) Unchanged() bool {
 }
 
 const racyMargin = 2 * time.Second
+
+func pinIdentity(info iofs.FileInfo) iofs.FileInfo {
+	os.SameFile(info, info)
+	return info
+}
+
+func (m *Memo) sameEntries(dir string, info iofs.FileInfo) bool {
+	want, listed := m.lists[dir]
+	walked, seen := m.folders[dir]
+	if !listed || !seen || !info.IsDir() || !os.SameFile(walked, info) {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != len(want) {
+		return false
+	}
+	for _, e := range entries {
+		if typ, ok := want[e.Name()]; !ok || typ != e.Type() {
+			return false
+		}
+	}
+	return true
+}
 
 func (m *Memo) real(p string) string {
 	if m != nil {
@@ -190,7 +257,7 @@ func (m *Memo) stamp(abs string, info iofs.FileInfo) (stamp, bool) {
 			return stamp{}, false
 		}
 	}
-	return stampOf(info)
+	return stampOf(abs, info)
 }
 
 func (m *Memo) remember(key, digest string, hashed bool) {
@@ -239,7 +306,7 @@ func (t Tree) Files(globs []string) ([]cache.File, error) {
 				return nil
 			}
 			seen[rel] = true
-			if ok, _ := p.Match(rel); !ok || (t.Tracked != nil && !t.Tracked[rel]) {
+			if ok, _ := p.Match(rel); !ok || (t.Tracked != nil && t.Tracked[rel] == "") {
 				return nil
 			}
 			f, err := t.file(rel)
@@ -268,7 +335,7 @@ func (t Tree) Paths(rels []string) ([]cache.File, error) {
 			continue
 		}
 		seen[rel] = true
-		if t.Tracked != nil && !t.Tracked[rel] {
+		if t.Tracked != nil && t.Tracked[rel] == "" {
 			continue
 		}
 		abs := filepath.Join(t.Root, filepath.FromSlash(rel))
@@ -317,13 +384,19 @@ func (t Tree) walk(rel string, visit func(rel string) error) error {
 			return fmt.Errorf("%w: %w", ErrUnhashable, err)
 		}
 		r = filepath.ToSlash(r)
+		parent := ""
+		if p != start {
+			parent = filepath.Dir(p)
+		}
 		if d.IsDir() {
 			if d.Name() == ".git" || r == ".shinsoku" || r == ".vtc" {
+				t.Memo.noteEntry(parent, p, d, false)
 				return filepath.SkipDir
 			}
-			t.Memo.note(p)
+			t.Memo.noteEntry(parent, p, d, true)
 			return nil
 		}
+		t.Memo.noteEntry(parent, p, d, false)
 		files = append(files, r)
 		return nil
 	})
@@ -340,7 +413,7 @@ func (t Tree) walk(rel string, visit func(rel string) error) error {
 }
 
 func (t Tree) file(rel string) (cache.File, error) {
-	key := fileKey{t.Root, rel}
+	key := fileKey{t.Root, rel, t.Tracked != nil}
 	if m := t.Memo; m != nil {
 		m.mu.Lock()
 		f, ok := m.files[key]
@@ -365,12 +438,20 @@ func (t Tree) readFile(rel string) (cache.File, error) {
 	if err != nil {
 		return cache.File{}, fmt.Errorf("%w: %w", ErrUnhashable, err)
 	}
+	if f, ok := t.head(rel); ok {
+		return f, nil
+	}
+	headLink := strings.HasPrefix(t.Tracked[rel], "120000 ")
+	if headLink && info.Mode()&iofs.ModeSymlink == 0 {
+		return cache.File{}, fmt.Errorf("%w: %s is a symlink in HEAD but not on disk, so the isolated worktree would not run what is here", ErrUnhashable, rel)
+	}
 	prefix := ""
 	if info.Mode()&iofs.ModeSymlink != 0 {
 		link, err := os.Readlink(abs)
 		if err != nil {
 			return cache.File{}, fmt.Errorf("%w: %w", ErrUnhashable, err)
 		}
+		link = filepath.ToSlash(link)
 		real, err := filepath.EvalSymlinks(abs)
 		if err != nil {
 			return cache.File{}, fmt.Errorf("%w: %w", ErrUnhashable, err)
@@ -378,8 +459,19 @@ func (t Tree) readFile(rel string) (cache.File, error) {
 		if !t.inside(real) {
 			return cache.File{}, fmt.Errorf("%w: %s links outside the project, to %s", ErrUnhashable, rel, link)
 		}
+		if headLink && !sameLink(t.Tracked[rel], link) {
+			return cache.File{}, fmt.Errorf("%w: %s links to %s, which is not its link in HEAD, so the isolated worktree would not run it", ErrUnhashable, rel, link)
+		}
 		if st, err := os.Stat(real); err == nil && st.IsDir() {
 			return cache.File{Path: rel, Digest: cache.Digest([]byte("symlink:" + link))}, nil
+		}
+		if t.Tracked != nil {
+			target := t.name(real)
+			id := t.Tracked[target]
+			if id == "" {
+				return cache.File{}, fmt.Errorf("%w: %s links to %s, which is not in HEAD, so the isolated worktree would not have it", ErrUnhashable, rel, target)
+			}
+			return cache.File{Path: rel, Digest: cache.Digest([]byte("symlink:" + link + "\n" + id))}, nil
 		}
 		prefix = "symlink:" + link + "\n"
 	}
@@ -390,8 +482,17 @@ func (t Tree) readFile(rel string) (cache.File, error) {
 	return cache.File{Path: rel, Digest: d}, nil
 }
 
+func sameLink(meta, link string) bool {
+	fields := strings.Fields(meta)
+	if len(fields) != 3 {
+		return false
+	}
+	id, ok := gitrepo.LinkObject(link, len(fields[2]))
+	return ok && id == fields[2]
+}
+
 func (t Tree) inside(p string) bool {
-	return within(t.Memo.real(t.Root), p)
+	return within(t.Memo.real(t.Root), p) || within(t.Root, p)
 }
 
 func within(root, p string) bool {
@@ -453,8 +554,13 @@ func (t Tree) Go(dir string, pkgs []golist.Package) ([]cache.File, []string, err
 			return nil
 		}
 		seen[rel] = true
-		if t.Tracked != nil && !t.Tracked[rel] {
-			return fmt.Errorf("%w: %s is not in HEAD, so the isolated worktree would not have it", ErrUnhashable, rel)
+		if t.Tracked != nil {
+			f, ok := t.head(rel)
+			if !ok {
+				return fmt.Errorf("%w: %s is not in HEAD, so the isolated worktree would not have it", ErrUnhashable, rel)
+			}
+			files = append(files, f)
+			return nil
 		}
 		d, err := t.Memo.digest(abs, "", nil)
 		if err != nil {

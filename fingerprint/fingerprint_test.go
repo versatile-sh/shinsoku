@@ -13,6 +13,7 @@ import (
 
 	"github.com/versatile-sh/shinsoku/core/cache"
 	"github.com/versatile-sh/shinsoku/fingerprint"
+	"github.com/versatile-sh/shinsoku/gitrepo"
 	"github.com/versatile-sh/shinsoku/golist"
 	"github.com/versatile-sh/shinsoku/port"
 )
@@ -71,7 +72,7 @@ func TestFilesRefuseWhatLeavesTheProject(t *testing.T) {
 	if _, err := tree.Files([]string{"in/**"}); !errors.Is(err, fingerprint.ErrUnhashable) || !strings.Contains(err.Error(), "links outside the project") {
 		t.Fatalf("symlink: %v", err)
 	}
-	if os.Getuid() == 0 {
+	if os.Getuid() == 0 || runtime.GOOS == "windows" {
 		return
 	}
 	if err := os.Chmod(filepath.Join(root, "in", "a.txt"), 0o000); err != nil {
@@ -85,13 +86,94 @@ func TestFilesRefuseWhatLeavesTheProject(t *testing.T) {
 func TestAnIsolatedStepSeesOnlyTrackedFiles(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, map[string]string{"src/a.go": "a", "src/gen.go": "generated, ignored"})
-	got, err := fingerprint.Tree{Root: root, Tracked: map[string]bool{"src/a.go": true}}.Files([]string{"src/**"})
+	got, err := fingerprint.Tree{Root: root, Tracked: map[string]string{"src/a.go": "100644 blob 1111"}}.Files([]string{"src/**"})
 	if err != nil || !slices.Equal(paths(got), []string{"src/a.go"}) {
 		t.Fatalf("%v %v", paths(got), err)
 	}
 	pkgs := []golist.Package{{ImportPath: "m/src", Dir: filepath.Join(root, "src"), GoFiles: []string{"a.go", "gen.go"}, Module: &golist.Module{Main: true}}}
-	if _, _, err := (fingerprint.Tree{Root: root, Tracked: map[string]bool{"src/a.go": true}}).Go("", pkgs); !errors.Is(err, fingerprint.ErrUnhashable) {
+	if _, _, err := (fingerprint.Tree{Root: root, Tracked: map[string]string{"src/a.go": "100644 blob 1111"}}).Go("", pkgs); !errors.Is(err, fingerprint.ErrUnhashable) {
 		t.Fatalf("an untracked Go file of an isolated step: %v", err)
+	}
+}
+
+func TestAnIsolatedStepKeysATrackedFileByItsHeadObjectNotItsBytes(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{"src/a.go": "a"})
+	digest := func(id string) string {
+		t.Helper()
+		got, err := fingerprint.Tree{Root: root, Tracked: map[string]string{"src/a.go": id}}.Files([]string{"src/**"})
+		if err != nil || len(got) != 1 {
+			t.Fatalf("%v %v", got, err)
+		}
+		return got[0].Digest
+	}
+	before := digest("100644 blob 1111")
+	write(t, root, map[string]string{"src/a.go": "b"})
+	if after := digest("100644 blob 1111"); after != before {
+		t.Fatal("an edit git did not see changed the key of an isolated step, which runs HEAD")
+	}
+	if digest("100644 blob 2222") == before || digest("100755 blob 1111") == before {
+		t.Fatal("a new HEAD object or mode kept the key of an isolated step")
+	}
+}
+
+func TestAnIsolatedStepKeysASymlinkByItsTextAndTheHeadObjectOfItsTarget(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	write(t, root, map[string]string{"fixtures/data.json": "1"})
+	write(t, outside, map[string]string{"cfg.json": "x"})
+	for link, target := range map[string]string{"a/data.json": filepath.FromSlash("../fixtures/data.json"), "b/cfg.json": filepath.Join(outside, "cfg.json")} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, filepath.FromSlash(link))), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(root, filepath.FromSlash(link))); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("this Windows account cannot make a symlink: %v", err)
+			}
+			t.Fatal(err)
+		}
+	}
+	key := func(tracked map[string]string, glob string) (string, error) {
+		t.Helper()
+		got, err := fingerprint.Tree{Root: root, Tracked: tracked}.Files([]string{glob})
+		if err != nil || len(got) != 1 {
+			return "", fmt.Errorf("%v: %w", got, err)
+		}
+		return got[0].Digest, nil
+	}
+	linkID, _ := gitrepo.LinkObject("../fixtures/data.json", 40)
+	head := map[string]string{"a/data.json": "120000 blob " + linkID, "b/cfg.json": "120000 blob 6666", "fixtures/data.json": "100644 blob 1111"}
+	before, err := key(head, "a/**")
+	if err != nil {
+		t.Fatal(err)
+	}
+	head["a/data.json"] = "120000 blob 5555"
+	if _, err := key(head, "a/**"); !errors.Is(err, fingerprint.ErrUnhashable) || !strings.Contains(err.Error(), "not its link in HEAD") {
+		t.Fatalf("a symlink whose link differs from HEAD: %v", err)
+	}
+	head["a/data.json"] = "120000 blob " + linkID
+	head["fixtures/data.json"] = "120000 blob " + linkID
+	if _, err := key(head, "fixtures/**"); !errors.Is(err, fingerprint.ErrUnhashable) || !strings.Contains(err.Error(), "not on disk") {
+		t.Fatalf("a symlink in HEAD that is a plain file on disk: %v", err)
+	}
+	head["fixtures/data.json"] = "100644 blob 1111"
+	head["a/data.json"] = "100644 blob 3333"
+	plain := t.TempDir()
+	write(t, plain, map[string]string{"a/data.json": "other"})
+	want, err := fingerprint.Tree{Root: plain, Tracked: map[string]string{"a/data.json": "100644 blob 3333"}}.Files([]string{"a/**"})
+	if got, gerr := key(head, "a/**"); err != nil || gerr != nil || len(want) != 1 || got != want[0].Digest {
+		t.Fatalf("a regular file in HEAD that is a symlink on disk keyed %s, want the HEAD key %v: %v %v", got, want, err, gerr)
+	}
+	head["a/data.json"] = "120000 blob " + linkID
+	head["fixtures/data.json"] = "100644 blob 2222"
+	if after, err := key(head, "a/**"); err != nil || after == before {
+		t.Fatalf("a committed edit of a symlink's target kept the key of an isolated step: %s %v", after, err)
+	}
+	delete(head, "fixtures/data.json")
+	if _, err := key(head, "a/**"); !errors.Is(err, fingerprint.ErrUnhashable) || !strings.Contains(err.Error(), "not in HEAD") {
+		t.Fatalf("a symlink to a file not in HEAD: %v", err)
+	}
+	if _, err := key(head, "b/**"); !errors.Is(err, fingerprint.ErrUnhashable) || !strings.Contains(err.Error(), "links outside the project") {
+		t.Fatalf("a symlink that leaves the project: %v", err)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -29,6 +30,9 @@ func TestADirectoryOutsideGitIsNotARepository(t *testing.T) {
 }
 
 func TestAHeadSpawnsAtMostFourGitProcesses(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the git shim is a shell script, which Windows does not run as git")
+	}
 	dir := committed(t, map[string]string{"a.go": "package a\n", "sub/b.go": "package b\n"})
 	real, err := exec.LookPath("git")
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -124,8 +125,11 @@ func TestTheExecutableBitAndSymlinksCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := treeOf(t, dir)
-	if before == exec || exec == link {
-		t.Fatalf("trees %q, %q, %q: a mode change and a new symlink must each change the tree", before, exec, link)
+	if runtime.GOOS != "windows" && before == exec {
+		t.Fatalf("trees %q, %q, %q: a mode change must change the tree where the file mode records an executable bit", before, exec, link)
+	}
+	if exec == link {
+		t.Fatalf("trees %q, %q: a new symlink must change the tree", exec, link)
 	}
 }
 
@@ -145,6 +149,9 @@ func TestASparseCheckoutStaysUnproven(t *testing.T) {
 }
 
 func TestAnUntrackedPathEndingInCRIsHashedByItsOwnName(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows file name cannot hold a carriage return")
+	}
 	dir := committed(t, map[string]string{"data": "same\n"})
 	write(t, dir, map[string]string{"data\r": "ok\n"})
 	before := treeOf(t, dir)
@@ -167,11 +174,13 @@ func TestAnUntrackedPathDifferingOnlyInCaseCountsUnderIgnorecase(t *testing.T) {
 func TestADirtyTreeHashesToTheTreeGitWouldWrite(t *testing.T) {
 	dir := committed(t, map[string]string{"a-b": "1\n", "a.txt": "2\n", "a/x": "3\n", "a0": "4\n", "run.sh": "echo\n"})
 	write(t, dir, map[string]string{"a/y": "5\n", "a-c/z": "6\n", "b.txt": "7\n", "a.txt": "8\n"})
-	if err := os.Chmod(filepath.Join(dir, "run.sh"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("a.txt", filepath.Join(dir, "a.link")); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(filepath.Join(dir, "run.sh"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("a.txt", filepath.Join(dir, "a.link")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("GIT_INDEX_FILE", filepath.Join(t.TempDir(), "index"))
 	git(t, dir, "add", "-A")
@@ -201,10 +210,7 @@ func TestASubmoduleSortsAsAPlainName(t *testing.T) {
 	git(t, dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "m")
 	git(t, dir, "commit", "-q", "-m", "submodule")
 	inner := treeOf(t, filepath.Join(dir, "m"))
-	top, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	top := filepath.Clean(git(t, dir, "rev-parse", "--path-format=absolute", "--show-toplevel"))
 	field := func(s string) string { return fmt.Sprintf("%d:%s", len(s), s) }
 	sum := sha256.Sum256([]byte(field(git(t, dir, "rev-parse", "HEAD^{tree}")) + field("nested "+inner+" "+filepath.Join(top, "m"))))
 	if got, want := treeOf(t, dir), "nested-"+hex.EncodeToString(sum[:]); got != want {
@@ -244,6 +250,9 @@ func TestAProjectInASubfolderSeesItsUntrackedAndIgnoredGoFiles(t *testing.T) {
 }
 
 func TestIgnoredNamesWithANewlineCannotForgeAnotherFileSet(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows file name cannot hold a newline")
+	}
 	blob := func(dir, content string) string {
 		path := filepath.Join(dir, "blob.tmp")
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
@@ -265,6 +274,9 @@ func TestIgnoredNamesWithANewlineCannotForgeAnotherFileSet(t *testing.T) {
 }
 
 func TestTheExecutableBitOfAnIgnoredGoFileCounts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows file mode records no executable bit")
+	}
 	dir := committed(t, map[string]string{".gitignore": "zz_*\n", "p/p.go": "package p\n", "p/zz_g.go": "package p\n"})
 	before := treeOf(t, dir)
 	if err := os.Chmod(filepath.Join(dir, "p", "zz_g.go"), 0o755); err != nil {
@@ -309,5 +321,19 @@ func TestATreeThatCannotBeHashedSaysWhy(t *testing.T) {
 	g, ok := gitrepo.Repo{}.Head(t.Context(), dir)
 	if !ok || g.Tree != "" || g.TreeError == "" {
 		t.Fatalf("Head = %+v, %v: a tree that cannot be hashed must leave Tree empty and say why in TreeError", g, ok)
+	}
+}
+
+func TestALinkObjectIsTheBlobIdGitGivesTheLinkTextInEachObjectFormat(t *testing.T) {
+	for digits, want := range map[int]string{
+		40: "f2ba8f84ab5c1bce84a7b441cb1959cfc7093b7f",
+		64: "c1cf6e465077930e88dc5136641d402f72a229ddd996f627d60e9639eaba35a6",
+	} {
+		if got, ok := gitrepo.LinkObject("abc", digits); !ok || got != want {
+			t.Fatalf("%d digits: %q %v, want %q", digits, got, ok, want)
+		}
+	}
+	if got, ok := gitrepo.LinkObject("abc", 12); ok {
+		t.Fatalf("an id of no object format gave %q", got)
 	}
 }

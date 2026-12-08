@@ -72,7 +72,11 @@ func TestAHitRestoresTheOutputsByteForByteAndReplaysTheLog(t *testing.T) {
 	if readFile(t, p.dir, "dist/a.js") != "built" || readFile(t, p.dir, "dist/sub/c.js") != "deep" {
 		t.Fatal("the outputs are not back")
 	}
-	if info, err := os.Stat(filepath.Join(p.dir, "dist", "a.js")); err != nil || info.Mode().Perm() != 0o755 {
+	executable := os.FileMode(0o755)
+	if runtime.GOOS == "windows" {
+		executable = 0o666
+	}
+	if info, err := os.Stat(filepath.Join(p.dir, "dist", "a.js")); err != nil || info.Mode().Perm() != executable {
 		t.Fatalf("mode: %v %v", info, err)
 	}
 	if _, err := os.Stat(filepath.Join(p.dir, "dist", "b.js")); !os.IsNotExist(err) {
@@ -252,6 +256,9 @@ func TestAHitRestoresAnOutputEditedToTheSameSize(t *testing.T) {
 }
 
 func TestAHitRestoresAnOutputWhoseModeChanged(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows file mode records no executable bit")
+	}
 	p := buildProject(t, nil)
 	trust(t, p)
 	if err := os.Chmod(filepath.Join(p.dir, "dist", "a.js"), 0o644); err != nil {
@@ -289,18 +296,32 @@ func TestAServedRunDoesNotRehashTheInputsOfEveryStepThatNeedsAnother(t *testing.
 	for i := range 150 {
 		files[fmt.Sprintf("src/d%d/f%d.txt", i%10, i)] = strings.Repeat("x", 64)
 	}
+	written := time.Now()
 	p := newCacheProject(t, yml.String(), files)
 	trust(t, p)
 	p.commit(3)
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	_, rep := p.run(t)
+	age := time.Since(written)
+	root, err := os.Stat(p.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootAge := time.Since(root.ModTime())
+	r, rep := p.run(t)
 	runtime.ReadMemStats(&after)
 	if byID(rep)["use23"].Cache.Decision != schema.CacheServed {
 		t.Fatalf("%+v", byID(rep)["use23"].Cache)
 	}
-	if got := after.TotalAlloc - before.TotalAlloc; got > 12<<20 {
+	got := after.TotalAlloc - before.TotalAlloc
+	t.Logf("served run: %d bytes, %d allocations, inputs written %s and the project folder last changed %s before it, keys planned again: %v, %d environment bytes", got, after.Mallocs-before.Mallocs, age, rootAge, strings.Contains(r.stdout+r.stderr, "so they are planned again"), len(strings.Join(p.env.Environ, "")))
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	p.run(t)
+	runtime.ReadMemStats(&after)
+	t.Logf("next served run, %s after the inputs were written: %d bytes", time.Since(written), after.TotalAlloc-before.TotalAlloc)
+	if got > 12<<20 {
 		t.Fatalf("a served run allocated %d bytes", got)
 	}
 }
