@@ -95,6 +95,7 @@ var commands = []command{
 	watchCommand,
 	pruneCommand,
 	daemonCommand,
+	genCommand,
 	microfrontendsCommand,
 }
 
