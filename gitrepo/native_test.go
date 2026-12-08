@@ -337,6 +337,23 @@ func TestADecomposedTrackedNameReadsClean(t *testing.T) {
 	}
 }
 
+func TestAnUntrackedDecomposedNameAgreesWithGit(t *testing.T) {
+	for name, tracked := range map[string]map[string]string{
+		"untracked": {"a.go": "package a\n"},
+		"ignored":   {"a.go": "package a\n", ".gitignore": "*.txt\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := repo(t, tracked)
+			putFiles(t, dir, map[string]string{"cafe\u0301.txt": "x\n"})
+			agree(t, dir, !precomposedNames)
+			got, ok := (Repo{Now: time.Now, Environ: os.Environ()}).Head(t.Context(), dir)
+			if !ok || (name == "untracked" && !got.Dirty) {
+				t.Fatalf("an %s file named in decomposed form reads %+v, ok %v", name, got, ok)
+			}
+		})
+	}
+}
+
 func TestTheInProcessReadAgreesWithGitOnRandomTreesAndIgnoreRules(t *testing.T) {
 	names := []string{"a", "b", "ab", "c.go", "x", "aa.go", ".h", "b c", "go.mod", "z_test.go", "]", "1_", "a ", "A"}
 	atoms := []string{"*", "?", "**", "a", "b", "ab", ".go", "[ab]", "[!a]", "[a-c]", "x", "c", "\\a", "*a*", "a*", "[[:alpha:]]", "[]a]", "[^b]", "[[:digit:]_]", "*.go ", "\\ "}
