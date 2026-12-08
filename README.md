@@ -261,7 +261,7 @@ With `--docker`, the layout is the one `turbo prune --docker` writes, so a Docke
 
 | Path | Holds |
 |---|---|
-| `out/json/` | The root `package.json`, each kept package's `package.json`, `pnpm-workspace.yaml`, `.npmrc`, `.yarnrc.yml`, `bunfig.toml`, `.yarn/plugins`, `.yarn/releases`, `.yarn/patches`, the patch files `patchedDependencies` names, and the pruned lockfile: everything the install reads. |
+| `out/json/` | The root `package.json`, each kept package's `package.json`, `pnpm-workspace.yaml`, `.npmrc`, `.yarnrc.yml`, `bunfig.toml`, `.yarn/plugins`, `.yarn/releases`, `.yarn/patches`, the patch files the kept packages use, and the pruned lockfile: everything the install reads. |
 | `out/full/` | The root `package.json`, the workspace files above, `.gitignore`, `.gitattributes`, the shinsoku or `turbo.json` configuration and the whole directory of each kept package. |
 | `out/<lockfile>` | The pruned lockfile, and `pnpm-workspace.yaml` for pnpm. |
 
@@ -276,9 +276,10 @@ RUN pnpm --filter web build
 - `--use-gitignore` (default true) skips the files git ignores inside a kept package; `node_modules` and `.git` are always skipped. Outside a git repository nothing is skipped.
 - `--filter` chooses the packages to prune instead of, or as well as, the names.
 - The root `package.json` and `pnpm-workspace.yaml` keep their globs: a directory left out simply matches nothing.
-- A missing lockfile, an unknown package or an `--out-dir` that is not empty exits with the fix.
+- Patches survive the prune. yarn 2 and later keep a `patch:` entry and the entry it patches, including a patch applied through the root `resolutions`. pnpm keeps in `patchedDependencies` only the patches of kept packages, drops the others from the lockfile, the root `package.json` and `pnpm-workspace.yaml`, and copies only the patch files it keeps.
+- A missing lockfile, a missing patch file the pruned lockfile names, an unknown package or an `--out-dir` that is not empty exits with the fix. In a root with no `go.mod` or `go.work`, a name no workspace package has exits 2 instead of falling through to the Go prune.
 
-Checked in CI (`.github/workflows/prune.yml`, `go test -tags prunediff ./prune/`): for each package manager the pruned `json/` installs with `npm ci`, `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`, `yarn install --immutable` and `bun install --frozen-lockfile`, the target runs after `full/` is copied over it, and the file tree of `out/` equals the one `turbo prune web --docker` (Turborepo 2.11.14) writes for the same fixture, with and without `--production`.
+Checked in CI (`.github/workflows/prune.yml`, `go test -tags prunediff ./prune/`): for each package manager the pruned `json/` installs with `npm ci`, `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`, `yarn install --immutable` and `bun install --frozen-lockfile`, the target runs after `full/` is copied over it, and the file tree of `out/` equals the one `turbo prune web --docker` (Turborepo 2.11.14) writes for the same fixture, with and without `--production`. A second test patches `ms` (kept) and `is-number` (left out) with `pnpm patch` and `pnpm patch-commit`, and `ms` with `yarn patch` and `yarn patch-commit -s`; the pruned `json/` installs frozen and `packages/b` loads the patched `ms`.
 
 <a id="filter"></a>
 

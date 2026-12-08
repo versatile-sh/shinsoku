@@ -1,0 +1,8 @@
+{
+  "name": "tool",
+  "version": "1.0.0",
+  "main": "index.js",
+  "devDependencies": {
+    "semver": "7.6.3"
+  }
+}

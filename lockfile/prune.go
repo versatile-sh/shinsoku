@@ -16,12 +16,14 @@ import (
 // ErrNoLockfile reports a workspace root that holds no lockfile of its package manager.
 var ErrNoLockfile = errors.New("no lockfile")
 
-// Pruned is a lockfile cut down to part of a workspace: its file name at the root, its bytes, and the package.json
-// of each kept package (by directory) that had to drop a reference to a workspace package left out.
+// Pruned is a lockfile cut down to part of a workspace: its name, its bytes, the rewritten package.json of kept packages
+// (by directory) and root files (by path), and for pnpm the patch files the kept packages still use.
 type Pruned struct {
 	Name      string
 	Data      []byte
 	Manifests map[string][]byte
+	Root      map[string][]byte
+	Patches   []string
 }
 
 type selection struct {
@@ -52,11 +54,18 @@ func Prune(fsys iofs.FS, manager string, w port.Workspace, keep []string) (Prune
 		return Pruned{}, err
 	}
 	var out []byte
+	root := map[string][]byte{}
+	var patches []string
 	switch format {
 	case kindNPM:
 		out, err = pruneNPM(data, s)
 	case kindPNPM:
-		out, err = prunePNPM(data, s)
+		var p pnpmPatches
+		out, p, err = prunePNPM(data, s, patchUsed(g, s))
+		if err == nil {
+			patches = p.kept
+			err = dropPNPMPatches(fsys, p.dropped, root)
+		}
 	case kindYarn:
 		out, err = pruneYarn(data, s, false)
 	case kindBerry:
@@ -71,7 +80,77 @@ func Prune(fsys iofs.FS, manager string, w port.Workspace, keep []string) (Prune
 	if err != nil {
 		return Pruned{}, err
 	}
-	return Pruned{Name: lockName(format), Data: out, Manifests: manifests}, nil
+	return Pruned{Name: lockName(format), Data: out, Manifests: manifests, Root: root, Patches: patches}, nil
+}
+
+func patchUsed(g *parsed, s selection) func(key string) bool {
+	return func(key string) bool {
+		name, spec := splitNameVersion(unquoteScalar(key))
+		for k := range s.keys {
+			e := g.entries[k]
+			if e.name == name && (spec == "" || e.version == spec || satisfies(e.version, spec)) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+func dropPNPMPatches(fsys iofs.FS, dropped map[string]bool, root map[string][]byte) error {
+	if len(dropped) == 0 {
+		return nil
+	}
+	if data, err := iofs.ReadFile(fsys, "package.json"); err == nil {
+		edited, changed, err := dropNestedJSON(data, []string{"pnpm", "patchedDependencies"}, dropped)
+		if err != nil {
+			return fmt.Errorf("package.json: %w", err)
+		}
+		if changed {
+			root["package.json"] = append(edited, '\n')
+		}
+	}
+	data, err := iofs.ReadFile(fsys, pnpmWorkspaceFile)
+	if errors.Is(err, iofs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", pnpmWorkspaceFile, err)
+	}
+	head, kids, tail := segment(splitLines(data), func(ln string) bool { return lineIndent(ln) == 0 && !strings.HasPrefix(ln, "#") })
+	changed := false
+	var kept []kid
+	for _, k := range kids {
+		if k.key == "patchedDependencies" {
+			pre, entries, rest := segment(k.body[1:], func(ln string) bool { return lineIndent(ln) == 2 })
+			var use []kid
+			for _, e := range entries {
+				if dropped[e.key] {
+					changed = true
+					continue
+				}
+				use = append(use, e)
+			}
+			if len(use) == 0 {
+				continue
+			}
+			var b strings.Builder
+			writeLines(&b, k.body[:1])
+			writeLines(&b, pre)
+			emitKids(&b, entries, use)
+			writeLines(&b, rest)
+			k.body = splitLines([]byte(b.String()))
+		}
+		kept = append(kept, k)
+	}
+	if !changed {
+		return nil
+	}
+	var b strings.Builder
+	writeLines(&b, head)
+	emitKids(&b, kids, kept)
+	writeLines(&b, tail)
+	root[pnpmWorkspaceFile] = []byte(b.String())
+	return nil
 }
 
 func selectFor(fsys iofs.FS, g *parsed, w port.Workspace, keep []string) (selection, error) {

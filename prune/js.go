@@ -12,8 +12,6 @@ import (
 	"slices"
 	"strings"
 
-	"go.yaml.in/yaml/v3"
-
 	"github.com/versatile-sh/shinsoku/lockfile"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/workspace"
@@ -82,7 +80,7 @@ func PruneJS(o JSOptions) (JSResult, error) {
 	if err != nil {
 		return JSResult{}, err
 	}
-	full, manifests, err := jsFiles(src.FS(), o, w, keep)
+	full, manifests, err := jsFiles(src.FS(), o, w, keep, pruned)
 	if err != nil {
 		return JSResult{}, err
 	}
@@ -90,13 +88,16 @@ func PruneJS(o JSOptions) (JSResult, error) {
 		rel := path.Join(dir, "package.json")
 		full[rel], manifests[rel] = data, data
 	}
+	for rel, data := range pruned.Root {
+		full[rel], manifests[rel] = data, data
+	}
 	res := JSResult{Packages: keep, Lockfile: pruned.Name, Full: slices.Sorted(maps.Keys(full)), JSON: slices.Sorted(maps.Keys(manifests))}
 	if err := os.Mkdir(o.Out, 0o750); err != nil && !errors.Is(err, iofs.ErrExist) {
 		return JSResult{}, err
 	}
 	top := map[string][]byte{pruned.Name: pruned.Data}
-	if _, ok := full[pnpmWorkspace]; ok {
-		top[pnpmWorkspace] = nil
+	if data, ok := full[pnpmWorkspace]; ok {
+		top[pnpmWorkspace] = data
 	}
 	if !o.Docker {
 		maps.Copy(full, top)
@@ -181,7 +182,7 @@ func readJSON(fsys iofs.FS, rel string, v any) error {
 	return nil
 }
 
-func jsFiles(fsys iofs.FS, o JSOptions, w port.Workspace, keep []string) (map[string][]byte, map[string][]byte, error) {
+func jsFiles(fsys iofs.FS, o JSOptions, w port.Workspace, keep []string, pruned lockfile.Pruned) (map[string][]byte, map[string][]byte, error) {
 	out, err := filepath.Rel(o.Root, o.Out)
 	if err != nil {
 		return nil, nil, err
@@ -230,7 +231,7 @@ func jsFiles(fsys iofs.FS, o JSOptions, w port.Workspace, keep []string) (map[st
 	for _, rel := range found {
 		full[rel] = nil
 	}
-	install, err := installSet(fsys)
+	install, err := installSet(fsys, w.Manager, pruned.Patches)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -245,7 +246,7 @@ func jsFiles(fsys iofs.FS, o JSOptions, w port.Workspace, keep []string) (map[st
 	return full, manifests, nil
 }
 
-func installSet(fsys iofs.FS) ([]string, error) {
+func installSet(fsys iofs.FS, manager string, pnpmPatches []string) ([]string, error) {
 	var out []string
 	for _, rel := range append(slices.Clone(installFiles), pnpmWorkspace) {
 		if isFile(fsys, rel) {
@@ -269,6 +270,18 @@ func installSet(fsys iofs.FS) ([]string, error) {
 			return nil, err
 		}
 	}
+	if manager == workspace.PNPM {
+		patches, err := cleanPatches(pnpmPatches)
+		if err != nil {
+			return nil, err
+		}
+		for _, rel := range patches {
+			if !isFile(fsys, rel) {
+				return nil, fmt.Errorf("%w: the lockfile names the patch %s and it is missing (fix: restore it, or run pnpm patch-commit again)", ErrInvalid, rel)
+			}
+		}
+		return append(out, patches...), nil
+	}
 	patches, err := patchFiles(fsys)
 	if err != nil {
 		return nil, err
@@ -284,23 +297,14 @@ func installSet(fsys iofs.FS) ([]string, error) {
 func patchFiles(fsys iofs.FS) ([]string, error) {
 	var root struct {
 		Patched map[string]string `json:"patchedDependencies"`
-		PNPM    struct {
-			Patched map[string]string `json:"patchedDependencies"`
-		} `json:"pnpm"`
 	}
 	if err := readJSON(fsys, "package.json", &root); err != nil {
 		return nil, err
 	}
-	paths := slices.Concat(slices.Collect(maps.Values(root.Patched)), slices.Collect(maps.Values(root.PNPM.Patched)))
-	if data, err := iofs.ReadFile(fsys, pnpmWorkspace); err == nil {
-		var ws struct {
-			Patched map[string]string `yaml:"patchedDependencies"`
-		}
-		if err := yaml.Unmarshal(data, &ws); err != nil {
-			return nil, fmt.Errorf("%s: %w", pnpmWorkspace, err)
-		}
-		paths = append(paths, slices.Collect(maps.Values(ws.Patched))...)
-	}
+	return cleanPatches(slices.Collect(maps.Values(root.Patched)))
+}
+
+func cleanPatches(paths []string) ([]string, error) {
 	var out []string
 	for _, p := range paths {
 		p = path.Clean(filepath.ToSlash(p))

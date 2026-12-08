@@ -71,7 +71,13 @@ func inlineEmpty(line string) string {
 	return trimmed + " {}" + line[len(trimmed):]
 }
 
-func prunePNPM(data []byte, s selection) ([]byte, error) {
+type pnpmPatches struct {
+	kept    []string
+	dropped map[string]bool
+}
+
+func prunePNPM(data []byte, s selection, patchUsed func(key string) bool) ([]byte, pnpmPatches, error) {
+	patches := pnpmPatches{dropped: map[string]bool{}}
 	bases := map[string]bool{}
 	for k := range s.keys {
 		bases[k] = true
@@ -89,7 +95,7 @@ func prunePNPM(data []byte, s selection) ([]byte, error) {
 		head, section := lines[i], lines[i+1:j]
 		i = j
 		name := lineKey(head)
-		if lineIndent(head) != 0 || (name != "importers" && name != "packages" && name != "snapshots") {
+		if lineIndent(head) != 0 || (name != "importers" && name != "packages" && name != "snapshots" && name != "patchedDependencies") {
 			b.WriteString(head)
 			writeLines(&b, section)
 			continue
@@ -99,6 +105,14 @@ func prunePNPM(data []byte, s selection) ([]byte, error) {
 		for _, k := range kids {
 			key := strings.TrimPrefix(k.key, "/")
 			switch name {
+			case "patchedDependencies":
+				if !patchUsed(k.key) {
+					patches.dropped[k.key] = true
+					continue
+				}
+				if p := pnpmPatchPath(k.body); p != "" {
+					patches.kept = append(patches.kept, p)
+				}
 			case "importers":
 				if !s.dirs[k.key] {
 					continue
@@ -121,6 +135,9 @@ func prunePNPM(data []byte, s selection) ([]byte, error) {
 			kept = append(kept, k)
 		}
 		if len(kids) > 0 && len(kept) == 0 {
+			if name == "patchedDependencies" {
+				continue
+			}
 			head = inlineEmpty(head)
 		}
 		b.WriteString(head)
@@ -128,7 +145,25 @@ func prunePNPM(data []byte, s selection) ([]byte, error) {
 		emitKids(&b, kids, kept)
 		writeLines(&b, tail)
 	}
-	return []byte(b.String()), nil
+	return []byte(b.String()), patches, nil
+}
+
+func pnpmPatchPath(body []string) string {
+	if len(body) == 1 {
+		_, v, _ := splitYAMLKey(strings.TrimSpace(body[0]))
+		if flow, err := parseFlowMap(v); err == nil {
+			p, _ := flow.get("path")
+			return p.s
+		}
+		return unquoteScalar(v)
+	}
+	for _, ln := range body[1:] {
+		if lineKey(ln) == "path" {
+			_, v, _ := splitYAMLKey(strings.TrimSpace(ln))
+			return unquoteScalar(v)
+		}
+	}
+	return ""
 }
 
 func pruneBun(data []byte, s selection) ([]byte, error) {

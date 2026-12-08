@@ -114,6 +114,50 @@ func dropJSONDeps(data []byte, names map[string]bool) ([]byte, bool, error) {
 	return edited, true, err
 }
 
+func dropNestedJSON(data []byte, at []string, names map[string]bool) ([]byte, bool, error) {
+	ms, err := members(data)
+	if err != nil {
+		return nil, false, err
+	}
+	changed := false
+	for i, m := range ms {
+		if m.key != at[0] {
+			continue
+		}
+		var raw []byte
+		var sub bool
+		if len(at) > 1 {
+			raw, sub, err = dropNestedJSON(m.raw, at[1:], names)
+		} else {
+			raw, sub, err = dropKeys(m.raw, names)
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		if sub {
+			ms[i].raw, changed = raw, true
+		}
+	}
+	if !changed {
+		return data, false, nil
+	}
+	out, err := indentObject(ms)
+	return out, true, err
+}
+
+func dropKeys(raw []byte, names map[string]bool) ([]byte, bool, error) {
+	ms, err := members(raw)
+	if err != nil {
+		return nil, false, err
+	}
+	kept := slices.DeleteFunc(ms, func(m member) bool { return names[m.key] })
+	if len(kept) == len(ms) {
+		return raw, false, nil
+	}
+	out, err := compactObject(kept)
+	return out, true, err
+}
+
 func pruneNPM(data []byte, s selection) ([]byte, error) {
 	top, err := members(data)
 	if err != nil {

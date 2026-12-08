@@ -19,16 +19,17 @@ import (
 )
 
 const (
-	npmLock   = "package-lock.json"
-	pnpmLock  = "pnpm-lock.yaml"
-	yarnLock  = "yarn.lock"
-	bunLock   = "bun.lock"
-	bunLockB  = "bun.lockb"
-	kindNPM   = "npm"
-	kindPNPM  = "pnpm"
-	kindYarn  = "yarn"
-	kindBerry = "berry"
-	kindBun   = "bun"
+	npmLock           = "package-lock.json"
+	pnpmLock          = "pnpm-lock.yaml"
+	yarnLock          = "yarn.lock"
+	bunLock           = "bun.lock"
+	bunLockB          = "bun.lockb"
+	pnpmWorkspaceFile = "pnpm-workspace.yaml"
+	kindNPM           = "npm"
+	kindPNPM          = "pnpm"
+	kindYarn          = "yarn"
+	kindBerry         = "berry"
+	kindBun           = "bun"
 )
 
 type lockDep struct {

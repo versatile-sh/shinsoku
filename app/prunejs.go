@@ -41,12 +41,15 @@ func jsTargets(ctx context.Context, env Env, gate func() (port.Gate, error), pat
 			named++
 		}
 	}
+	goRoot := exists(filepath.Join(env.Dir, "go.mod")) || exists(filepath.Join(env.Dir, "go.work"))
 	switch {
 	case named > 0 && named < len(patterns):
 		return false, nil, badUsage("prune takes either workspace package names or Go package patterns, not both (fix: run prune once for each)")
+	case named == 0 && len(patterns) > 0 && !goRoot && !slices.ContainsFunc(patterns, goPattern):
+		return false, nil, badUsage(fmt.Sprintf("no workspace package is named %s (fix: name a package that shinsoku ls --packages lists)", strings.Join(patterns, ", ")))
 	case named == 0 && len(patterns) > 0:
 		return false, nil, nil
-	case len(patterns) == 0 && (exists(filepath.Join(env.Dir, "go.mod")) || exists(filepath.Join(env.Dir, "go.work"))):
+	case len(patterns) == 0 && goRoot:
 		return false, nil, nil
 	}
 	targets := slices.Clone(patterns)

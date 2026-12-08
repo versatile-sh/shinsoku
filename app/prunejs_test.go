@@ -40,6 +40,11 @@ func TestPruneOfWorkspacePackagesWritesTheDockerLayout(t *testing.T) {
 	if mixed.code != app.ExitUsage || !strings.Contains(mixed.stderr, "not both") {
 		t.Fatalf("names and Go patterns: %d\n%s", mixed.code, mixed.stderr)
 	}
+
+	typo := cli(t, env, "prune", "wbe", "--out-dir", "typo")
+	if typo.code != app.ExitUsage || !strings.Contains(typo.stderr, "wbe") || !strings.Contains(typo.stderr, "fix:") {
+		t.Fatalf("prune of a name no package has: %d\n%s", typo.code, typo.stderr)
+	}
 }
 
 func TestPruneProductionRefusesGoPackages(t *testing.T) {

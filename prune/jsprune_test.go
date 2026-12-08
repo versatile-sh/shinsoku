@@ -166,3 +166,47 @@ func TestPruneJSRefusesWhatItCannotPrune(t *testing.T) {
 		})
 	}
 }
+
+func TestPruneJSCopiesOnlyThePatchesTheKeptPackagesUse(t *testing.T) {
+	for _, c := range []struct {
+		fixture, lock, patch, dropped string
+	}{
+		{"pnpm-patched", "pnpm-lock.yaml", "patches/ms@2.1.3.patch", "patches/is-number@7.0.0.patch"},
+		{"berry-patched", "yarn.lock", ".yarn/patches/ms-npm-2.1.3-0a1b2c3d4e.patch", ""},
+	} {
+		t.Run(c.fixture, func(t *testing.T) {
+			root := jsFixture(t, c.fixture)
+			out := filepath.Join(t.TempDir(), "out")
+			if _, err := prune.PruneJS(prune.JSOptions{Root: root, Out: out, Targets: []string{"web"}, Docker: true}); err != nil {
+				t.Fatal(err)
+			}
+			got := files(t, out)
+			for _, want := range []string{"json/" + c.patch, "full/" + c.patch} {
+				if !slices.Contains(got, want) {
+					t.Errorf("out lacks %s: %v", want, got)
+				}
+			}
+			if c.dropped != "" && (slices.Contains(got, "json/"+c.dropped) || slices.Contains(got, "full/"+c.dropped)) {
+				t.Errorf("out holds the patch of a dropped package: %v", got)
+			}
+			lock, err := os.ReadFile(filepath.Join(out, c.lock))
+			if err != nil || !strings.Contains(string(lock), "patches/ms") || strings.Contains(string(lock), "is-number") {
+				t.Fatalf("pruned lockfile (%v):\n%s", err, lock)
+			}
+		})
+	}
+}
+
+func TestPruneJSRefusesAMissingPatchFile(t *testing.T) {
+	root := jsFixture(t, "pnpm-patched")
+	if err := os.Remove(filepath.Join(root, "patches", "ms@2.1.3.patch")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := prune.PruneJS(prune.JSOptions{Root: root, Out: filepath.Join(t.TempDir(), "out"), Targets: []string{"web"}, Docker: true})
+	if !errors.Is(err, prune.ErrInvalid) || !strings.Contains(err.Error(), "patches/ms@2.1.3.patch") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := prune.PruneJS(prune.JSOptions{Root: root, Out: filepath.Join(t.TempDir(), "admin"), Targets: []string{"admin"}, Docker: true}); err == nil {
+		t.Fatal("admin uses the missing ms patch too")
+	}
+}

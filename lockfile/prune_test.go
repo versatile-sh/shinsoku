@@ -6,6 +6,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -156,5 +157,42 @@ func TestPruneWithoutALockfileNamesTheFix(t *testing.T) {
 	}
 	if _, err := lockfile.Prune(os.DirFS(dir), w.Manager, w, []string{"nope"}); err == nil || !strings.Contains(err.Error(), "nope") {
 		t.Fatalf("unknown package: %v", err)
+	}
+}
+
+func TestBerryPatchFromRootResolutionsStaysInThePrunedLockfile(t *testing.T) {
+	dir, w := pruneFixture(t, "berry-patched")
+	text := string(prune(t, dir, w, webClosure).Data)
+	for _, want := range []string{"\"ms@npm:2.1.3\":\n", "\"ms@patch:ms@npm%3A2.1.3#~/.yarn/patches/ms-npm-2.1.3-0a1b2c3d4e.patch\":\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("pruned berry lockfile lost %q:\n%s", want, text)
+		}
+	}
+	before := closures(t, dir)
+	after := replaceToken(t, dir, "feedfacefeedfacefeedfacefeedface")
+	if after["b"] == before["b"] || after["admin"] != before["admin"] {
+		t.Fatalf("changing the patch checksum: before %v after %v", before, after)
+	}
+}
+
+func TestPNPMPrunesThePatchesOfDroppedPackages(t *testing.T) {
+	dir, w := pruneFixture(t, "pnpm-patched")
+	all := prune(t, dir, w, names(w))
+	if len(all.Root) != 0 || !slices.Equal(slices.Sorted(slices.Values(all.Patches)), []string{"patches/is-number@7.0.0.patch", "patches/ms@2.1.3.patch"}) {
+		t.Fatalf("every package kept: root %v patches %v", all.Root, all.Patches)
+	}
+	got := prune(t, dir, w, webClosure)
+	text := string(got.Data)
+	if strings.Contains(text, "is-number") || !strings.Contains(text, "patchedDependencies:\n  ms@2.1.3:\n    hash: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    path: patches/ms@2.1.3.patch\n") {
+		t.Errorf("pruned pnpm lockfile patches:\n%s", text)
+	}
+	if !slices.Equal(got.Patches, []string{"patches/ms@2.1.3.patch"}) {
+		t.Errorf("patches = %v", got.Patches)
+	}
+	for _, file := range []string{"package.json", "pnpm-workspace.yaml"} {
+		body := string(got.Root[file])
+		if strings.Contains(body, "is-number") || !strings.Contains(body, "patches/ms@2.1.3.patch") {
+			t.Errorf("%s:\n%s", file, body)
+		}
 	}
 }

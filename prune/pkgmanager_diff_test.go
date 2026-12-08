@@ -4,6 +4,7 @@ package prune_test
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -50,15 +51,106 @@ func TestPrunedWorkspaceInstallsFrozenAndMatchesTurborepo(t *testing.T) {
 				if got, want := tree(t, ours), tree(t, filepath.Join(src, "out")); !slices.Equal(got, want) {
 					t.Errorf("out/ differs from turbo prune:\n shinsoku %v\n turbo    %v", got, want)
 				}
-				json := filepath.Join(ours, prune.JSONDir)
-				spawn(t, json, installs[name])
-				layer(t, filepath.Join(ours, prune.FullDir), json)
-				if got := spawn(t, json, []string{"node", "apps/web/index.js"}); strings.TrimSpace(got) != "abdcd" {
+				dir := filepath.Join(ours, prune.JSONDir)
+				spawn(t, dir, installs[name])
+				layer(t, filepath.Join(ours, prune.FullDir), dir)
+				if got := spawn(t, dir, []string{"node", "apps/web/index.js"}); strings.TrimSpace(got) != "abdcd" {
 					t.Errorf("apps/web printed %q", got)
 				}
 			})
 		}
 	}
+}
+
+type patchStep struct {
+	argv []string
+	edit string
+	json bool
+}
+
+var (
+	berry    = []string{"npx", "-y", "corepack@0.37.0", "yarn"}
+	mutable  = []string{"env", "YARN_ENABLE_IMMUTABLE_INSTALLS=false"}
+	unfrozen = []string{"env", "npm_config_frozen_lockfile=false"}
+)
+
+var patchSteps = map[string][]patchStep{
+	"pnpm": {
+		{argv: []string{"pnpm", "install", "--frozen-lockfile", "--ignore-scripts"}},
+		{argv: []string{"pnpm", "patch", "ms@2.1.3", "--edit-dir", "{ms}"}, edit: "ms"},
+		{argv: slices.Concat(unfrozen, []string{"pnpm", "patch-commit", "{ms}"})},
+		{argv: []string{"pnpm", "patch", "is-number@7.0.0", "--edit-dir", "{is-number}"}, edit: "is-number"},
+		{argv: slices.Concat(unfrozen, []string{"pnpm", "patch-commit", "{is-number}"})},
+		{argv: []string{"pnpm", "install", "--no-frozen-lockfile", "--ignore-scripts"}},
+	},
+	"berry": {
+		{argv: slices.Concat(berry, []string{"install", "--immutable", "--mode=skip-build"})},
+		{argv: slices.Concat(berry, []string{"patch", "ms@npm:2.1.3", "--json"}), edit: "ms", json: true},
+		{argv: slices.Concat(mutable, berry, []string{"patch-commit", "-s", "{ms}"})},
+		{argv: slices.Concat(mutable, berry, []string{"install", "--no-immutable", "--mode=skip-build"})},
+	},
+}
+
+func TestPrunedPatchedWorkspaceInstallsFrozenWithThePatch(t *testing.T) {
+	for _, name := range []string{"pnpm", "berry"} {
+		t.Run(name, func(t *testing.T) {
+			src := copyFixture(t, name)
+			edit := t.TempDir()
+			dirs := map[string]string{"ms": filepath.Join(edit, "ms"), "is-number": filepath.Join(edit, "is-number")}
+			for _, step := range patchSteps[name] {
+				argv := make([]string, len(step.argv))
+				for i, a := range step.argv {
+					for pkg, dir := range dirs {
+						a = strings.ReplaceAll(a, "{"+pkg+"}", dir)
+					}
+					argv[i] = a
+				}
+				got := spawn(t, src, argv)
+				if step.json {
+					var out struct {
+						Path string `json:"path"`
+					}
+					if err := json.Unmarshal([]byte(lastLine(got)), &out); err != nil || out.Path == "" {
+						t.Fatalf("yarn patch --json printed %q: %v", got, err)
+					}
+					dirs[step.edit] = out.Path
+				}
+				if step.edit != "" {
+					markPatched(t, filepath.Join(dirs[step.edit], "index.js"))
+				}
+			}
+			out := filepath.Join(t.TempDir(), "out")
+			if _, err := prune.PruneJS(prune.JSOptions{Root: src, Out: out, Targets: []string{"web"}, Docker: true}); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(out, prune.JSONDir)
+			spawn(t, dir, installs[name])
+			layer(t, filepath.Join(out, prune.FullDir), dir)
+			if got := spawn(t, dir, []string{"node", "apps/web/index.js"}); strings.TrimSpace(got) != "abdcd" {
+				t.Errorf("apps/web printed %q", got)
+			}
+			probe := "process.stdout.write(String(require(require.resolve('ms', {paths: ['packages/b']})).patched))"
+			if got := spawn(t, dir, []string{"node", "-e", probe}); got != "yes" {
+				t.Errorf("packages/b loads an unpatched ms: %q", got)
+			}
+		})
+	}
+}
+
+func markPatched(t *testing.T, file string) {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, append(data, "\nmodule.exports.patched = 'yes';\n"...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return lines[len(lines)-1]
 }
 
 func copyFixture(t *testing.T, name string) string {
