@@ -284,7 +284,7 @@ func walk(ctx context.Context, top, prefix string, f format, st listing, snap *s
 			continue
 		}
 		full := filepath.Join(top, p)
-		fi, err := os.Lstat(full)
+		fi, err := snap.lstat(p, full)
 		if err == nil && !fi.IsDir() {
 			leaves[p] = true
 		}
@@ -631,6 +631,15 @@ func (s snapshot) listing() (listing, error) {
 		return s.native.list, nil
 	}
 	return parseStatus(s.status.out, s.status.err)
+}
+
+func (s *snapshot) lstat(p, full string) (os.FileInfo, error) {
+	if s != nil && s.native != nil {
+		if k, ok := s.native.known[p]; ok && k.info != nil {
+			return k.info, nil
+		}
+	}
+	return os.Lstat(full)
 }
 
 func (s *snapshot) knownSHA(p string, f format, fi os.FileInfo) []byte {

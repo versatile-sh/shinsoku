@@ -62,59 +62,99 @@ type Standing struct {
 // Standings reads the checks of gate in ledger order. An agreement extends the streak once per step definition and tree, and
 // only on a tree other than the entry's; a miss resets it; a new definition starts it over; the rest leave it.
 func Standings(checks []schema.CacheCheck, gate string) []Standing {
-	var order []string
-	by := map[string]*Standing{}
-	counted := map[string]bool{}
+	f := NewFold()
 	for _, c := range checks {
-		if c.Gate != gate {
-			continue
-		}
-		st := by[c.Step]
-		if st == nil {
-			st = &Standing{ID: c.Step}
-			by[c.Step] = st
-			order = append(order, c.Step)
-		}
-		if st.Def != c.Def {
-			st.Def, st.Streak = c.Def, 0
-		}
-		switch c.Verdict {
-		case schema.CacheServed:
-			st.Served++
-		case schema.CacheAbsent:
-			st.Absent++
-		case schema.VerdictAgree:
-			st.Agreements++
-			key := c.Step + "\x00" + c.Def + "\x00" + c.Tree
-			if c.Tree == "" || c.Tree == c.OriginTree || counted[key] {
-				continue
-			}
-			counted[key] = true
-			st.Streak++
-		case schema.VerdictMiss:
-			st.Misses++
-			st.Streak = 0
-			st.LastMiss = c.Commit + ": " + c.Reason
-		case schema.VerdictFlaky:
-			st.Flaky++
-		default:
-			st.Unproven++
-		}
+		f.Add(c)
 	}
-	out := make([]Standing, 0, len(order))
-	for _, id := range order {
-		out = append(out, *by[id])
+	return f.Standings(gate)
+}
+
+// Fold is the standings of every gate folded from a prefix of the ledger, so a later read adds only the lines after it.
+type Fold struct {
+	Gates map[string]*GateFold `json:"gates"`
+}
+
+// GateFold is the fold of one gate: its steps in order of first check, their standings, and the agreements already counted.
+type GateFold struct {
+	Order   []string             `json:"order"`
+	By      map[string]*Standing `json:"by"`
+	Counted map[string]bool      `json:"counted"`
+}
+
+// NewFold returns the fold of an empty ledger.
+func NewFold() *Fold {
+	return &Fold{Gates: map[string]*GateFold{}}
+}
+
+// Add folds the next check of the ledger in.
+func (f *Fold) Add(c schema.CacheCheck) {
+	g := f.Gates[c.Gate]
+	if g == nil {
+		g = &GateFold{By: map[string]*Standing{}, Counted: map[string]bool{}}
+		f.Gates[c.Gate] = g
+	}
+	st := g.By[c.Step]
+	if st == nil {
+		st = &Standing{ID: c.Step}
+		g.By[c.Step] = st
+		g.Order = append(g.Order, c.Step)
+	}
+	if st.Def != c.Def {
+		st.Def, st.Streak = c.Def, 0
+	}
+	switch c.Verdict {
+	case schema.CacheServed:
+		st.Served++
+	case schema.CacheAbsent:
+		st.Absent++
+	case schema.VerdictAgree:
+		st.Agreements++
+		key := c.Step + "\x00" + c.Def + "\x00" + c.Tree
+		if c.Tree == "" || c.Tree == c.OriginTree || g.Counted[key] {
+			return
+		}
+		g.Counted[key] = true
+		st.Streak++
+	case schema.VerdictMiss:
+		st.Misses++
+		st.Streak = 0
+		st.LastMiss = c.Commit + ": " + c.Reason
+	case schema.VerdictFlaky:
+		st.Flaky++
+	default:
+		st.Unproven++
+	}
+}
+
+// Standings returns the standing of every step of gate, in order of first check.
+func (f *Fold) Standings(gate string) []Standing {
+	g := f.Gates[gate]
+	if g == nil {
+		return []Standing{}
+	}
+	out := make([]Standing, 0, len(g.Order))
+	for _, id := range g.Order {
+		out = append(out, *g.By[id])
+	}
+	return out
+}
+
+// Streaks returns the streak of every step of gate whose definition in defs is the one its streak was earned with.
+func (f *Fold) Streaks(gate string, defs map[string]string) map[string]int {
+	out := map[string]int{}
+	for _, s := range f.Standings(gate) {
+		if defs[s.ID] == s.Def {
+			out[s.ID] = s.Streak
+		}
 	}
 	return out
 }
 
 // Streaks returns the streak of every step of gate whose definition in defs is the one its streak was earned with.
 func Streaks(checks []schema.CacheCheck, gate string, defs map[string]string) map[string]int {
-	out := map[string]int{}
-	for _, s := range Standings(checks, gate) {
-		if defs[s.ID] == s.Def {
-			out[s.ID] = s.Streak
-		}
+	f := NewFold()
+	for _, c := range checks {
+		f.Add(c)
 	}
-	return out
+	return f.Streaks(gate, defs)
 }

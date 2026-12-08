@@ -21,8 +21,9 @@ func fallback(format string, args ...any) error {
 }
 
 type known struct {
-	at  stamp
-	sha []byte
+	at   stamp
+	sha  []byte
+	info os.FileInfo
 }
 
 type nativeState struct {
@@ -336,7 +337,7 @@ func (sc *scanner) compareIndex() error {
 		at, _ := stampOf(sc.f.name, fi)
 		st, _ := rawStat(fi)
 		if mode == e.mode && st.matches(e) && !sc.racy(st.mtimeTime(), sc.indexTime) && !sc.racy(st.mtimeTime(), sc.now) && !sc.racy(st.ctimeTime(), sc.now) {
-			sc.known[e.path] = known{at: at, sha: e.sha}
+			sc.known[e.path] = known{at: at, sha: e.sha, info: fi}
 			continue
 		}
 		jobs = append(jobs, job{e, at})

@@ -9,7 +9,6 @@ import (
 	iofs "io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -19,7 +18,17 @@ import (
 // Name is the name the store is registered under: cache.store in the configuration, the default.
 const Name = "fs"
 
-var hexKey = regexp.MustCompile(`^[0-9a-f]{16,128}$`)
+func hexKey(key string) bool {
+	if len(key) < 16 || len(key) > 128 {
+		return false
+	}
+	for i := range len(key) {
+		if c := key[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
 
 // Cache implements port.Cache under Root, normally <user cache>/shinsoku/results/<project>.
 type Cache struct {
@@ -27,7 +36,7 @@ type Cache struct {
 }
 
 func (c Cache) path(key string) (string, error) {
-	if !hexKey.MatchString(key) {
+	if !hexKey(key) {
 		return "", fmt.Errorf("cache key %q is not a hex digest: %w", key, port.ErrInvalid)
 	}
 	return filepath.Join(c.Root, key[:2], key+".json"), nil
@@ -110,7 +119,7 @@ func (c Cache) List() ([]port.CacheItem, error) {
 			return err
 		}
 		key, ok := strings.CutSuffix(d.Name(), ".json")
-		if d.IsDir() || !ok || !hexKey.MatchString(key) {
+		if d.IsDir() || !ok || !hexKey(key) {
 			return nil
 		}
 		info, err := d.Info()
