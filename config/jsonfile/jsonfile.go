@@ -9,9 +9,11 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/versatile-sh/shinsoku/core/cache"
 	"github.com/versatile-sh/shinsoku/core/plan"
 	"github.com/versatile-sh/shinsoku/port"
 )
@@ -37,7 +39,7 @@ func (Format) Encode(cfg port.Config) ([]byte, error) { return Encode(cfg) }
 // Starter implements port.ConfigFormat.
 func (Format) Starter() []byte { return Starter() }
 
-var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "globalPassThroughEnv", "envMode", "cache", "tools", "ui"}
+var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "globalPassThroughEnv", "envMode", "cache", "cacheDir", "cacheMaxAge", "cacheMaxSize", "tools", "ui"}
 
 var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "outputLogs", "env", "passThroughEnv", "dir", "locks", "isolate", "timeout", "go", "persistent", "interactive", "interruptible", "with"}
 
@@ -122,6 +124,9 @@ func read(data []byte) (document, error) {
 			return document{}, err
 		}
 	}
+	if err := cacheLimits(top, g.Cache); err != nil {
+		return document{}, err
+	}
 	if err := decode(top["tools"], &g.Tools, "tools", "a list of commands"); err != nil {
 		return document{}, err
 	}
@@ -155,6 +160,34 @@ func gateEnv(top map[string]json.RawMessage) (map[string]string, []string, error
 		key = "env"
 	}
 	return envFields(top[key], key)
+}
+
+func cacheLimits(top map[string]json.RawMessage, c *port.CacheConfig) error {
+	var dir, age, size string
+	for key, into := range map[string]*string{"cacheDir": &dir, "cacheMaxAge": &age, "cacheMaxSize": &size} {
+		if err := decode(top[key], into, key, "a string"); err != nil {
+			return err
+		}
+		if *into != "" && c == nil {
+			return fmt.Errorf(`%s is set and caching is off (fix: add "cache": {"agreements": 20}, or remove %s)`, key, key)
+		}
+	}
+	if c == nil {
+		return nil
+	}
+	c.Dir = dir
+	var err error
+	if age != "" {
+		if c.MaxAge, err = cache.ParseAge(age); err != nil {
+			return fmt.Errorf("cacheMaxAge: %w", err)
+		}
+	}
+	if size != "" {
+		if c.MaxSize, err = cache.ParseSize(size); err != nil {
+			return fmt.Errorf("cacheMaxSize: %w", err)
+		}
+	}
+	return nil
 }
 
 func cacheConfig(raw json.RawMessage) (*port.CacheConfig, error) {
@@ -433,6 +466,15 @@ func Encode(cfg port.Config) ([]byte, error) {
 			c = append(c, pair{"ignore-env", g.Cache.IgnoreEnv})
 		}
 		doc = append(doc, pair{"cache", c})
+	}
+	if g.Cache != nil && g.Cache.Dir != "" {
+		doc = append(doc, pair{"cacheDir", g.Cache.Dir})
+	}
+	if g.Cache != nil && g.Cache.MaxAge > 0 {
+		doc = append(doc, pair{"cacheMaxAge", g.Cache.MaxAge.String()})
+	}
+	if g.Cache != nil && g.Cache.MaxSize > 0 {
+		doc = append(doc, pair{"cacheMaxSize", strconv.FormatInt(g.Cache.MaxSize, 10)})
 	}
 	if len(g.Tools) > 0 {
 		doc = append(doc, pair{"tools", g.Tools})

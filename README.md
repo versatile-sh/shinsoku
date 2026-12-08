@@ -107,6 +107,7 @@ shinsoku <command> [flags]
 | `graph [--packages]` | The task graph as DOT, Mermaid or JSON. `--packages` adds Go packages and their imports. |
 | `watch [task...]` | Reruns the tasks a file change reaches, until Ctrl-C. |
 | `prune <package pattern...>` | A copy of the repository with only what those Go packages need. |
+| `daemon [status\|stop] [--idle d]` | Watches the project tree so a run whose every task is served skips the scan. Opt in, Linux. |
 | `version`, `help` | The version, and the command list. |
 
 `run` flags:
@@ -185,7 +186,7 @@ Keys shinsoku does not act on, by what happens:
 | Key | Result |
 |---|---|
 | `$schema`, `tasks`, `globalDependencies`, `globalEnv`, `globalPassThroughEnv`, `envMode`, `ui`; task `dependsOn`, `inputs`, `outputs`, `outputLogs`, `cache`, `env`, `passThroughEnv`, `persistent`, `interactive`, `interruptible`, `with` | supported |
-| `extends` at the root, `tags`, `boundaries`, `remoteCache`, `cacheDir`, `daemon`, `concurrency`, `noUpdateNotifier`, `dangerouslyDisablePackageManagerCheck`; task `description`, `tags` | ignored: `run` prints one line on stderr naming each |
+| `extends` at the root, `tags`, `boundaries`, `remoteCache`, `daemon`, `concurrency`, `noUpdateNotifier`, `dangerouslyDisablePackageManagerCheck`; task `description`, `tags` | ignored: `run` prints one line on stderr naming each |
 | `pipeline`, a non-empty `futureFlags`, an unknown key, `extends` on a root task | refused at load, naming the key and the fix |
 
 A key that would change what a run does is refused rather than ignored. Pass `--concurrency` to `run`; `concurrency` in the file is not read.
@@ -203,7 +204,9 @@ The workspace is the root `package.json` `workspaces` (or `pnpm-workspace.yaml` 
 
 A task can be cached when it has `inputs:` or `go:`, and a workspace task with neither still is, from the package's default files. Its outputs are declared when another task needs them, and every task it needs has a key. The key covers the command, the definition, the inputs, the Go files of the package closure (build files, test files, `testdata`, and `go.mod` / `go.sum`), the tools, and the keys of the tasks it needs.
 
-`cache: {agreements: N}` means a hit is used only after N agreeing runs in a row. Until then the command still runs and the result is checked. `--force` writes a new result and does not read one. A failed command is not stored. The ledger is `.shinsoku/cache/ledger.jsonl`. Entries live in the user cache directory.
+`cache: {agreements: N}` means a hit is used only after N agreeing runs in a row. Until then the command still runs and the result is checked. `--force` writes a new result and does not read one. A failed command is not stored. The ledger is `.shinsoku/cache/ledger.jsonl`. Entries live in the user cache directory, one folder per project directory, so two worktrees never share unless they are asked to.
+
+`--cache=local:rw` is the default. `local` takes `rw`, `r` (reads a hit, stores nothing and deletes nothing, and runs no eviction), `w` (stores, never reads) or nothing; `--cache=` turns the cache off. `remote` is accepted and ignored with a note, since no remote cache exists. A value that is not of this form exits 2. A read-only run still adds its checks to the ledger, so a project can earn trust from a cache it only reads; an entry is only ever read under its own key. `--cache-dir <dir>` (or `cacheDir` in `shinsoku.json`, relative to the project) keeps the entries in `<dir>`: runs, here or in other worktrees, that name the same directory share its entries. `cache status` and `cache clear` take the same flag. In `shinsoku.json`, `cacheMaxAge` (`12h`, `7d`, `2w`) and `cacheMaxSize` (`512mb`, `10gb`) evict entries after a run that stored one: the entries older than the age go, then the oldest until the total fits in the size; the entries that run just stored always stay. They need `cache`.
 
 Every inherited variable that is not terminal or session noise goes into the key, so a changed variable misses the cache. In `shinsoku.json`, `env` is either a map of values a task gets or a list of names that declares variables, with `*` wildcards and `!` exclusions (`["NEXT_PUBLIC_*", "!NEXT_PUBLIC_DEBUG"]`); `globalEnv` does the same for every task. `passThroughEnv` and `globalPassThroughEnv` name variables a task sees but the key never hashes, so changing them still hits. `--env-mode strict` (or `"envMode": "strict"` in the file) gives a task only `PATH`, `SHELL`, `SYSTEMROOT`, the variables it sets and the declared and passed-through ones, and hashes only the declared ones: an undeclared variable cannot change the result, so it cannot miss. In strict mode a task whose directory has a `package.json` depending on a known framework also declares that framework's public prefixes (`NEXT_PUBLIC_*`, `VITE_*`, `NUXT_*`, `REACT_APP_*` and the like). The default `loose` mode keeps every variable visible and hashed, so a changed undeclared variable misses where a runner that hashes only declared variables serves the old pass. The price is a lower hit rate on machines whose environment differs from run to run; strict mode, or `cache.ignore-env`, is the opt-out. A task's `env` is a map or a list, not both.
 
@@ -212,6 +215,16 @@ A stored entry keeps the end of the log of the run that made it (up to 4 MiB) an
 `--output-logs` takes `full`, `hash-only` (one `hash` line with the key per task), `new-only` (no start line for a task the cache serves), `errors-only` and `none`; a `shinsoku.json` task may set `outputLogs`, and the flag wins. The log files under `.shinsoku/runs/` always hold the replayed log.
 
 `shinsoku watch` reruns a task when a changed path matches the gate `always` list, the task `inputs`, or a file in its Go package closure. A listing error reruns every task.
+
+**Daemon (opt-in, Linux).** `shinsoku daemon` runs in the foreground, watches the project tree with inotify and answers one question: has anything under the tree changed since a run read it? A `shinsoku run` that finds a daemon asks first. When every task of the last run was served from the cache and nothing changed, not even a file outside the keys, the run replays the output, run record and ledger lines of that run (about 2 ms) instead of scanning the tree. Any doubt means a normal scan, and the result is the same either way.
+
+- The daemon answers only the user who started it, on a unix socket (mode 0600) in a private folder (`$XDG_RUNTIME_DIR/shinsoku`, or `shinsoku/run` under the user cache folder, mode 0700). It checks the peer uid with `SO_PEERCRED` and listens on no TCP port.
+- It holds paths, stats and hashes in memory, never a task result or an environment. The replay record is a file under `.shinsoku/cache/replay/`.
+- It exits after 30 minutes without a run (`--idle`) and stops on `shinsoku daemon stop`. There is one daemon per tree, user and shinsoku version, so a new build never talks to an old daemon, and a restarted daemon never serves the record of an earlier one.
+- It answers "unknown" whenever it cannot be sure: an overflowed event queue, the watch limit (100000 folders) reached, a folder moved, a folder on another device, a symlink out of the tree, a hard link, a clock jump, a file system other than ext4, xfs, btrfs or tmpfs, or a changed binary.
+- `SHINSOKU_DAEMON=off` turns it off. It is off when `CI` is set, unless `SHINSOKU_DAEMON=on`. It never starts by itself.
+- `shinsoku daemon status` prints the pid, the root, the version, the change counter and the number of folders watched.
+- An error in the daemon, the socket or the record never changes a result: the run scans.
 
 <a id="coming-from-turborepo"></a>
 

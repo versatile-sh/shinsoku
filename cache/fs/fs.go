@@ -38,6 +38,11 @@ type Cache struct {
 	Root string
 }
 
+// Path is the file that holds the entry of key.
+func (c Cache) Path(key string) (string, error) {
+	return c.path(key)
+}
+
 func (c Cache) path(key string) (string, error) {
 	if !hexKey(key) {
 		return "", fmt.Errorf("cache key %q is not a hex digest: %w", key, port.ErrInvalid)
@@ -130,7 +135,7 @@ func (c Cache) List() ([]port.CacheItem, error) {
 		if err != nil {
 			return err
 		}
-		item := port.CacheItem{Key: key, Bytes: info.Size() + dirSize(c.blobDir(key))}
+		item := port.CacheItem{Key: key, Bytes: info.Size() + dirSize(c.blobDir(key)), Time: info.ModTime()}
 		if e, found, err := c.Get(key); err == nil && found {
 			item.Step = e.Step
 		}
