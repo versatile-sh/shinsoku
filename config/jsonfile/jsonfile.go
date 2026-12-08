@@ -43,77 +43,112 @@ var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "e
 
 var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "outputLogs", "env", "passThroughEnv", "dir", "locks", "isolate", "timeout", "go", "persistent", "interactive", "interruptible", "with"}
 
-// Parse reads shinsoku.json content; path is only used in messages. Any broken rule fails the whole file.
+// Parse reads shinsoku.json content, comments and trailing commas allowed; path is only used in messages. Any broken rule fails the whole file.
 func Parse(path string, data []byte) (port.Config, error) {
-	g, ui, err := parse(data)
+	g, ui, notices, err := parse(data)
 	if err != nil {
 		return port.Config{}, fmt.Errorf("%s: %w", path, invalidError{err})
 	}
-	return port.Config{Gates: []port.Gate{g}, UI: ui}, nil
+	for i, n := range notices {
+		notices[i] = path + ": " + n
+	}
+	return port.Config{Gates: []port.Gate{g}, UI: ui, Notices: notices}, nil
 }
 
-func parse(data []byte) (port.Gate, string, error) {
-	top, _, err := object(data, "the file", topKeys, "the file takes $schema, tasks, globalDependencies, globalEnv (or env), globalPassThroughEnv, envMode, cache, cacheDir, cacheMaxAge, cacheMaxSize, tools and ui")
+type document struct {
+	gate     port.Gate
+	ui       string
+	env      map[string]string
+	declared []string
+	passed   []string
+	tasks    map[string]json.RawMessage
+	order    []string
+	notices  []string
+}
+
+func parse(data []byte) (port.Gate, string, []string, error) {
+	d, err := read(data)
 	if err != nil {
-		return port.Gate{}, "", err
+		return port.Gate{}, "", nil, err
 	}
-	var ui string
-	if err := decode(top["ui"], &ui, "ui", "stream or tui"); err != nil {
-		return port.Gate{}, "", err
+	for _, id := range d.order {
+		s, err := d.step(id, d.tasks[id])
+		if err != nil {
+			return port.Gate{}, "", nil, err
+		}
+		d.gate.Steps = append(d.gate.Steps, s)
 	}
-	if err := plan.ValidateUI(ui); err != nil {
-		return port.Gate{}, "", err
+	if err := plan.ValidateFile(d.gate); err != nil {
+		return port.Gate{}, "", nil, err
 	}
-	g := port.Gate{Name: Gate}
+	return d.gate, d.ui, d.notices, nil
+}
+
+func read(data []byte) (document, error) {
+	data, err := stripJSONC(data)
+	if err != nil {
+		return document{}, err
+	}
+	top, _, err := object(data, "the file", slices.Concat(topKeys, ignoredTop(), rejectedTop()), "the file takes "+topFix)
+	if err != nil {
+		return document{}, err
+	}
+	d := document{gate: port.Gate{Name: Gate}}
+	if d.notices, err = ignoredKeys(top); err != nil {
+		return document{}, err
+	}
+	if err := decode(top["ui"], &d.ui, "ui", "stream or tui"); err != nil {
+		return document{}, err
+	}
+	if err := plan.ValidateUI(d.ui); err != nil {
+		return document{}, err
+	}
+	g := &d.gate
 	if err := decode(top["globalDependencies"], &g.Always, "globalDependencies", "a list of globs"); err != nil {
-		return port.Gate{}, "", err
+		return document{}, err
 	}
-	env, declared, err := gateEnv(top)
-	if err != nil {
-		return port.Gate{}, "", err
+	if d.env, d.declared, err = gateEnv(top); err != nil {
+		return document{}, err
 	}
-	var passed []string
-	if err := decode(top["globalPassThroughEnv"], &passed, "globalPassThroughEnv", "a list of variable names"); err != nil {
-		return port.Gate{}, "", err
+	if err := decode(top["globalPassThroughEnv"], &d.passed, "globalPassThroughEnv", "a list of variable names"); err != nil {
+		return document{}, err
 	}
 	if err := decode(top["envMode"], &g.EnvMode, "envMode", "loose or strict"); err != nil {
-		return port.Gate{}, "", err
+		return document{}, err
 	}
 	if g.EnvMode != "" && g.EnvMode != "loose" && g.EnvMode != "strict" {
-		return port.Gate{}, "", fmt.Errorf("envMode %q is not loose or strict", g.EnvMode)
+		return document{}, fmt.Errorf("envMode %q is not loose or strict", g.EnvMode)
 	}
 	if top["cache"] != nil {
 		if g.Cache, err = cacheConfig(top["cache"]); err != nil {
-			return port.Gate{}, "", err
+			return document{}, err
 		}
 	}
 	if err := cacheLimits(top, g.Cache); err != nil {
-		return port.Gate{}, "", err
+		return document{}, err
 	}
 	if err := decode(top["tools"], &g.Tools, "tools", "a list of commands"); err != nil {
-		return port.Gate{}, "", err
+		return document{}, err
 	}
 	if top["tasks"] == nil {
-		return port.Gate{}, "", errors.New(`no tasks (fix: add "tasks": {"test": {"command": "go test ./..."}})`)
+		return document{}, errors.New(`no tasks (fix: add "tasks": {"test": {"command": "go test ./..."}})`)
 	}
-	tasks, order, err := object(top["tasks"], "tasks", nil, "")
+	if d.tasks, d.order, err = object(top["tasks"], "tasks", nil, ""); err != nil {
+		return document{}, err
+	}
+	return d, nil
+}
+
+func (d *document) step(id string, raw json.RawMessage) (port.Step, error) {
+	s, err := task(id, raw)
 	if err != nil {
-		return port.Gate{}, "", err
+		return port.Step{}, err
 	}
-	for _, id := range order {
-		s, err := task(id, tasks[id])
-		if err != nil {
-			return port.Gate{}, "", err
-		}
-		s.Env = plan.MergeEnv(env, s.Env)
-		s.Declared = slices.Concat(declared, s.Declared)
-		s.PassThrough = slices.Concat(passed, s.PassThrough)
-		g.Steps = append(g.Steps, s)
-	}
-	if err := plan.ValidateFile(g); err != nil {
-		return port.Gate{}, "", err
-	}
-	return g, ui, nil
+	d.notices = append(d.notices, ignoredTaskKeys(id, raw)...)
+	s.Env = plan.MergeEnv(d.env, s.Env)
+	s.Declared = slices.Concat(d.declared, s.Declared)
+	s.PassThrough = slices.Concat(d.passed, s.PassThrough)
+	return s, nil
 }
 
 func gateEnv(top map[string]json.RawMessage) (map[string]string, []string, error) {
@@ -174,7 +209,7 @@ func cacheConfig(raw json.RawMessage) (*port.CacheConfig, error) {
 
 func task(id string, raw json.RawMessage) (port.Step, error) {
 	where := fmt.Sprintf("task %q", id)
-	fields, _, err := object(raw, where, taskKeys, "a task takes command, dependsOn, inputs, outputs, outputLogs, cache, env, passThroughEnv, dir, locks, isolate, timeout, go, persistent, interactive, interruptible and with")
+	fields, _, err := object(raw, where, slices.Concat(taskKeys, ignoredTask()), "a task takes "+taskFix)
 	if err != nil {
 		return port.Step{}, err
 	}
