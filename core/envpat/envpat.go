@@ -2,12 +2,28 @@
 package envpat
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 )
 
-// StrictBase are the variables a strict-mode step always gets, declared or not.
-var StrictBase = []string{"PATH", "SHELL", "SYSTEMROOT"}
+// StrictBase are the variables a strict-mode step always gets, declared or not; on Windows also those a program needs
+// to start, matched without case.
+var StrictBase = strictBase(runtime.GOOS)
+
+func strictBase(goos string) []string {
+	if goos == "windows" {
+		return []string{"PATH", "SHELL", "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR", "SYSTEMDRIVE"}
+	}
+	return []string{"PATH", "SHELL", "SYSTEMROOT"}
+}
+
+func baseName(base []string, name string, fold bool) bool {
+	if !fold {
+		return slices.Contains(base, name)
+	}
+	return slices.ContainsFunc(base, func(b string) bool { return strings.EqualFold(b, name) })
+}
 
 // Match reports whether name is selected by patterns: some pattern without a leading ! matches it and no pattern
 // with one does. A * matches any run of characters, including none.
@@ -73,17 +89,37 @@ func Without(kept []string, patterns []string) []string {
 	return out
 }
 
-// Strict returns the variables of environ a strict-mode step gets: StrictBase and what the declared and passed patterns select.
+// Strict returns the variables of environ a strict-mode step gets: StrictBase and what the declared and passed patterns
+// select, matched without case on Windows.
 func Strict(environ []string, declared, passed []string) []string {
+	return strict(environ, declared, passed, runtime.GOOS == "windows")
+}
+
+func strict(environ []string, declared, passed []string, fold bool) []string {
+	if fold {
+		declared, passed = upper(declared), upper(passed)
+	}
 	var out []string
 	for _, kv := range environ {
 		name, _, ok := strings.Cut(kv, "=")
 		if !ok || name == "" {
 			continue
 		}
-		if slices.Contains(StrictBase, name) || Match(declared, name) || Match(passed, name) {
+		key := name
+		if fold {
+			key = strings.ToUpper(name)
+		}
+		if baseName(StrictBase, name, fold) || Match(declared, key) || Match(passed, key) {
 			out = append(out, kv)
 		}
+	}
+	return out
+}
+
+func upper(patterns []string) []string {
+	out := make([]string, len(patterns))
+	for i, p := range patterns {
+		out[i] = strings.ToUpper(p)
 	}
 	return out
 }
