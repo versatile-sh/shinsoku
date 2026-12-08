@@ -32,8 +32,8 @@ const (
 // NoExit is the exit code of a step that never started or was ended by a signal.
 const NoExit = -1
 
-// Git is the state of the repository a run started in; Tree hashes every tracked and untracked, not ignored file and
-// every ignored Go file, and EndTree hashes the same set again when the steps have ended; TreeError says why a hash could not be made.
+// Git is the repository state a run started in: Tree hashes its tracked, untracked and ignored Go files, EndTree the same
+// set after the steps ended, and TreeError says why a hash could not be made.
 type Git struct {
 	Head      string `json:"head"`
 	Dirty     bool   `json:"dirty"`

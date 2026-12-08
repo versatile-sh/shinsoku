@@ -144,7 +144,10 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 		report.Start, report.Status = env.Now().UTC(), schema.StatusUnaffected
 	} else {
 		runner := newStepRunner(env, spec.executor, dir)
-		runner.keepTmp, runner.prefix = spec.keepTmp, projectPrefix(ctx, env)
+		runner.keepTmp = spec.keepTmp
+		if usesIsolation(g) {
+			runner.prefix = projectPrefix(ctx, env)
+		}
 		if spec.cache != nil {
 			writeOnly := !spec.cache.mode.Read
 			if runner.cache, err = openCache(ctx, env, spec.cache, g, report, writeOnly, live); err != nil {
@@ -165,12 +168,13 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 		}
 		report.Start, report.WallMS, report.Status = res.Start.UTC(), res.Wall.Milliseconds(), res.Status
 		runner.finish(res.Steps)
+		var end gitState
+		end.git, end.ok = env.Registry.Repo.Head(ctx, env.Dir)
 		if report.Git != nil {
-			end, _ := env.Registry.Repo.Head(ctx, env.Dir)
-			report.Git.EndTree = endState(end)
+			report.Git.EndTree = endState(end.git)
 		}
 		report.Steps = res.Steps
-		if err := runner.cache.commit(ctx, &report); err != nil {
+		if err := runner.cache.commit(&report, end); err != nil {
 			return schema.Report{}, port.RunDir{}, err
 		}
 		runner.cache.finish(report.Steps)
