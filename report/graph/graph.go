@@ -1,4 +1,4 @@
-// Package graph renders a task graph as Graphviz DOT, Mermaid or JSON; an edge points from a task to what it needs and
+// Package graph renders a task graph as Graphviz DOT, Mermaid, JSON, SVG or HTML; an edge points from a task to what it needs and
 // from a package to what it imports.
 package graph
 
@@ -18,9 +18,11 @@ const (
 	FormatDOT     = "dot"
 	FormatMermaid = "mermaid"
 	FormatJSON    = "json"
+	FormatSVG     = "svg"
+	FormatHTML    = "html"
 )
 
-// FormatOf picks the format from a file name: .dot or .gv, .mmd or .mermaid, .json; an empty name is DOT.
+// FormatOf picks the format from a file name: .dot or .gv, .mmd or .mermaid, .json, .svg, .html or .htm; an empty name is DOT.
 func FormatOf(name string) (string, error) {
 	switch strings.ToLower(filepath.Ext(name)) {
 	case "":
@@ -33,8 +35,12 @@ func FormatOf(name string) (string, error) {
 		return FormatMermaid, nil
 	case ".json":
 		return FormatJSON, nil
+	case ".svg":
+		return FormatSVG, nil
+	case ".html", ".htm":
+		return FormatHTML, nil
 	}
-	return "", fmt.Errorf("graph file %q has no known extension (fix: end it in .dot, .mmd or .json): %w", name, port.ErrInvalid)
+	return "", fmt.Errorf("graph file %q has no known extension (fix: end it in .dot, .mmd, .json, .svg or .html): %w", name, port.ErrInvalid)
 }
 
 // Write renders g in format to w.
@@ -46,8 +52,12 @@ func Write(w io.Writer, g graph.Graph, format string) error {
 		return Mermaid(w, g)
 	case FormatJSON:
 		return JSON(w, g)
+	case FormatSVG:
+		return SVG(w, g)
+	case FormatHTML:
+		return HTML(w, g)
 	}
-	return fmt.Errorf("unknown graph format %q (fix: use dot, mermaid or json): %w", format, port.ErrInvalid)
+	return fmt.Errorf("unknown graph format %q (fix: use dot, mermaid, json, svg or html): %w", format, port.ErrInvalid)
 }
 
 // JSON writes g as indented JSON with its schema version.

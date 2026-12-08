@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/versatile-sh/shinsoku/core/graph"
 	"github.com/versatile-sh/shinsoku/golist"
@@ -18,11 +17,11 @@ import (
 var graphCommand = command{
 	name: "graph", args: "[task...]",
 	summary: "Print the task graph: tasks, what each needs, the locks they share, and with --packages the Go packages.",
-	about: "The graph is printed as Graphviz DOT, Mermaid or JSON. Name tasks to print only them and the tasks they need.\n" +
+	about: "The graph is printed as Graphviz DOT, Mermaid, JSON, SVG or a self-contained HTML page. Name tasks to print only them and the tasks they need.\n" +
 		"shinsoku run --graph prints the same graph for the tasks a run would select.",
 	options: []option{
 		{[]string{"packages"}, "", "add the Go packages each task covers and the imports between them"},
-		{[]string{"format"}, "<dot|mermaid|json>", "the output format (default dot)"},
+		{[]string{"format"}, "<dot|mermaid|json|svg|html>", "the output format (default dot)"},
 		filterOption,
 		gateOption,
 		cwdOption,
@@ -151,9 +150,6 @@ func listPatterns(s port.Step) []string {
 func graphRun(ctx context.Context, env Env, g port.Gate, target string, stdout io.Writer) error {
 	if target == "" {
 		return printGraph(ctx, env, g, false, graphreport.FormatDOT, stdout)
-	}
-	if strings.EqualFold(filepath.Ext(target), ".html") {
-		return badUsage(fmt.Sprintf("--graph=%s: html is not supported (fix: end the file in .dot, .mmd or .json)", target))
 	}
 	format, err := graphreport.FormatOf(target)
 	if err != nil {
