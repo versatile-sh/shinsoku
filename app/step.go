@@ -30,6 +30,8 @@ type stepRunner struct {
 	worktrees map[string]string
 	prefix    string
 	cache     *resultCache
+	tty       *os.File
+	ttyHeld   bool
 }
 
 func newStepRunner(env Env, executor port.Executor, dir port.RunDir) *stepRunner {
@@ -102,7 +104,27 @@ func (r *stepRunner) run(ctx context.Context, step port.Step) port.Outcome {
 	if out, ok := r.fromCache(ctx, step, inv); ok {
 		return out
 	}
+	if step.Interactive && r.claimTerminal() {
+		defer r.releaseTerminal()
+		inv.Stdin = r.tty
+	}
 	return r.execute(ctx, step, inv)
+}
+
+func (r *stepRunner) claimTerminal() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.tty == nil || r.ttyHeld {
+		return false
+	}
+	r.ttyHeld = true
+	return true
+}
+
+func (r *stepRunner) releaseTerminal() {
+	r.mu.Lock()
+	r.ttyHeld = false
+	r.mu.Unlock()
 }
 
 func (r *stepRunner) execute(ctx context.Context, step port.Step, inv port.Invocation) port.Outcome {

@@ -104,7 +104,8 @@ func watchConfig(ctx context.Context, env Env, name string, tasks []string, debo
 	}
 	out := watchloop.Config{
 		Tasks: tasks, Debounce: debounce, StateDir: stateDir, ConfigFiles: formatFiles(env),
-		Select: func(paths []string) []string { return reached(ctx, env, g, closures, paths) },
+		Select:      func(paths []string) []string { return reached(ctx, env, g, closures, paths) },
+		Restartable: func(task string) bool { return restartable(g, closures[task]) },
 	}
 	if ig, ok := env.Registry.Repo.(interface {
 		Ignored(ctx context.Context, dir string, paths []string) ([]string, error)
@@ -120,10 +121,19 @@ func watchConfig(ctx context.Context, env Env, name string, tasks []string, debo
 	return out, nil
 }
 
+func restartable(g port.Gate, closure []string) bool {
+	for _, s := range g.Steps {
+		if s.Persistent && !s.Interruptible && slices.Contains(closure, s.ID) {
+			return false
+		}
+	}
+	return true
+}
+
 func sinks(g port.Gate) []string {
 	needed := map[string]bool{}
 	for _, s := range g.Steps {
-		for _, n := range s.Needs {
+		for _, n := range slices.Concat(s.Needs, s.With) {
 			needed[n] = true
 		}
 	}

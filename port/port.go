@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"time"
 
 	"github.com/versatile-sh/shinsoku/schema"
@@ -15,6 +16,9 @@ var ErrNotFound = errors.New("not found")
 
 // ErrInvalid is returned when a configuration or an argument breaks a rule; the message names the fix.
 var ErrInvalid = errors.New("invalid")
+
+// ErrShallow is returned when a shallow clone lacks the history a git range needs.
+var ErrShallow = errors.New("shallow clone")
 
 // Clock returns the current time; the composition root passes time.Now, tests pass a fake.
 type Clock func() time.Time
@@ -35,7 +39,7 @@ const TurboDefault = "$TURBO_DEFAULT$"
 const TurboRoot = "$TURBO_ROOT$/"
 
 // Step is one unit of a gate, run through sh in Dir; Script marks a task of every workspace package and Package names the package of one.
-// Outputs (when OutputsSet) are files it makes for others, NoCache skips the cache, Go names a Go task, and DefaultInputs keys the package's default files.
+// Persistent, Interactive, Interruptible and With shape a task that never ends; Declared, PassThrough and EnvStrict the environment; Outputs, NoCache, Go and DefaultInputs its result and key; OutputLogs sets its live lines.
 type Step struct {
 	ID            string
 	Script        bool
@@ -43,6 +47,9 @@ type Step struct {
 	Run           []string
 	Dir           string
 	Env           map[string]string
+	Declared      []string
+	PassThrough   []string
+	EnvStrict     bool
 	Needs         []string
 	Locks         []string
 	Timeout       time.Duration
@@ -51,8 +58,13 @@ type Step struct {
 	Outputs       []string
 	OutputsSet    bool
 	NoCache       bool
+	OutputLogs    string
 	DefaultInputs bool
 	Go            *GoTask
+	Persistent    bool
+	Interactive   bool
+	Interruptible bool
+	With          []string
 }
 
 // SourceOptions names the nested tasks whose commands become steps, and those whose commands do not chain.
@@ -62,14 +74,15 @@ type SourceOptions struct {
 }
 
 // Gate is a named list of steps in file order.
-// Always reaches every step, Cache turns the cache on, Tools join every key; Tasks maps a workspace task to the steps it runs.
+// Always reaches every step, Cache turns the cache on, Tools join every key; Tasks maps a workspace task to the steps it runs; EnvMode is loose or strict.
 type Gate struct {
-	Name   string
-	Steps  []Step
-	Always []string
-	Cache  *CacheConfig
-	Tools  []string
-	Tasks  map[string][]string
+	Name    string
+	Steps   []Step
+	Always  []string
+	Cache   *CacheConfig
+	Tools   []string
+	Tasks   map[string][]string
+	EnvMode string
 }
 
 // Package is one package of a JS workspace: its name, its directory relative to the project root, its scripts
@@ -112,12 +125,13 @@ type StepSource interface {
 	Gate(ctx context.Context, root, arg string, opts SourceOptions) (Gate, error)
 }
 
-// Invocation is one step to execute, with the absolute paths it runs in and writes to.
+// Invocation is one step to execute, with the absolute paths it runs in and writes to; Stdin is the terminal an interactive step reads, nil for none.
 type Invocation struct {
 	Step   Step
 	Dir    string
 	Log    string
 	TmpDir string
+	Stdin  *os.File
 }
 
 // Outcome is how one execution ended and what the kernel accounted for it.

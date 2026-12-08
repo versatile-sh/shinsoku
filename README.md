@@ -107,6 +107,7 @@ shinsoku <command> [flags]
 | `graph [--packages]` | The task graph as DOT, Mermaid or JSON. `--packages` adds Go packages and their imports. |
 | `watch [task...]` | Reruns the tasks a file change reaches, until Ctrl-C. |
 | `prune <package pattern...>` | A copy of the repository with only what those Go packages need. |
+| `daemon [status\|stop] [--idle d]` | Watches the project tree so a run whose every task is served skips the scan. Opt in, Linux. |
 | `version`, `help` | The version, and the command list. |
 
 `run` flags:
@@ -114,6 +115,8 @@ shinsoku <command> [flags]
 | Flag | Meaning |
 |---|---|
 | `--only` | Run the named tasks and not the tasks they need. |
+| `--affected` | Run the tasks of the packages with changes and of the packages that depend on them. See [Affected packages](#affected). |
+| `--filter <selector>` | Run the tasks of the workspace packages the selector chooses. Repeat it to union selectors. See [Filtering packages](#filter). |
 | `--dry`, `--dry-run`, `--dry=json` | Print the waves and the cache plan. Nothing runs and nothing is written. |
 | `--graph[=file]` | Print the task graph instead of running. |
 | `--force` | Run every task and write the cache. Do not read it. |
@@ -170,6 +173,8 @@ The tree hash that keys the cache leaves out the `.vtc/` and `.shinsoku/` folder
 
 `shinsoku.json` uses `tasks`, `command` and `dependsOn` in the shape of `turbo.json`. `go` is `{packages, flags}` on a task.
 
+Long-running tasks take four keys, in `shinsoku.json` and `shinsoku.yml`. `persistent: true` marks a dev server: it runs until Ctrl-C, is never cached, and a task that needs it is refused at load; the run needs `--concurrency` of at least the number of persistent tasks it selects. `with: ["api"]` starts those tasks in the same pass as this one, so `shinsoku run web` brings up `api` too, and Ctrl-C stops them all with their process groups. `interactive: true` (persistent tasks only; off by default, as in Turborepo's resolved task definition) means that in the stream view the first interactive task that starts gets the terminal's input as its foreground, the others get none (the TUI view does not forward input yet). `interruptible: true` lets `shinsoku watch` cancel and restart a persistent task when a file it reaches changes; without it, watch leaves the running persistent task alone and prints a note. `interactive` and `interruptible` without `persistent` are refused.
+
 In a JS workspace, a `shinsoku.json` task without `command` is a task of every workspace package: `build` runs `npm run build` (or `pnpm`, `yarn`, `bun`) in each package that has a `build` script, as the step `<package>#build`. A package without the script has no step. `dependsOn: ["build"]` waits for the `build` of the same package, `"^build"` for the `build` of every workspace package it depends on, and `"ui#build"` for that one package's. A package without the script waits on nothing itself, but passes on what its own `dependsOn` reaches, so `^build` still orders a chain through it. A task with a `command` may name `ui#build`. Its `inputs` and `outputs` are globs of the package directory. With no `inputs`, the task is cached from the package's default files: everything git tracks there, plus untracked files git does not ignore, so `node_modules`, `dist` and `.env.local` never change the key and a new untracked `src/extra.ts` does. `$TURBO_DEFAULT$` puts that set back into an `inputs` list (`["$TURBO_DEFAULT$", "!**/*.md"]` keeps the default files except markdown). `$TURBO_ROOT$/tsconfig.base.json` reads a file from the repository root; `!$TURBO_ROOT$/` excludes one. Any other `$TURBO_` token, and a glob with `..`, is refused and the error names the fix. `shinsoku run build` runs that task of every package and what it depends on; `shinsoku run web#build` runs one. A task that reads another package without a `^` edge is not rerun when that package changes; the edge also puts the dependency's key into the task's key. The external dependencies are the other half of that key: each package task hashes the lockfile entries its own `dependencies`, `devDependencies`, `optionalDependencies` and required peers reach, including each entry's name, resolved version and integrity, and for pnpm the `patch_hash` recorded on that entry. A dependency used only by one package moves only that package's key; one shared by two moves both; a lockfile entry no package reaches moves none. The lockfile is not hashed as one file for a package task. There is no digest when the project has no lockfile. A lockfile that cannot be parsed, or a binary `bun.lockb` without `bun.lock`, makes the task uncacheable and names the fix (`bun install --save-text-lockfile` for the binary). `.npmrc` is not an input: npm, pnpm, yarn and bun do not put it in this hash. A pnpm patch counts through the hash stored in the lockfile, not through the bytes of `patches/`. An override counts because it changes the lockfile.
 
 The workspace is the root `package.json` `workspaces` (or `pnpm-workspace.yaml` for pnpm), with `!` excluding a folder wherever it is listed. The package manager comes from `packageManager` or `devEngines.packageManager`, else from the lockfile. A package depends on another when its `dependencies`, `optionalDependencies` or `devDependencies` name it with a specifier the manager links to the workspace: `workspace:` always; a range the package's version satisfies, `*`, `file:` or `link:` for npm, yarn and bun; only `workspace:` for pnpm unless `linkWorkspacePackages` is on. `peerDependencies` add no edge. Two packages with one name, and packages that depend on each other in a cycle, stop the load.
@@ -183,9 +188,27 @@ The workspace is the root `package.json` `workspaces` (or `pnpm-workspace.yaml` 
 
 A task can be cached when it has `inputs:` or `go:`, and a workspace task with neither still is, from the package's default files. Its outputs are declared when another task needs them, and every task it needs has a key. The key covers the command, the definition, the inputs, the Go files of the package closure (build files, test files, `testdata`, and `go.mod` / `go.sum`), the tools, the keys of the tasks it needs, and, for a workspace package, the digest of its external dependency closure. That digest mixes in the package manager and the lockfile format version. It is left out of the key when it is empty, so a Go task and any task that is not a workspace package keep the key they had.
 
-`cache: {agreements: N}` means a hit is used only after N agreeing runs in a row. Until then the command still runs and the result is checked. `--force` writes a new result and does not read one. A failed command is not stored. The ledger is `.shinsoku/cache/ledger.jsonl`. Entries live in the user cache directory.
+`cache: {agreements: N}` means a hit is used only after N agreeing runs in a row. Until then the command still runs and the result is checked. `--force` writes a new result and does not read one. A failed command is not stored. The ledger is `.shinsoku/cache/ledger.jsonl`. Entries live in the user cache directory, one folder per project directory, so two worktrees never share unless they are asked to.
+
+`--cache=local:rw` is the default. `local` takes `rw`, `r` (reads a hit, stores nothing and deletes nothing, and runs no eviction), `w` (stores, never reads) or nothing; `--cache=` turns the cache off. `remote` is accepted and ignored with a note, since no remote cache exists. A value that is not of this form exits 2. A read-only run still adds its checks to the ledger, so a project can earn trust from a cache it only reads; an entry is only ever read under its own key. `--cache-dir <dir>` (or `cacheDir` in `shinsoku.json`, relative to the project) keeps the entries in `<dir>`: runs, here or in other worktrees, that name the same directory share its entries. `cache status` and `cache clear` take the same flag. In `shinsoku.json`, `cacheMaxAge` (`12h`, `7d`, `2w`) and `cacheMaxSize` (`512mb`, `10gb`) evict entries after a run that stored one: the entries older than the age go, then the oldest until the total fits in the size; the entries that run just stored always stay. They need `cache`.
+
+Every inherited variable that is not terminal or session noise goes into the key, so a changed variable misses the cache. In `shinsoku.json`, `env` is either a map of values a task gets or a list of names that declares variables, with `*` wildcards and `!` exclusions (`["NEXT_PUBLIC_*", "!NEXT_PUBLIC_DEBUG"]`); `globalEnv` does the same for every task. `passThroughEnv` and `globalPassThroughEnv` name variables a task sees but the key never hashes, so changing them still hits. `--env-mode strict` (or `"envMode": "strict"` in the file) gives a task only `PATH`, `SHELL`, `SYSTEMROOT`, the variables it sets and the declared and passed-through ones, and hashes only the declared ones: an undeclared variable cannot change the result, so it cannot miss. In strict mode a task whose directory has a `package.json` depending on a known framework also declares that framework's public prefixes (`NEXT_PUBLIC_*`, `VITE_*`, `NUXT_*`, `REACT_APP_*` and the like). The default `loose` mode keeps every variable visible and hashed, so a changed undeclared variable misses where a runner that hashes only declared variables serves the old pass. The price is a lower hit rate on machines whose environment differs from run to run; strict mode, or `cache.ignore-env`, is the opt-out. A task's `env` is a map or a list, not both.
+
+A stored entry keeps the end of the log of the run that made it (up to 4 MiB) and, for a task with `outputs`, a copy of every file those globs select. A hit replays that log into the task's log and puts the files back: it writes each one with its stored mode, checks its digest first, removes any file of the output set the stored set does not hold, and refuses a path outside the project or one that crosses a symlink. If a stored file is missing or does not match, nothing on disk changes and the task runs. An entry made before outputs were stored, or by a task that declares `outputs`, is never served without its files. `outputs` is a list of globs of the project (of the package folder in a workspace) and an output must be a regular file. A task is not stored when a file of its output set was there before the run and the run left it unchanged (a leftover no source produces; fix: rebuild it in the task or remove it first). Output files must be git-ignored, or the tree check refuses to store the run. A task with `isolate: worktree` and `outputs` is not cached. `outputs: []` means logs only.
+
+`--output-logs` takes `full`, `hash-only` (one `hash` line with the key per task), `new-only` (no start line for a task the cache serves), `errors-only` and `none`; a `shinsoku.json` task may set `outputLogs`, and the flag wins. The log files under `.shinsoku/runs/` always hold the replayed log.
 
 `shinsoku watch` reruns a task when a changed path matches the gate `always` list, the task `inputs`, or a file in its Go package closure. A listing error reruns every task.
+
+**Daemon (opt-in, Linux).** `shinsoku daemon` runs in the foreground, watches the project tree with inotify and answers one question: has anything under the tree changed since a run read it? A `shinsoku run` that finds a daemon asks first. When every task of the last run was served from the cache and nothing changed, not even a file outside the keys, the run replays the output, run record and ledger lines of that run (about 2 ms) instead of scanning the tree. Any doubt means a normal scan, and the result is the same either way.
+
+- The daemon answers only the user who started it, on a unix socket (mode 0600) in a private folder (`$XDG_RUNTIME_DIR/shinsoku`, or `shinsoku/run` under the user cache folder, mode 0700). It checks the peer uid with `SO_PEERCRED` and listens on no TCP port.
+- It holds paths, stats and hashes in memory, never a task result or an environment. The replay record is a file under `.shinsoku/cache/replay/`.
+- It exits after 30 minutes without a run (`--idle`) and stops on `shinsoku daemon stop`. There is one daemon per tree, user and shinsoku version, so a new build never talks to an old daemon, and a restarted daemon never serves the record of an earlier one.
+- It answers "unknown" whenever it cannot be sure: an overflowed event queue, the watch limit (100000 folders) reached, a folder moved, a folder on another device, a symlink out of the tree, a hard link, a clock jump, a file system other than ext4, xfs, btrfs or tmpfs, or a changed binary.
+- `SHINSOKU_DAEMON=off` turns it off. It is off when `CI` is set, unless `SHINSOKU_DAEMON=on`. It never starts by itself.
+- `shinsoku daemon status` prints the pid, the root, the version, the change counter and the number of folders watched.
+- An error in the daemon, the socket or the record never changes a result: the run scans.
 
 <a id="coming-from-turborepo"></a>
 
@@ -198,16 +221,45 @@ A task can be cached when it has `inputs:` or `go:`, and a workspace task with n
 |---|---|
 | `turbo run <task>` | `shinsoku run <task>` |
 | `turbo ls` | `shinsoku ls` |
-| `turbo ls --affected` is not the same idea | `shinsoku ls --packages` lists the Go packages of each `go:` task |
+| `turbo ls --affected` | `shinsoku ls --affected`: the tasks of the affected packages, each with the reason; `shinsoku ls --packages` lists the Go packages of each `go:` task |
+| `turbo run --affected` | `shinsoku run --affected`: [Affected packages](#affected) |
 | `turbo ls --output=json` | `shinsoku ls --packages --json`: the workspace packages, their paths, scripts and dependencies |
 | `turbo run build` with a `build` task in `turbo.json` | a `shinsoku.json` task `build` without `command` |
 | `turbo run --graph` | `shinsoku graph` and `shinsoku run --graph` |
 | `turbo watch` | `shinsoku watch` |
 | `turbo prune` | `shinsoku prune <package pattern...>` |
 | `turbo run --dry` | `shinsoku run --dry` |
-| `turbo run --filter` | absent |
+| `turbo run --filter`, `turbo ls --filter` | `shinsoku run --filter`, `ls`, `graph` and `prune --filter`: [Filtering packages](#filter) |
 
 `shinsoku.json` reads the task fields Turborepo uses (`command`, `dependsOn`, `inputs`, `outputs`, `env`, `cache`) and adds `go`.
+
+<a id="filter"></a>
+
+### Filtering packages
+
+`--filter` chooses workspace packages for `run`, `ls`, `graph` and `prune`; the tasks of the chosen packages run, with the tasks they need unless `--only` is set. Several `--filter` flags union, and each `!` selector then subtracts. With only `!` selectors, every package is the start.
+
+| Selector | Chooses |
+|---|---|
+| `web`, `@acme/*`, `*-app` | A package by name, or every name a `*` glob matches. A name that is not a glob and matches no package stops the run with the list of names. |
+| `./apps/*`, `{./apps/web}` | The packages whose directory matches the glob, relative to the project root. |
+| `...web` | `web` and the packages that depend on it, directly or not. |
+| `web...` | `web` and the packages it depends on. |
+| `...^web`, `web^...` | The same without `web`. |
+| `[HEAD~1]` | The packages with changes since the merge base of that ref and `HEAD`, including staged, unstaged and untracked files. |
+| `[main...HEAD]` | The packages changed from the merge base of the two refs to the second, committed changes only. |
+| `web{./apps/*}[HEAD~1]` | A name, a directory and a range together narrow to the packages that match all of them. |
+| `!web`, `!./apps/*`, `!...[main...HEAD]` | The packages the selector chooses are removed from the result. |
+
+A rename counts both paths. A changed file reaches the package whose directory holds it; a file that matches `globalDependencies` or the default `always` list (the configuration, task runner files, `mise.toml`, `.tool-versions`) reaches every package. A changed file outside every package reaches none. A shallow clone that lacks the history a range needs counts every package as changed and says so on stderr. A syntax error or an unknown ref exits 2 with the fix. `prune --filter` adds `./<dir>/...` for each chosen package to the Go package patterns. The range is read with `git diff` and `git merge-base`, because decoding a range needs delta decoding and rename rules the in-process reader does not carry.
+
+<a id="affected"></a>
+
+### Affected packages
+
+`--affected` is `--filter=...[main...HEAD]` plus the staged, unstaged and untracked files: the packages with changes and the packages that depend on them. `SHINSOKU_SCM_BASE` and `SHINSOKU_SCM_HEAD` name the refs (`TURBO_SCM_BASE` and `TURBO_SCM_HEAD` work too); with a head set, only committed changes count. With no base set, the base is `main`, then `origin/main`; if neither exists the command exits 2 and names the variable to set. With `--filter`, only the packages both choose are affected.
+
+The unit is the package: any changed file of a package affects all its tasks, and a file that matches `globalDependencies` or the default `always` list affects every package. A rename counts both paths. A shallow clone that lacks the history counts every package as affected and says so on stderr. Each task in `run --json` carries `affected` (with its `status` and `exit_code`): `changed: <files>`, `depends on changed <packages>`, `global dependency <file> changed`, or `needed by an affected task` for a task an affected task needs. `ls --affected --json` carries the same field.
 
 <a id="isolation"></a>
 

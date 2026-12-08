@@ -1,4 +1,5 @@
 // Package sched runs the steps of a valid gate: at most Jobs at once, a step only after its needs passed, never two holders of a lock together.
+// A step starts in one pass with the tasks it lists under With; a group larger than Jobs starts alone.
 package sched
 
 import (
@@ -98,19 +99,44 @@ func (s Scheduler) Execute(ctx context.Context, g port.Gate, opt Options) Result
 }
 
 func (s Scheduler) startInOrder(ctx context.Context, st *state, jobs int, stopping bool, done chan<- finished) {
-	for i := 0; i < len(st.order) && st.running < jobs && !stopping; i++ {
+	for i := 0; i < len(st.order) && !stopping; i++ {
 		step := st.order[i]
 		if st.started[i] || st.records[i] != nil || !st.ready(step) || st.locked(step) {
 			continue
 		}
-		st.started[i] = true
-		st.hold(step, true)
-		st.running++
-		if s.Observer != nil {
-			s.Observer.Started(step)
+		group := st.group(i)
+		if st.running > 0 && st.running+len(group) > jobs {
+			continue
 		}
-		go s.launch(ctx, step, done)
+		for _, j := range group {
+			member := st.order[j]
+			if st.locked(member) {
+				continue
+			}
+			st.started[j] = true
+			st.hold(member, true)
+			st.running++
+			if s.Observer != nil {
+				s.Observer.Started(member)
+			}
+			go s.launch(ctx, member, done)
+		}
 	}
+}
+
+func (st *state) group(first int) []int {
+	out := []int{first}
+	for k := 0; k < len(out); k++ {
+		for _, w := range st.order[out[k]].With {
+			j := st.position[w]
+			if slices.Contains(out, j) || st.started[j] || st.records[j] != nil || !st.ready(st.order[j]) {
+				continue
+			}
+			out = append(out, j)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func (s Scheduler) finish(st *state, f finished) bool {

@@ -141,6 +141,7 @@ type runSpec struct {
 	summarize  bool
 	cache      *cacheSpec
 	ui         string
+	affected   map[string]string
 }
 
 func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Writer) (schema.Report, port.RunDir, error) {
@@ -191,6 +192,9 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 	} else {
 		runner := newStepRunner(env, spec.executor, dir)
 		runner.keepTmp = spec.keepTmp
+		if spec.ui != term.UITUI {
+			runner.tty = env.Terminal
+		}
 		if usesIsolation(g) {
 			runner.prefix = projectPrefix(ctx, env)
 		}
@@ -202,7 +206,7 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 		}
 		s := sched.Scheduler{
 			Now:      env.Now,
-			Observer: liveLines{inner: cacheObserver{inner: textreport.Live{W: live, Log: func(id string) string { return shown(runner.log(id)) }}, rc: runner.cache, w: live}, logs: spec.logs},
+			Observer: liveLines{inner: cacheObserver{inner: textreport.Live{W: live, Log: func(id string) string { return shown(runner.log(id)) }}, rc: runner.cache, w: live}, w: live, flag: spec.logs, per: perTaskLogs(g), served: runner.cache.plannedServed, key: runner.cache.keyOf},
 			Run:      runner.run,
 		}
 		opts := sched.Options{Jobs: jobs, FailFast: spec.failFast}
@@ -220,6 +224,9 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 			report.Git.EndTree = endState(end.git)
 		}
 		report.Steps = res.Steps
+		for i := range report.Steps {
+			report.Steps[i].Affected = spec.affected[report.Steps[i].ID]
+		}
 		if err := runner.cache.commit(&report, end); err != nil {
 			return schema.Report{}, port.RunDir{}, err
 		}
@@ -252,20 +259,38 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 }
 
 type liveLines struct {
-	inner sched.Observer
-	logs  string
+	inner  sched.Observer
+	w      io.Writer
+	flag   string
+	per    map[string]string
+	served func(id string) bool
+	key    func(id string) string
+}
+
+func (l liveLines) mode(id string) string {
+	if l.flag != "" {
+		return l.flag
+	}
+	return cmp.Or(l.per[id], logsFull)
 }
 
 func (l liveLines) Started(s port.Step) {
-	if l.logs == "" || l.logs == logsFull {
+	switch l.mode(s.ID) {
+	case logsFull:
 		l.inner.Started(s)
+	case logsNewOnly:
+		if !l.served(s.ID) {
+			l.inner.Started(s)
+		}
 	}
 }
 
 func (l liveLines) Finished(r schema.StepRun) {
-	switch {
-	case l.logs == logsNone:
-	case l.logs == logsErrorsOnly && (r.Status == schema.StatusPassed || r.Status == schema.StatusUnaffected):
+	switch mode := l.mode(r.ID); {
+	case mode == logsNone:
+	case mode == logsErrorsOnly && (r.Status == schema.StatusPassed || r.Status == schema.StatusUnaffected):
+	case mode == logsHashOnly && r.Status != schema.StatusFailed && r.Status != schema.StatusTimedOut:
+		fmt.Fprintf(l.w, "hash     %s  %s\n", r.ID, cmp.Or(l.key(r.ID), "-"))
 	default:
 		l.inner.Finished(r)
 	}
@@ -355,4 +380,14 @@ func endState(end schema.Git) string {
 type gitState struct {
 	git schema.Git
 	ok  bool
+}
+
+func perTaskLogs(g port.Gate) map[string]string {
+	out := map[string]string{}
+	for _, s := range g.Steps {
+		if s.OutputLogs != "" {
+			out[s.ID] = s.OutputLogs
+		}
+	}
+	return out
 }

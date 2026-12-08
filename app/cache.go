@@ -14,8 +14,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/versatile-sh/shinsoku/artifact"
 	"github.com/versatile-sh/shinsoku/core/affect"
 	"github.com/versatile-sh/shinsoku/core/cache"
+	"github.com/versatile-sh/shinsoku/core/envpat"
 	"github.com/versatile-sh/shinsoku/core/plan"
 	"github.com/versatile-sh/shinsoku/fingerprint"
 	"github.com/versatile-sh/shinsoku/gitrepo"
@@ -37,13 +39,18 @@ type cacheSpec struct {
 	full port.Gate
 	cfg  port.CacheConfig
 	mode cache.Mode
+	save bool
 }
 
 func newCacheSpec(g port.Gate, o runOptions) *cacheSpec {
-	if g.Cache == nil || o.noCache {
+	if g.Cache == nil || o.noCache || (!o.sources.Local.Read && !o.sources.Local.Write) {
 		return nil
 	}
-	return &cacheSpec{full: g, cfg: *g.Cache, mode: cache.Mode{Read: !o.force, Agreements: g.Cache.Agreements}}
+	cfg := *g.Cache
+	if o.cacheDir != "" {
+		cfg.Dir = o.cacheDir
+	}
+	return &cacheSpec{full: g, cfg: cfg, save: o.sources.Local.Write, mode: cache.Mode{Read: o.sources.Local.Read && !o.force, Agreements: g.Cache.Agreements}}
 }
 
 func (env Env) cacheStore(cfg port.CacheConfig) (port.Cache, error) {
@@ -55,7 +62,17 @@ func (env Env) cacheStore(cfg port.CacheConfig) (port.Cache, error) {
 	if !ok {
 		return nil, badUsage(fmt.Sprintf("unknown cache store %q, known: %s", name, strings.Join(slices.Sorted(maps.Keys(env.Registry.Caches)), ", ")))
 	}
-	return open(filepath.Join(env.cache(), "shinsoku", "results", projectKey(env.Dir))), nil
+	return open(env.cacheRoot(cfg)), nil
+}
+
+func (env Env) cacheRoot(cfg port.CacheConfig) string {
+	switch {
+	case cfg.Dir == "":
+		return filepath.Join(env.cache(), "shinsoku", "results", projectKey(env.Dir))
+	case filepath.IsAbs(cfg.Dir):
+		return filepath.Clean(cfg.Dir)
+	}
+	return filepath.Join(env.Dir, cfg.Dir)
 }
 
 func (env Env) cacheLedger() fs.CacheLedger {
@@ -155,13 +172,20 @@ func (k *keyer) ingredients(ctx context.Context, def port.Step, command, units [
 		}
 		in.Tools = append(in.Tools, tool)
 	}
-	in.Inherited = fingerprint.Unset(k.keptEnv(), def.Env)
+	in.Inherited = k.inherited(def)
 	ext, err := k.externalDigest(def)
 	if err != nil {
 		return in, err
 	}
 	in.External = ext
 	return in, nil
+}
+
+func (k *keyer) inherited(def port.Step) []string {
+	if def.EnvStrict {
+		return fingerprint.Unset(envpat.Select(k.env.Environ, def.Declared), def.Env)
+	}
+	return envpat.Without(fingerprint.Unset(k.keptEnv(), def.Env), def.PassThrough)
 }
 
 func (k *keyer) externalDigest(def port.Step) (string, error) {
@@ -502,7 +526,7 @@ func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate,
 	}
 	for _, s := range order {
 		def := k.original(s.ID)
-		kd := cache.Keyed{Streak: p.streaks[s.ID], Undeclared: len(def.Inputs) == 0 && !def.DefaultInputs, Reason: cache.Uncacheable(k.spec.full, def, sourced(def), p.keyed)}
+		kd := cache.Keyed{Streak: p.streaks[s.ID], Undeclared: len(def.Inputs) == 0 && !def.DefaultInputs, NeedsFiles: len(def.Outputs) > 0, Reason: cache.Uncacheable(k.spec.full, def, sourced(def), p.keyed)}
 		if kd.Reason == "" {
 			in, err := k.ingredients(ctx, def, s.Run, nil, needKeys(def, p.keyed))
 			switch {
@@ -517,10 +541,14 @@ func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate,
 			e, hit, err := store.Get(kd.Key)
 			if err != nil {
 				fmt.Fprintf(warn, "cache    %s  the entry cannot be read, so it is a miss: %v\n", s.ID, err)
-				_, _ = store.Delete(kd.Key)
+				if k.spec.save {
+					_, _ = store.Delete(kd.Key)
+				}
 			}
 			if hit {
 				kd.Hit, kd.EntryTree, p.entries[s.ID] = true, e.Tree, e
+				_, canRestore := store.(port.Artifacts)
+				kd.Restorable = e.Restores && canRestore
 			}
 		}
 		p.keyed[s.ID] = kd
@@ -550,6 +578,7 @@ type part struct {
 	served   bool
 	stored   bool
 	describe []string
+	before   map[string]artifact.Stamp
 }
 
 type resultCache struct {
@@ -565,6 +594,7 @@ type resultCache struct {
 	units  map[string][]string
 	parts  map[string]*part
 	puts   map[string]port.CacheEntry
+	staged map[string]string
 	checks []schema.CacheCheck
 }
 
@@ -619,9 +649,12 @@ func openCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, rep
 		k.dirty = git.Dirty
 	}
 	pre.decide(run, spec.mode)
-	rc := &resultCache{env: env, spec: spec, store: store, keyer: k, pre: pre, start: git, run: report.Name, live: live, units: map[string][]string{}, parts: map[string]*part{}, puts: map[string]port.CacheEntry{}}
-	mode := "write-only: passing results are stored, none is used (--force)"
-	if spec.mode.Read {
+	rc := &resultCache{env: env, spec: spec, store: store, keyer: k, pre: pre, start: git, run: report.Name, live: live, units: map[string][]string{}, parts: map[string]*part{}, puts: map[string]port.CacheEntry{}, staged: map[string]string{}}
+	mode := "write-only: passing results are stored, none is used"
+	switch {
+	case spec.mode.Read && !spec.save:
+		mode = fmt.Sprintf("read-only: a hit is used after %d agreements in a row with real runs, and nothing is stored", spec.mode.Agreements)
+	case spec.mode.Read:
 		mode = fmt.Sprintf("read-write: a hit is used after %d agreements in a row with real runs", spec.mode.Agreements)
 	}
 	fmt.Fprintf(live, "cache: %s\n", mode)
@@ -642,6 +675,9 @@ func (rc *resultCache) decide(ctx context.Context, step port.Step) *part {
 	}
 	d := rc.pre.decisions[logicalID]
 	pt.key, pt.decision, pt.reason, pt.describe = kd.Key, d.Decision, d.Reason, cache.Describe(rc.pre.ingr[logicalID])
+	if d.Decision != schema.CacheServed {
+		rc.snapshot(def, pt)
+	}
 	if e, ok := rc.pre.entries[logicalID]; ok {
 		pt.entry, pt.hit = e, true
 	}
@@ -685,11 +721,11 @@ func (r *stepRunner) fromCache(ctx context.Context, step port.Step, inv port.Inv
 	if pt.decision != schema.CacheServed {
 		return port.Outcome{}, false
 	}
-	text := fmt.Sprintf("shinsoku: served from the cache: key %s, run %s, commit %s; nothing ran\n", pt.key, pt.entry.Run, pt.entry.Commit)
-	if len(pt.entry.LogTail) > 0 {
-		text += "shinsoku: the end of that run's log:\n" + strings.Join(pt.entry.LogTail, "\n") + "\n"
+	if err := rc.restore(rc.keyer.original(step.ID), pt); err != nil {
+		pt.decision, pt.reason = schema.CacheShadow, "the hit is not used: its output files cannot be restored: "+err.Error()
+		return port.Outcome{}, false
 	}
-	if err := os.WriteFile(inv.Log, []byte(text), 0o600); err != nil {
+	if err := rc.replay(pt, inv.Log); err != nil {
 		pt.decision, pt.reason = schema.CacheShadow, "the hit is not used: "+err.Error()
 		return port.Outcome{}, false
 	}
@@ -721,7 +757,7 @@ func (r *stepRunner) toCache(ctx context.Context, step port.Step, inv port.Invoc
 		pt.verdict = verdict
 		rc.check(pt, step.ID, verdict, reason)
 		if verdict == schema.VerdictMiss || (verdict == schema.VerdictUnproven && real.Status == schema.StatusFailed) {
-			_, _ = rc.store.Delete(pt.key)
+			rc.forget(pt.key)
 		}
 		if verdict == schema.VerdictMiss {
 			rc.printMiss(step.ID, pt, reason, differ)
@@ -730,16 +766,27 @@ func (r *stepRunner) toCache(ctx context.Context, step port.Step, inv port.Invoc
 		rc.check(pt, step.ID, schema.CacheAbsent, "")
 	}
 	if out.Status == schema.StatusFailed || out.Status == schema.StatusTimedOut {
-		_, _ = rc.store.Delete(pt.key)
+		rc.forget(pt.key)
 		return
 	}
-	if out.Status != schema.StatusPassed || pt.noStore != "" {
+	if out.Status != schema.StatusPassed || pt.noStore != "" || !rc.spec.save {
 		return
 	}
 	tail, _ := fs.Tail(inv.Log, logTail)
+	token := r.dir.Name + "/" + step.ID
+	files, kept, err := rc.stage(rc.keyer.original(step.ID), pt, inv.Log, token)
+	if err != nil {
+		fmt.Fprintf(rc.live, "cache    %s  not stored: %v\n", step.ID, err)
+		return
+	}
 	e := port.CacheEntry{
 		Key: pt.key, Step: pt.logical, Part: step.ID, Status: out.Status, ExitCode: out.ExitCode, WallMS: rc.env.Now().Sub(pt.start).Milliseconds(),
-		Run: r.dir.Name, RunDir: r.dir.Path, Time: rc.env.Now().UTC(), LogTail: tail,
+		Run: r.dir.Name, RunDir: r.dir.Path, Time: rc.env.Now().UTC(), LogTail: tail, HasLog: kept, Files: files, Restores: kept && len(rc.keyer.original(step.ID).Outputs) > 0,
+	}
+	if kept {
+		rc.mu.Lock()
+		rc.staged[step.ID] = token
+		rc.mu.Unlock()
 	}
 	if rc.start != nil {
 		e.Commit, e.Tree = rc.start.Head, rc.start.Tree
@@ -789,7 +836,10 @@ func (rc *resultCache) commit(report *schema.Report, end gitState) error {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
 	report.Cache = &schema.RunCache{Mode: schema.CacheWrite, Agreements: rc.spec.mode.Agreements}
-	if rc.spec.mode.Read {
+	switch {
+	case rc.spec.mode.Read && !rc.spec.save:
+		report.Cache.Mode = schema.CacheRead
+	case rc.spec.mode.Read:
 		report.Cache.Mode = schema.CacheReadWrite
 	}
 	now, ok := end.git, end.ok
@@ -806,7 +856,7 @@ func (rc *resultCache) commit(report *schema.Report, end gitState) error {
 	if report.Cache.NotStored == "" && report.Status != schema.StatusCancelled {
 		for _, id := range slices.Sorted(maps.Keys(rc.puts)) {
 			e := rc.puts[id]
-			if err := rc.store.Put(e.Key, e); err != nil {
+			if err := rc.publish(id, e); err != nil {
 				fmt.Fprintf(rc.live, "cache    %s  not stored: %v\n", id, err)
 				continue
 			}
@@ -815,6 +865,10 @@ func (rc *resultCache) commit(report *schema.Report, end gitState) error {
 				pt.stored = true
 			}
 		}
+	}
+	rc.dropStaged()
+	if report.Cache.Stored > 0 {
+		rc.evict()
 	}
 	if report.Cache.NotStored != "" {
 		fmt.Fprintf(rc.live, "cache: nothing stored: %s\n", report.Cache.NotStored)
@@ -933,8 +987,42 @@ func planCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, wri
 		return nil, err
 	}
 	mode := schema.CacheWrite
-	if spec.mode.Read {
+	switch {
+	case spec.mode.Read && !spec.save:
+		mode = schema.CacheRead
+	case spec.mode.Read:
 		mode = schema.CacheReadWrite
 	}
 	return &schema.CachePlan{Mode: mode, Agreements: spec.mode.Agreements, Steps: pre.order}, nil
+}
+
+func (rc *resultCache) forget(key string) {
+	if rc.spec.save {
+		_, _ = rc.store.Delete(key)
+	}
+}
+
+func (rc *resultCache) evict() {
+	cfg := rc.spec.cfg
+	if cfg.MaxAge <= 0 && cfg.MaxSize <= 0 {
+		return
+	}
+	items, err := rc.store.List()
+	if err != nil {
+		fmt.Fprintf(rc.live, "cache: cannot evict: %v\n", err)
+		return
+	}
+	keep := map[string]bool{}
+	for _, e := range rc.puts {
+		keep[e.Key] = true
+	}
+	var gone int
+	for _, key := range cache.Evict(items, rc.env.Now(), cfg.MaxAge, cfg.MaxSize, keep) {
+		if ok, _ := rc.store.Delete(key); ok {
+			gone++
+		}
+	}
+	if gone > 0 {
+		fmt.Fprintf(rc.live, "cache: evicted %s over the limits\n", plural(gone, "entry"))
+	}
 }

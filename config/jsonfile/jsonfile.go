@@ -9,9 +9,11 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/versatile-sh/shinsoku/core/cache"
 	"github.com/versatile-sh/shinsoku/core/plan"
 	"github.com/versatile-sh/shinsoku/port"
 )
@@ -37,9 +39,9 @@ func (Format) Encode(cfg port.Config) ([]byte, error) { return Encode(cfg) }
 // Starter implements port.ConfigFormat.
 func (Format) Starter() []byte { return Starter() }
 
-var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "cache", "tools", "ui"}
+var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "globalPassThroughEnv", "envMode", "cache", "cacheDir", "cacheMaxAge", "cacheMaxSize", "tools", "ui"}
 
-var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "env", "dir", "locks", "isolate", "timeout", "go"}
+var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "outputLogs", "env", "passThroughEnv", "dir", "locks", "isolate", "timeout", "go", "persistent", "interactive", "interruptible", "with"}
 
 // Parse reads shinsoku.json content; path is only used in messages. Any broken rule fails the whole file.
 func Parse(path string, data []byte) (port.Config, error) {
@@ -51,7 +53,7 @@ func Parse(path string, data []byte) (port.Config, error) {
 }
 
 func parse(data []byte) (port.Gate, string, error) {
-	top, _, err := object(data, "the file", topKeys, "the file takes $schema, tasks, globalDependencies, globalEnv (or env), cache, tools and ui")
+	top, _, err := object(data, "the file", topKeys, "the file takes $schema, tasks, globalDependencies, globalEnv (or env), globalPassThroughEnv, envMode, cache, cacheDir, cacheMaxAge, cacheMaxSize, tools and ui")
 	if err != nil {
 		return port.Gate{}, "", err
 	}
@@ -66,14 +68,27 @@ func parse(data []byte) (port.Gate, string, error) {
 	if err := decode(top["globalDependencies"], &g.Always, "globalDependencies", "a list of globs"); err != nil {
 		return port.Gate{}, "", err
 	}
-	env, err := gateEnv(top)
+	env, declared, err := gateEnv(top)
 	if err != nil {
 		return port.Gate{}, "", err
+	}
+	var passed []string
+	if err := decode(top["globalPassThroughEnv"], &passed, "globalPassThroughEnv", "a list of variable names"); err != nil {
+		return port.Gate{}, "", err
+	}
+	if err := decode(top["envMode"], &g.EnvMode, "envMode", "loose or strict"); err != nil {
+		return port.Gate{}, "", err
+	}
+	if g.EnvMode != "" && g.EnvMode != "loose" && g.EnvMode != "strict" {
+		return port.Gate{}, "", fmt.Errorf("envMode %q is not loose or strict", g.EnvMode)
 	}
 	if top["cache"] != nil {
 		if g.Cache, err = cacheConfig(top["cache"]); err != nil {
 			return port.Gate{}, "", err
 		}
+	}
+	if err := cacheLimits(top, g.Cache); err != nil {
+		return port.Gate{}, "", err
 	}
 	if err := decode(top["tools"], &g.Tools, "tools", "a list of commands"); err != nil {
 		return port.Gate{}, "", err
@@ -91,6 +106,8 @@ func parse(data []byte) (port.Gate, string, error) {
 			return port.Gate{}, "", err
 		}
 		s.Env = plan.MergeEnv(env, s.Env)
+		s.Declared = slices.Concat(declared, s.Declared)
+		s.PassThrough = slices.Concat(passed, s.PassThrough)
 		g.Steps = append(g.Steps, s)
 	}
 	if err := plan.ValidateFile(g); err != nil {
@@ -99,15 +116,43 @@ func parse(data []byte) (port.Gate, string, error) {
 	return g, ui, nil
 }
 
-func gateEnv(top map[string]json.RawMessage) (map[string]string, error) {
+func gateEnv(top map[string]json.RawMessage) (map[string]string, []string, error) {
 	if top["globalEnv"] != nil && top["env"] != nil {
-		return nil, errors.New("both globalEnv and env are set (fix: keep one; they mean the same: variables every task gets)")
+		return nil, nil, errors.New("both globalEnv and env are set (fix: keep one; they mean the same: variables every task gets)")
 	}
 	key := "globalEnv"
 	if top["env"] != nil {
 		key = "env"
 	}
-	return envMap(top[key], key)
+	return envFields(top[key], key)
+}
+
+func cacheLimits(top map[string]json.RawMessage, c *port.CacheConfig) error {
+	var dir, age, size string
+	for key, into := range map[string]*string{"cacheDir": &dir, "cacheMaxAge": &age, "cacheMaxSize": &size} {
+		if err := decode(top[key], into, key, "a string"); err != nil {
+			return err
+		}
+		if *into != "" && c == nil {
+			return fmt.Errorf(`%s is set and caching is off (fix: add "cache": {"agreements": 20}, or remove %s)`, key, key)
+		}
+	}
+	if c == nil {
+		return nil
+	}
+	c.Dir = dir
+	var err error
+	if age != "" {
+		if c.MaxAge, err = cache.ParseAge(age); err != nil {
+			return fmt.Errorf("cacheMaxAge: %w", err)
+		}
+	}
+	if size != "" {
+		if c.MaxSize, err = cache.ParseSize(size); err != nil {
+			return fmt.Errorf("cacheMaxSize: %w", err)
+		}
+	}
+	return nil
 }
 
 func cacheConfig(raw json.RawMessage) (*port.CacheConfig, error) {
@@ -129,7 +174,7 @@ func cacheConfig(raw json.RawMessage) (*port.CacheConfig, error) {
 
 func task(id string, raw json.RawMessage) (port.Step, error) {
 	where := fmt.Sprintf("task %q", id)
-	fields, _, err := object(raw, where, taskKeys, "a task takes command, dependsOn, inputs, outputs, cache, env, dir, locks, isolate, timeout and go")
+	fields, _, err := object(raw, where, taskKeys, "a task takes command, dependsOn, inputs, outputs, outputLogs, cache, env, passThroughEnv, dir, locks, isolate, timeout, go, persistent, interactive, interruptible and with")
 	if err != nil {
 		return port.Step{}, err
 	}
@@ -155,7 +200,16 @@ func task(id string, raw json.RawMessage) (port.Step, error) {
 		return port.Step{}, err
 	}
 	s.NoCache = !cache
-	if s.Env, err = envMap(fields["env"], where+" env"); err != nil {
+	if err := decode(fields["outputLogs"], &s.OutputLogs, where+" outputLogs", "full, hash-only, new-only, errors-only or none"); err != nil {
+		return port.Step{}, err
+	}
+	if !slices.Contains([]string{"", "full", "hash-only", "new-only", "errors-only", "none"}, s.OutputLogs) {
+		return port.Step{}, fmt.Errorf("%s outputLogs %q is not full, hash-only, new-only, errors-only or none", where, s.OutputLogs)
+	}
+	if s.Env, s.Declared, err = envFields(fields["env"], where+" env"); err != nil {
+		return port.Step{}, err
+	}
+	if err := decode(fields["passThroughEnv"], &s.PassThrough, where+" passThroughEnv", "a list of variable names"); err != nil {
 		return port.Step{}, err
 	}
 	if err := decode(fields["dir"], &s.Dir, where+" dir", "a directory relative to the project root"); err != nil {
@@ -171,12 +225,28 @@ func task(id string, raw json.RawMessage) (port.Step, error) {
 	if s.Timeout, err = duration(fields["timeout"], where+" timeout"); err != nil {
 		return port.Step{}, err
 	}
+	if err := persistence(&s, fields, where); err != nil {
+		return port.Step{}, err
+	}
 	if fields["go"] != nil {
 		if s.Go, err = goTask(fields["go"], where); err != nil {
 			return port.Step{}, err
 		}
 	}
 	return s, nil
+}
+
+func persistence(s *port.Step, fields map[string]json.RawMessage, where string) error {
+	if err := decode(fields["persistent"], &s.Persistent, where+" persistent", "true or false"); err != nil {
+		return err
+	}
+	if err := decode(fields["interactive"], &s.Interactive, where+" interactive", "true or false"); err != nil {
+		return err
+	}
+	if err := decode(fields["interruptible"], &s.Interruptible, where+" interruptible", "true or false"); err != nil {
+		return err
+	}
+	return decode(fields["with"], &s.With, where+" with", "a list of task names")
 }
 
 func goTask(raw json.RawMessage, where string) (*port.GoTask, error) {
@@ -210,19 +280,19 @@ func strings1(raw json.RawMessage, where, want string) ([]string, error) {
 	return list, nil
 }
 
-func envMap(raw json.RawMessage, where string) (map[string]string, error) {
+func envFields(raw json.RawMessage, where string) (map[string]string, []string, error) {
 	if raw == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var names []string
 	if json.Unmarshal(raw, &names) == nil {
-		return nil, fmt.Errorf(`%s is a list of names, as in turbo.json; here it holds the values a step gets (fix: {"NAME": "value"}; a variable already in the environment needs no entry)`, where)
+		return nil, names, nil
 	}
 	var m map[string]string
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, fmt.Errorf(`%s must map names to string values, for example {"CGO_ENABLED": "0"}`, where)
+		return nil, nil, fmt.Errorf(`%s must be a list of names, for example ["NODE_ENV", "NEXT_PUBLIC_*", "!SECRET"], or map names to string values, for example {"CGO_ENABLED": "0"}`, where)
 	}
-	return m, nil
+	return m, nil, nil
 }
 
 func duration(raw json.RawMessage, where string) (time.Duration, error) {
@@ -337,7 +407,15 @@ func Encode(cfg port.Config) ([]byte, error) {
 		return nil, fmt.Errorf("%s holds exactly one gate, and %d were given (fix: write shinsoku.yml, which holds several): %w", Name, len(cfg.Gates), port.ErrInvalid)
 	}
 	g := cfg.Gates[0]
+	for _, s := range g.Steps {
+		if len(s.Env) > 0 && len(s.Declared) > 0 {
+			return nil, fmt.Errorf("task %q sets values and declares names, and one env holds only one of them (fix: keep the values in env and drop the declared names, or the reverse): %w", s.ID, port.ErrInvalid)
+		}
+	}
 	var doc ordered
+	if g.EnvMode != "" {
+		doc = append(doc, pair{"envMode", g.EnvMode})
+	}
 	if cfg.UI != "" {
 		doc = append(doc, pair{"ui", cfg.UI})
 	}
@@ -353,6 +431,15 @@ func Encode(cfg port.Config) ([]byte, error) {
 			c = append(c, pair{"ignore-env", g.Cache.IgnoreEnv})
 		}
 		doc = append(doc, pair{"cache", c})
+	}
+	if g.Cache != nil && g.Cache.Dir != "" {
+		doc = append(doc, pair{"cacheDir", g.Cache.Dir})
+	}
+	if g.Cache != nil && g.Cache.MaxAge > 0 {
+		doc = append(doc, pair{"cacheMaxAge", g.Cache.MaxAge.String()})
+	}
+	if g.Cache != nil && g.Cache.MaxSize > 0 {
+		doc = append(doc, pair{"cacheMaxSize", strconv.FormatInt(g.Cache.MaxSize, 10)})
 	}
 	if len(g.Tools) > 0 {
 		doc = append(doc, pair{"tools", g.Tools})
@@ -396,6 +483,12 @@ func taskOf(s port.Step) ordered {
 		}
 		t = append(t, pair{"env", env})
 	}
+	if len(s.Declared) > 0 {
+		t = append(t, pair{"env", s.Declared})
+	}
+	if len(s.PassThrough) > 0 {
+		t = append(t, pair{"passThroughEnv", s.PassThrough})
+	}
 	if len(s.Locks) > 0 {
 		t = append(t, pair{"locks", s.Locks})
 	}
@@ -413,6 +506,21 @@ func taskOf(s port.Step) ordered {
 	}
 	if s.NoCache {
 		t = append(t, pair{"cache", false})
+	}
+	if s.Persistent {
+		t = append(t, pair{"persistent", true})
+	}
+	if s.Interactive {
+		t = append(t, pair{"interactive", true})
+	}
+	if s.Interruptible {
+		t = append(t, pair{"interruptible", true})
+	}
+	if len(s.With) > 0 {
+		t = append(t, pair{"with", s.With})
+	}
+	if s.OutputLogs != "" {
+		t = append(t, pair{"outputLogs", s.OutputLogs})
 	}
 	if s.Go != nil {
 		g := ordered{}
