@@ -4,7 +4,6 @@ package plan
 import (
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -14,7 +13,16 @@ import (
 
 const globFix = "write a path relative to the project root, such as src/** or **/*.go, with every [ closed"
 
-var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:._#-]*$`)
+func validID(id string) bool {
+	for i := range len(id) {
+		c := id[i]
+		alnum := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+		if !alnum && (i == 0 || !strings.ContainsRune(":._#-", rune(c))) {
+			return false
+		}
+	}
+	return id != ""
+}
 
 // ValidateFile is Validate for a gate as a configuration file writes it: no id holds a '#'.
 func ValidateFile(g port.Gate) error {
@@ -71,7 +79,7 @@ func Validate(g port.Gate) error {
 }
 
 func validateStep(gate string, s port.Step) error {
-	if !idPattern.MatchString(s.ID) || strings.Contains(s.ID, "..") {
+	if !validID(s.ID) || strings.Contains(s.ID, "..") {
 		return invalid(gate, s.ID, "has an invalid id", "use letters, digits, '.', '_', ':' and '-', starting with a letter or digit")
 	}
 	if len(s.Run) == 0 {

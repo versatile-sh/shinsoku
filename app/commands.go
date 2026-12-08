@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/versatile-sh/shinsoku/core/sched"
@@ -268,11 +269,11 @@ func unfinished(name string) error {
 	return fmt.Errorf("run %s did not finish: it is still running, or shinsoku was stopped before it wrote the result", name)
 }
 
-var nonLabel = regexp.MustCompile(`[^a-z0-9]+`)
+var nonLabel = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`[^a-z0-9]+`) })
 
 func runName(now time.Time, head string, mode schema.Mode, label string) string {
 	name := fmt.Sprintf("%s-%s-%s", now.UTC().Format("20060102T150405Z"), head, mode)
-	if l := strings.Trim(nonLabel.ReplaceAllString(strings.ToLower(label), "-"), "-"); l != "" {
+	if l := strings.Trim(nonLabel().ReplaceAllString(strings.ToLower(label), "-"), "-"); l != "" {
 		if len(l) > 40 {
 			l = strings.TrimRight(l[:40], "-")
 		}
