@@ -233,3 +233,22 @@ func TestForceDoesNotReplaceAFolderWithAFile(t *testing.T) {
 		t.Fatal("a.txt was written before the conflict stopped the plan")
 	}
 }
+
+func TestWriteRefusesAPlanThatClashesWithItself(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for want, files := range map[string][]generate.File{
+		"a (a file where a folder goes)": {{Path: "a", Mode: 0o644}, {Path: "a/b", Mode: 0o644}},
+		"x (planned twice)":              {{Path: "x", Mode: 0o644}, {Path: "x", Mode: 0o644}},
+	} {
+		if err := generate.Write(root, files, true); !errors.Is(err, generate.ErrExists) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", want, err)
+		}
+	}
+	if left, _ := os.ReadDir(root.Name()); len(left) != 0 {
+		t.Fatalf("a refused plan left %v", left)
+	}
+}

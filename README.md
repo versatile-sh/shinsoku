@@ -332,7 +332,7 @@ A custom generator is a folder `generators/<name>/` with a `generator.json`:
 Both forms check the whole plan before writing anything:
 
 - A path that renders outside the project, an absolute path or one with `..`, is refused, and writes go through the project root, so a symlink cannot lead out of it. A `generators/` folder or generator folder that is a symbolic link is refused.
-- A file that already exists stops the command with nothing written, unless `--force`. A folder where a file goes, or a file where a folder goes, stops it even with `--force`.
+- A file that already exists stops the command with nothing written, unless `--force`. A folder where a file goes, a file where a folder goes, or two files of the plan on one path stop it even with `--force`. A write that fails halfway removes what it created and puts back what it overwrote.
 - In a JS workspace, a generated `package.json` must land in a folder the workspace globs cover and carry a name no other package, and no other file of the plan, has. After writing, the workspace is read again and each new package is shown as it joins. Outside a workspace, a `package.json` is written like any other file.
 - `--dry-run` prints the files that would be written and writes nothing; it fails where the real run would.
 

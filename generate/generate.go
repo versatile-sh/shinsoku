@@ -223,10 +223,20 @@ var ErrExists = errors.New("file exists")
 // replacing a regular file or link.
 func Conflicts(root *os.Root, files []File, force bool) []string {
 	var out []string
+	planned := make(map[string]bool, len(files))
+	for _, f := range files {
+		if planned[f.Path] {
+			out = append(out, f.Path+" (planned twice)")
+		}
+		planned[f.Path] = true
+	}
 	seen := map[string]bool{}
 	for _, f := range files {
 		for dir := path.Dir(f.Path); dir != "." && !seen[dir]; dir = path.Dir(dir) {
 			seen[dir] = true
+			if planned[dir] {
+				out = append(out, dir+" (a file where a folder goes)")
+			}
 			info, err := root.Stat(dir)
 			switch {
 			case errors.Is(err, iofs.ErrNotExist):
@@ -251,33 +261,109 @@ func Conflicts(root *os.Root, files []File, force bool) []string {
 	return slices.Compact(out)
 }
 
-// Write writes files under root, creating the folders. It checks the whole plan first and writes nothing when
-// Conflicts finds one; every path goes through root, so nothing lands outside it.
+// Write writes files under root, creating the folders. It writes nothing when Conflicts finds one, and when a
+// write fails it removes what it created and restores what it overwrote; every path goes through root.
 func Write(root *os.Root, files []File, force bool) error {
 	if c := Conflicts(root, files, force); len(c) > 0 {
 		return fmt.Errorf("%w: %s (fix: remove them, choose another destination, or --force for files)", ErrExists, strings.Join(c, ", "))
 	}
+	return writeAll(root, files, force)
+}
+
+type saved struct {
+	path string
+	data []byte
+	mode iofs.FileMode
+	had  bool
+}
+
+func writeAll(root *os.Root, files []File, force bool) error {
 	flags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
 	if !force {
 		flags |= os.O_EXCL
 	}
+	var dirs []string
+	var done []saved
 	for _, f := range files {
-		if dir := path.Dir(f.Path); dir != "." {
-			if err := root.MkdirAll(dir, 0o755); err != nil {
-				return err
+		made, err := mkdirs(root, path.Dir(f.Path))
+		dirs = append(dirs, made...)
+		if err == nil {
+			var s saved
+			s, err = save(root, f.Path)
+			if err == nil {
+				done = append(done, s)
+				err = writeFile(root, f, flags)
 			}
 		}
-		out, err := root.OpenFile(f.Path, flags, f.Mode|0o200)
 		if err != nil {
-			return err
+			return errors.Join(err, undo(root, done, dirs))
 		}
-		_, werr := out.Write(f.Data)
-		if cerr := out.Close(); werr == nil {
-			werr = cerr
+	}
+	return nil
+}
+
+func mkdirs(root *os.Root, dir string) ([]string, error) {
+	var missing []string
+	for ; dir != "."; dir = path.Dir(dir) {
+		if _, err := root.Lstat(dir); err == nil {
+			break
 		}
-		if werr != nil {
-			return werr
+		missing = append(missing, dir)
+	}
+	var made []string
+	for i := len(missing) - 1; i >= 0; i-- {
+		if err := root.Mkdir(missing[i], 0o755); err != nil {
+			return made, err
 		}
+		made = append(made, missing[i])
+	}
+	return made, nil
+}
+
+func save(root *os.Root, name string) (saved, error) {
+	info, err := root.Lstat(name)
+	if errors.Is(err, iofs.ErrNotExist) {
+		return saved{path: name}, nil
+	}
+	if err != nil {
+		return saved{}, err
+	}
+	data, err := root.ReadFile(name)
+	if err != nil {
+		return saved{}, err
+	}
+	return saved{path: name, data: data, mode: info.Mode().Perm(), had: true}, nil
+}
+
+func writeFile(root *os.Root, f File, flags int) error {
+	out, err := root.OpenFile(f.Path, flags, f.Mode|0o200)
+	if err != nil {
+		return err
+	}
+	_, werr := out.Write(f.Data)
+	if cerr := out.Close(); werr == nil {
+		werr = cerr
+	}
+	return werr
+}
+
+func undo(root *os.Root, done []saved, dirs []string) error {
+	var errs []error
+	for i := len(done) - 1; i >= 0; i-- {
+		s := done[i]
+		var err error
+		if s.had {
+			err = root.WriteFile(s.path, s.data, s.mode)
+		} else if err = root.Remove(s.path); errors.Is(err, iofs.ErrNotExist) {
+			err = nil
+		}
+		errs = append(errs, err)
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		errs = append(errs, root.Remove(dirs[i]))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("undo a partial write: %w", err)
 	}
 	return nil
 }

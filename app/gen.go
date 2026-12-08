@@ -71,12 +71,13 @@ func genList(env Env, args []string, stdout, stderr io.Writer) error {
 			fmt.Fprintf(stderr, "shinsoku: %s/workspace is hidden by the built-in workspace generator (fix: rename the folder)\n", generatorsDir)
 			continue
 		}
-		g, err := loadGenerator(env, e.Name())
+		g, closeRoot, err := loadGenerator(env, e.Name())
 		switch {
 		case errors.Is(err, iofs.ErrNotExist):
 		case err != nil:
 			fmt.Fprintf(stdout, "%s  (broken: %v)\n", e.Name(), err)
 		default:
+			closeRoot()
 			fmt.Fprintf(stdout, "%s  %s\n", g.Name, g.Description)
 		}
 	}
@@ -94,17 +95,21 @@ func generatorsFolder(env Env, name string) (string, error) {
 	return path.Join(dir, name), nil
 }
 
-func loadGenerator(env Env, name string) (generate.Generator, error) {
+func loadGenerator(env Env, name string) (generate.Generator, func(), error) {
 	dir, err := generatorsFolder(env, name)
 	if err != nil {
-		return generate.Generator{}, err
+		return generate.Generator{}, nil, err
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return generate.Generator{}, err
+		return generate.Generator{}, nil, err
 	}
-	defer root.Close()
-	return generate.Load(root.FS(), name)
+	g, err := generate.Load(root.FS(), name)
+	if err != nil {
+		root.Close()
+		return generate.Generator{}, nil, err
+	}
+	return g, func() { root.Close() }, nil
 }
 
 type genOptions struct {
@@ -185,7 +190,7 @@ func genTemplate(env Env, name string, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	g, err := loadGenerator(env, name)
+	g, closeRoot, err := loadGenerator(env, name)
 	if errors.Is(err, iofs.ErrNotExist) {
 		return badUsage(fmt.Sprintf("no generator %q: %s/%s/%s is missing (shinsoku gen lists the generators)", name, generatorsDir, name, generate.Manifest))
 	}
@@ -196,6 +201,7 @@ func genTemplate(env Env, name string, args []string, stdout io.Writer) error {
 	if err != nil {
 		return badUsage(err.Error())
 	}
+	defer closeRoot()
 	o, err := parseGenFlags(args, g.Prompts)
 	if err != nil {
 		return err
