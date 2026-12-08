@@ -5,8 +5,9 @@ import (
 	"os"
 
 	"github.com/versatile-sh/shinsoku/app"
+	"github.com/versatile-sh/shinsoku/cmd/shinsoku/early"
 )
 
 func main() {
-	os.Exit(app.Main(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(app.MainWith(os.Args[1:], os.Stdout, os.Stderr, early.Session))
 }

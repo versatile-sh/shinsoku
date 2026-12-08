@@ -136,6 +136,8 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	if env, err = env.at(o.cwd); err != nil {
 		return err
 	}
+	rec := startRecording(env, o)
+	stdout, stderr = rec.tee(stdout, stderr)
 	cfg, err := loadConfig(env)
 	if err != nil {
 		return err
@@ -165,13 +167,14 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 		allowDirty: o.allowDirty, executor: executor, logs: o.outputLogs, summarize: o.summarize, cache: cached,
 	}
 	spec.ui = chooseUI(env, o, cfg, stderr)
-	report, _, err := execute(ctx, env, spec, stdout, stderr)
+	report, dir, err := execute(ctx, env, spec, stdout, stderr)
 	if err != nil {
 		return err
 	}
 	if !report.Succeeded() {
 		return errFailed
 	}
+	rec.keep(env, spec, report, dir)
 	return nil
 }
 
