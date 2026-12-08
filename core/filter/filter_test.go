@@ -99,7 +99,7 @@ func TestSelect(t *testing.T) {
 				}
 				sels = append(sels, s)
 			}
-			got, notes, err := filter.Select(diamond(), always, sels, touched)
+			got, notes, err := filter.Select(diamond(), always, sels, touched, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -114,7 +114,7 @@ func TestSelect(t *testing.T) {
 }
 
 func TestSelectNoSelectorsChoosesEveryPackage(t *testing.T) {
-	got, _, err := filter.Select(diamond(), always, nil, nil)
+	got, _, err := filter.Select(diamond(), always, nil, nil, nil)
 	if err != nil || len(got) != 6 {
 		t.Fatalf("got %v, %v", got, err)
 	}
@@ -122,7 +122,7 @@ func TestSelectNoSelectorsChoosesEveryPackage(t *testing.T) {
 
 func TestSelectUnknownNameNamesTheFix(t *testing.T) {
 	s, _ := filter.Parse("nope")
-	_, _, err := filter.Select(diamond(), always, []filter.Selector{s}, nil)
+	_, _, err := filter.Select(diamond(), always, []filter.Selector{s}, nil, nil)
 	var syn filter.SyntaxError
 	if !errors.As(err, &syn) || !strings.Contains(err.Error(), "fix: use one of") {
 		t.Fatalf("err %v", err)
@@ -133,7 +133,7 @@ func TestSelectShallowCloneCountsEveryPackageChanged(t *testing.T) {
 	s, _ := filter.Parse("[main...HEAD]")
 	got, notes, err := filter.Select(diamond(), always, []filter.Selector{s}, func(filter.Range) ([]string, error) {
 		return nil, port.ErrShallow
-	})
+	}, nil)
 	if err != nil || len(got) != 6 || len(notes) != 1 || !strings.Contains(notes[0], "every package counts as changed") {
 		t.Fatalf("got %v notes %v err %v", got, notes, err)
 	}
@@ -146,7 +146,7 @@ func TestSelectAsksEachRangeOnce(t *testing.T) {
 	_, _, err := filter.Select(diamond(), always, []filter.Selector{s1, s2}, func(filter.Range) ([]string, error) {
 		calls++
 		return nil, nil
-	})
+	}, nil)
 	if err != nil || calls != 1 {
 		t.Fatalf("calls %d err %v", calls, err)
 	}
@@ -192,7 +192,7 @@ func TestParse(t *testing.T) {
 func TestWhy(t *testing.T) {
 	names := []string{"@acme/ui", "a", "b", "d", "web"}
 	files := []string{"packages/d/1", "packages/d/2", "packages/d/3", "packages/d/4", "libs/ui/x"}
-	got, err := filter.Why(diamond(), always, files, names)
+	got, err := filter.Why(diamond(), always, files, nil, names)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,8 +206,41 @@ func TestWhy(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v", got)
 	}
-	got, err = filter.Why(diamond(), always, []string{"turbo.json"}, []string{"a"})
+	got, err = filter.Why(diamond(), always, []string{"turbo.json"}, nil, []string{"a"})
 	if err != nil || got["a"] != "global dependency turbo.json changed" {
 		t.Errorf("global: %v %v", got, err)
+	}
+}
+
+func TestLockedPackagesCountAsChanged(t *testing.T) {
+	s, _ := filter.Parse("...[HEAD~1]")
+	locked := map[string]string{"c": "dependencies changed in package-lock.json"}
+	got, _, err := filter.Select(diamond(), always, []filter.Selector{s}, func(filter.Range) ([]string, error) {
+		return []string{"package-lock.json"}, nil
+	}, func(r filter.Range, files []string) (map[string]string, error) {
+		if r.From != "HEAD~1" || !reflect.DeepEqual(files, []string{"package-lock.json"}) {
+			t.Errorf("asked %+v %v", r, files)
+		}
+		return locked, nil
+	})
+	if err != nil || !reflect.DeepEqual(got, []string{"a", "c", "web"}) {
+		t.Fatalf("got %v err %v", got, err)
+	}
+	why, err := filter.Why(diamond(), always, []string{"package-lock.json"}, locked, got)
+	want := map[string]string{"c": locked["c"], "a": "depends on changed c", "web": "depends on changed c"}
+	if err != nil || !reflect.DeepEqual(why, want) {
+		t.Errorf("why %v err %v", why, err)
+	}
+}
+
+func TestLockedErrorStopsTheSelection(t *testing.T) {
+	s, _ := filter.Parse("[HEAD~1]")
+	_, _, err := filter.Select(diamond(), always, []filter.Selector{s}, func(filter.Range) ([]string, error) {
+		return []string{"package-lock.json"}, nil
+	}, func(filter.Range, []string) (map[string]string, error) {
+		return nil, errors.New("boom")
+	})
+	if err == nil || err.Error() != "boom" {
+		t.Errorf("err %v", err)
 	}
 }

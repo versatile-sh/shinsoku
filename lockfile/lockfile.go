@@ -63,6 +63,9 @@ type parsed struct {
 	bind    func(pkg port.Package, deps []lockDep) ([]lockDep, error)
 }
 
+// Files are the lockfile names Closures reads at the workspace root.
+var Files = []string{npmLock, pnpmLock, yarnLock, bunLock, bunLockB}
+
 // Closures returns, per workspace package, the digest of the lockfile entries its external dependencies reach.
 // A missing lockfile returns an empty map; a lockfile that cannot be parsed returns an error.
 func Closures(root, manager string, w port.Workspace) (map[string]string, error) {
@@ -71,10 +74,11 @@ func Closures(root, manager string, w port.Workspace) (map[string]string, error)
 		return nil, err
 	}
 	defer r.Close()
-	return closures(r.FS(), manager, w)
+	return ClosuresIn(r.FS(), manager, w)
 }
 
-func closures(fsys iofs.FS, manager string, w port.Workspace) (map[string]string, error) {
+// ClosuresIn is Closures over fsys, rooted at the workspace root.
+func ClosuresIn(fsys iofs.FS, manager string, w port.Workspace) (map[string]string, error) {
 	data, format, err := readLock(fsys, manager)
 	if err != nil || data == nil {
 		return map[string]string{}, err
@@ -146,7 +150,7 @@ func readLock(fsys iofs.FS, manager string) ([]byte, string, error) {
 }
 
 func anyLock(fsys iofs.FS) bool {
-	for _, name := range []string{npmLock, pnpmLock, yarnLock, bunLock, bunLockB} {
+	for _, name := range Files {
 		if _, err := iofs.Stat(fsys, name); err == nil {
 			return true
 		}

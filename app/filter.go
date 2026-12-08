@@ -80,14 +80,14 @@ func selectPackages(ctx context.Context, env Env, g port.Gate, raw []string, aff
 	changes := repoChanges(ctx, env)
 	var names, notes []string
 	if len(sels) > 0 || !affected {
-		if names, notes, err = filter.Select(w, always, sels, changes); err != nil {
+		if names, notes, err = filter.Select(w, always, sels, changes, lockedPackages(ctx, env, w)); err != nil {
 			return selection{}, filterError(err)
 		}
 	}
 	out := selection{w: w}
 	if affected {
 		var also []string
-		if out.why, also, err = affectedPackages(w, always, env, changes); err != nil {
+		if out.why, also, err = affectedPackages(ctx, w, always, env, changes); err != nil {
 			return selection{}, filterError(err)
 		}
 		notes = append(notes, also...)
