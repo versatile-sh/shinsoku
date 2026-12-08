@@ -109,6 +109,10 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 		git, ok := env.Registry.Repo.Head(ctx, env.Dir)
 		starts <- gitState{git, ok}
 	}()
+	var early *earlyPrepare
+	if spec.cache != nil && len(g.Steps) > 0 && !usesIsolation(g) {
+		early = startPrepare(ctx, env, spec.cache, g, !spec.cache.mode.Read, false)
+	}
 	if err := checkIsolation(ctx, env, g, spec.allowDirty); err != nil {
 		return schema.Report{}, port.RunDir{}, err
 	}
@@ -150,7 +154,7 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 		}
 		if spec.cache != nil {
 			writeOnly := !spec.cache.mode.Read
-			if runner.cache, err = openCache(ctx, env, spec.cache, g, report, writeOnly, live); err != nil {
+			if runner.cache, err = openCache(ctx, env, spec.cache, g, report, writeOnly, live, early); err != nil {
 				return schema.Report{}, port.RunDir{}, err
 			}
 		}
