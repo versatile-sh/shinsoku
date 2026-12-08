@@ -226,6 +226,7 @@ type prepared struct {
 	order     []schema.CacheStep
 	defs      map[string]string
 	streaks   map[string]int
+	memo      *fingerprint.Memo
 }
 
 func prepare(ctx context.Context, k *keyer, store port.Cache, run port.Gate, writeOnly bool, warn io.Writer) (prepared, error) {
@@ -245,9 +246,9 @@ func (p *prepared) decide(run port.Gate, mode cache.Mode) {
 }
 
 func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate, writeOnly bool, warn io.Writer) (prepared, error) {
-	k.memo = fingerprint.NewMemo()
+	k.memo = fingerprint.NewMemo(k.env.Now())
 	defer func() { k.memo = nil }()
-	p := prepared{keyed: map[string]cache.Keyed{}, ingr: map[string]cache.Ingredients{}, entries: map[string]port.CacheEntry{}, decisions: map[string]schema.CacheStep{}, defs: map[string]string{}}
+	p := prepared{keyed: map[string]cache.Keyed{}, ingr: map[string]cache.Ingredients{}, entries: map[string]port.CacheEntry{}, decisions: map[string]schema.CacheStep{}, defs: map[string]string{}, memo: k.memo}
 	checks, err := k.env.cacheLedger().Load()
 	if err != nil {
 		return p, err
@@ -352,6 +353,14 @@ func startPrepare(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, 
 
 func openCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, report schema.Report, writeOnly bool, live io.Writer, early *earlyPrepare) (*resultCache, error) {
 	git := report.Git
+	var warned []string
+	if early != nil {
+		<-early.done
+		if early.err != nil || !early.pre.memo.Unchanged() {
+			warned = strings.SplitAfter(early.warn.String(), "\n")
+			early = nil
+		}
+	}
 	if early == nil {
 		early = startPrepare(ctx, env, spec, run, writeOnly, git != nil && git.Dirty)
 	}
@@ -360,7 +369,12 @@ func openCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, rep
 		return nil, early.err
 	}
 	store, k, pre := early.store, early.k, early.pre
-	_, _ = live.Write(early.warn.Bytes())
+	for _, line := range strings.SplitAfter(early.warn.String(), "\n") {
+		if !slices.Contains(warned, line) {
+			warned = append(warned, line)
+		}
+	}
+	_, _ = io.WriteString(live, strings.Join(warned, ""))
 	if git != nil {
 		spec.mode.Tree = git.Tree
 		k.dirty = git.Dirty
