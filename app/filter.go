@@ -76,7 +76,7 @@ func selectPackages(ctx context.Context, env Env, g port.Gate, raw []string, aff
 	if err != nil {
 		return selection{}, err
 	}
-	always := slices.Concat(affect.DefaultAlways, formatFiles(env), []string{rootManifest}, g.Always)
+	always := alwaysFiles(env, g)
 	changes := repoChanges(ctx, env)
 	var names, notes []string
 	if len(sels) > 0 || !affected {
@@ -113,6 +113,10 @@ func selectPackages(ctx context.Context, env Env, g port.Gate, raw []string, aff
 		out.set[n] = true
 	}
 	return out, nil
+}
+
+func alwaysFiles(env Env, g port.Gate) []string {
+	return slices.Concat(affect.DefaultAlways, formatFiles(env), []string{rootManifest}, g.Always)
 }
 
 func filterError(err error) error {
