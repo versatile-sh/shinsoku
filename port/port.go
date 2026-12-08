@@ -148,9 +148,10 @@ type Gate struct {
 	Trust  int
 }
 
-// Config is a whole configuration file, whatever its format: its gates in file order.
+// Config is a whole configuration file, whatever its format: its gates in file order and the run view (UI) it asks for.
 type Config struct {
 	Gates []Gate
+	UI    string
 }
 
 // ConfigFormat reads and writes one configuration file format into Config; File is the name it has at the project root.
