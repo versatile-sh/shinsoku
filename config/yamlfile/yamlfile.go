@@ -40,6 +40,7 @@ const Version = 1
 
 type file struct {
 	Version int                `yaml:"version"`
+	UI      string             `yaml:"ui"`
 	Gates   map[string]gateDef `yaml:"gates"`
 }
 
@@ -182,11 +183,14 @@ func Parse(path string, data []byte) (port.Config, error) {
 	if len(f.Gates) == 0 {
 		return port.Config{}, wrap(path, errors.New("no gates (fix: add a gate under gates:, for example check:)"))
 	}
+	if err := plan.ValidateUI(f.UI); err != nil {
+		return port.Config{}, wrap(path, err)
+	}
 	order, err := gateOrder(data)
 	if err != nil {
 		return port.Config{}, wrap(path, err)
 	}
-	var cfg port.Config
+	cfg := port.Config{UI: f.UI}
 	for _, name := range order {
 		def := f.Gates[name]
 		g := port.Gate{Name: name, Always: def.Always}
@@ -271,7 +275,7 @@ func allowed(t string) string {
 	case "trustDef":
 		return "trust takes agreements"
 	default:
-		return "the file takes version and gates"
+		return "the file takes version, ui and gates"
 	}
 }
 
@@ -302,7 +306,11 @@ func Encode(cfg port.Config) ([]byte, error) {
 		}
 		gates.Content = append(gates.Content, str(g.Name), mapping(pairs...))
 	}
-	doc := mapping("version", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprint(Version)}, "gates", gates)
+	head := []any{"version", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprint(Version)}}
+	if cfg.UI != "" {
+		head = append(head, "ui", str(cfg.UI))
+	}
+	doc := mapping(append(head, "gates", gates)...)
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)

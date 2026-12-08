@@ -13,6 +13,7 @@ import (
 	"github.com/versatile-sh/shinsoku/core/plan"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/schema"
+	"github.com/versatile-sh/shinsoku/tui/term"
 )
 
 type runOptions struct {
@@ -37,6 +38,7 @@ type runOptions struct {
 	keepTmp        bool
 	asJSON         bool
 	executor       string
+	ui             string
 	cwd            string
 }
 
@@ -73,6 +75,7 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	fs.BoolVar(&o.keepTmp, "keep-tmp", false, "")
 	fs.BoolVar(&o.asJSON, "json", false, "")
 	fs.StringVar(&o.executor, "executor", "local", "")
+	fs.StringVar(&o.ui, "ui", "", "")
 	fs.StringVar(&o.cwd, "cwd", "", "")
 	tasks, err := parseArgs(runCommand, fs, args)
 	if err != nil {
@@ -100,6 +103,8 @@ func (o runOptions) check() error {
 		return badUsage("--serial is the full reference run and takes no --affected")
 	case o.serial && len(o.filters) > 0:
 		return badUsage("--serial is the full reference run and takes no --filter: its unsplit commands would ignore the filter")
+	case o.ui != "" && o.ui != term.UIStream && o.ui != term.UITUI:
+		return badUsage(fmt.Sprintf("--ui %q: use tui or stream", o.ui))
 	case o.graph && o.dry != "":
 		return badUsage("--graph prints the task graph and --dry the plan: use one of them")
 	case o.only && len(o.tasks) == 0:
@@ -175,6 +180,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 		serial: o.serial, jobs: o.jobs, failFast: o.failFast, keepTmp: o.keepTmp, label: o.label, asJSON: o.asJSON,
 		allowDirty: o.allowDirty, executor: executor, logs: o.outputLogs, summarize: o.summarize,
 	}
+	spec.ui = chooseUI(env, o, cfg, stderr)
 	printFiltered(liveOut(o.asJSON, stdout, stderr), work.filtered, o.outputLogs)
 	report, _, err := execute(ctx, env, spec, stdout, stderr)
 	if err != nil {

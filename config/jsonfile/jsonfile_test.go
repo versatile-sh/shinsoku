@@ -132,7 +132,7 @@ func TestParseRefusesWhatHasNoMeaningHere(t *testing.T) {
 		"turbo env list":        {`{"tasks": {"t": {"command": "y", "env": ["API_URL"]}}}`, `task "t" env is a list of names, as in turbo.json`},
 		"turbo globalEnv list":  {`{"globalEnv": ["CI"], "tasks": {"t": {"command": "y"}}}`, `globalEnv is a list of names`},
 		"both envs":             {`{"globalEnv": {}, "env": {}, "tasks": {"t": {"command": "y"}}}`, "both globalEnv and env are set"},
-		"unknown top key":       {`{"ui": "tui", "tasks": {"t": {"command": "y"}}}`, `unknown key "ui" in the file`},
+		"unknown top key":       {`{"watch": "tui", "tasks": {"t": {"command": "y"}}}`, `unknown key "watch" in the file`},
 		"unknown task key":      {`{"tasks": {"t": {"command": "y", "persistent": true}}}`, `unknown key "persistent" in task "t"`},
 		"turbo default marker":  {`{"tasks": {"t": {"command": "y", "inputs": ["$TURBO_DEFAULT$"]}}}`, "$TURBO_ marker"},
 		"no tasks":              {`{}`, "no tasks"},
@@ -153,5 +153,44 @@ func TestParseRefusesWhatHasNoMeaningHere(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}
 		})
+	}
+}
+
+func TestTheUIKeyIsTheSameInBothFormats(t *testing.T) {
+	fromJSON, err := jsonfile.Parse(jsonfile.Name, []byte(`{"ui": "tui", "tasks": {"test": {"command": "go test ./..."}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromYML, err := yamlfile.Parse(yamlfile.Name, []byte("version: 1\nui: tui\ngates:\n  check:\n    steps:\n      - id: test\n        run: go test ./...\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fromJSON.UI != "tui" || !reflect.DeepEqual(fromJSON, fromYML) {
+		t.Fatalf("json\n%+v\nyml\n%+v", fromJSON, fromYML)
+	}
+	data, err := jsonfile.Encode(fromYML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := jsonfile.Parse(jsonfile.Name, data)
+	if err != nil || !reflect.DeepEqual(again, fromJSON) {
+		t.Fatalf("json round trip: %v\n%s", err, data)
+	}
+	yml, err := yamlfile.Encode(fromJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viaYML, err := yamlfile.Parse(yamlfile.Name, yml)
+	if err != nil || !reflect.DeepEqual(viaYML, fromJSON) {
+		t.Fatalf("yml round trip: %v\n%s", err, yml)
+	}
+}
+
+func TestTheUIKeyRefusesOtherValuesInBothFormats(t *testing.T) {
+	if _, err := jsonfile.Parse(jsonfile.Name, []byte(`{"ui": "web", "tasks": {"test": {"command": "x"}}}`)); err == nil || !strings.Contains(err.Error(), "stream or tui") {
+		t.Fatalf("json: %v", err)
+	}
+	if _, err := yamlfile.Parse(yamlfile.Name, []byte("version: 1\nui: web\ngates:\n  check:\n    steps:\n      - id: test\n        run: x\n")); err == nil || !strings.Contains(err.Error(), "stream or tui") {
+		t.Fatalf("yml: %v", err)
 	}
 }
