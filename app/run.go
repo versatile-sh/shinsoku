@@ -54,6 +54,8 @@ type runOptions struct {
 	executor   string
 	ui         string
 	cwd        string
+	logOrder   string
+	logPrefix  string
 }
 
 const (
@@ -103,6 +105,8 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	fs.StringVar(&o.executor, "executor", "local", "")
 	fs.StringVar(&o.ui, "ui", "", "")
 	fs.StringVar(&o.cwd, "cwd", "", "")
+	fs.StringVar(&o.logOrder, "log-order", "", "")
+	fs.StringVar(&o.logPrefix, "log-prefix", prefixAuto, "")
 	tasks, rest, err := parseArgsRest(runCommand, fs, args)
 	fs.Visit(func(f *flag.Flag) { o.logsFlag = o.logsFlag || f.Name == "output-logs" })
 	if err != nil {
@@ -138,6 +142,10 @@ func (o runOptions) check() error {
 		return badUsage(fmt.Sprintf("--output-logs %q: use full, hash-only, new-only, errors-only or none", o.outputLogs))
 	case o.envMode != "" && o.envMode != envLoose && o.envMode != envStrict:
 		return badUsage(fmt.Sprintf("--env-mode %q: use loose or strict", o.envMode))
+	case o.logOrder != "" && o.logOrder != orderAuto && o.logOrder != orderStream && o.logOrder != orderGrouped:
+		return badUsage(fmt.Sprintf("--log-order %q: use stream, grouped or auto", o.logOrder))
+	case o.logPrefix != prefixAuto && o.logPrefix != prefixTask && o.logPrefix != prefixNone:
+		return badUsage(fmt.Sprintf("--log-prefix %q: use task, none or auto", o.logPrefix))
 	case o.ui != "" && o.ui != term.UIStream && o.ui != term.UITUI:
 		return badUsage(fmt.Sprintf("--ui %q: use tui or stream", o.ui))
 	case o.graph && o.dry != "":
@@ -177,6 +185,10 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 		return err
 	}
 	if env, err = env.at(o.cwd); err != nil {
+		return err
+	}
+	order, err := env.logOrder(o.logOrder)
+	if err != nil {
 		return err
 	}
 	rec := startRecording(env, o)
@@ -226,6 +238,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 		allowDirty: o.allowDirty, executor: executor, logs: o.explicitLogs(), summarize: o.summarize, cache: cached, affected: why,
 	}
 	spec.ui = chooseUI(env, o, cfg, stderr)
+	spec.logOrder, spec.logPrefix = order, o.logPrefix != prefixNone
 	report, dir, err := execute(ctx, env, spec, stdout, stderr)
 	if err != nil {
 		return err
