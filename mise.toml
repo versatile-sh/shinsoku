@@ -19,7 +19,7 @@ run = [
 ]
 
 [tasks.cross]
-description = "Build and vet every package, tests included, for linux, darwin and windows, until a macOS job runs the tests"
+description = "Build and vet every package, tests included, for linux, darwin and windows"
 run = [
   "GOOS=linux GOARCH=amd64 go build ./... && GOOS=linux GOARCH=amd64 go vet ./...",
   "GOOS=darwin GOARCH=arm64 go build ./... && GOOS=darwin GOARCH=arm64 go vet ./...",

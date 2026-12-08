@@ -3,24 +3,48 @@
 package local
 
 import (
+	"context"
 	"os"
 	"os/exec"
-	"strconv"
 	"syscall"
 )
 
-const guardScript = `while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; kill -9 -- "-$2"`
+const guardScript = `trap '' HUP INT QUIT TERM TSTP TTIN TTOU; echo; read -r line; kill -KILL 0`
 
 func dieWithGate(*syscall.SysProcAttr) {}
 
-func guardGroup(pgid int) func() {
-	guard := exec.Command("/bin/sh", "-c", guardScript, "sh", strconv.Itoa(os.Getpid()), strconv.Itoa(pgid))
+func startGuard(ctx context.Context) (int, func()) {
+	lifeR, lifeW, err := os.Pipe()
+	if err != nil {
+		return 0, func() {}
+	}
+	readyR, readyW, err := os.Pipe()
+	if err != nil {
+		lifeR.Close()
+		lifeW.Close()
+		return 0, func() {}
+	}
+	guard := exec.CommandContext(context.WithoutCancel(ctx), "/bin/sh", "-c", guardScript)
+	guard.Stdin, guard.Stdout = lifeR, readyW
 	guard.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if guard.Start() != nil {
-		return func() {}
+	err = guard.Start()
+	lifeR.Close()
+	readyW.Close()
+	if err != nil {
+		lifeW.Close()
+		readyR.Close()
+		return 0, func() {}
 	}
-	return func() {
-		_ = syscall.Kill(-guard.Process.Pid, syscall.SIGKILL)
+	stop := func() {
+		_ = guard.Process.Kill()
 		_ = guard.Wait()
+		lifeW.Close()
 	}
+	_, err = readyR.Read(make([]byte, 1))
+	readyR.Close()
+	if err != nil {
+		stop()
+		return 0, func() {}
+	}
+	return guard.Process.Pid, stop
 }

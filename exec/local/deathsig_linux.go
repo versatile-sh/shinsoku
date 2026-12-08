@@ -1,9 +1,12 @@
 package local
 
-import "syscall"
+import (
+	"context"
+	"syscall"
+)
 
 func dieWithGate(attr *syscall.SysProcAttr) {
 	attr.Pdeathsig = syscall.SIGKILL
 }
 
-func guardGroup(int) func() { return func() {} }
+func startGuard(context.Context) (int, func()) { return 0, func() {} }
