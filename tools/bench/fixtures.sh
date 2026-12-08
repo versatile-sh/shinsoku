@@ -52,7 +52,7 @@ cd "$J"
 git init -q
 echo '{"name":"root","private":true,"packageManager":"npm@10.9.0","workspaces":["packages/*","apps/*"]}' > package.json
 echo '{"tasks":{"build":{"dependsOn":["^build"],"outputs":["dist/**"]},"lint":{},"test":{"dependsOn":["build"]}}}' > turbo.json
-echo '{"cache":{"agreements":1},"tasks":{"build":{},"lint":{},"test":{"dependsOn":["build"]}}}' > shinsoku.json
+echo '{"cache":{"agreements":1},"tasks":{"build":{"outputs":["dist/**"]},"lint":{},"test":{"dependsOn":["build"]}}}' > shinsoku.json
 echo '{"name":"root","lockfileVersion":3,"requires":true,"packages":{}}' > package-lock.json
 for i in $(seq 1 36); do
   d=packages/p$i
