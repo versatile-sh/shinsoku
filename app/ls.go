@@ -31,7 +31,7 @@ func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer
 	name := fs.String("gate", "", "")
 	cwd := fs.String("cwd", "", "")
 	var filters []string
-	fs.Var(filterValue{list: &filters}, "filter", "")
+	filterFlag(fs, &filters)
 	affected := fs.Bool("affected", false, "")
 	positional, err := parseArgs(c, fs, args)
 	if err != nil {

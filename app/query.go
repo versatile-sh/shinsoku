@@ -113,7 +113,7 @@ func queryCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	fs.BoolVar(&f.tasks, "tasks", false, "")
 	fs.BoolVar(&f.exitCode, "exit-code", false, "")
 	fs.BoolVar(&f.affected, "affected", false, "")
-	fs.Var(filterValue{list: &f.filters}, "filter", "")
+	filterFlag(fs, &f.filters)
 	fs.StringVar(&f.gate, "gate", "", "")
 	base := fs.String("base", "", "")
 	head := fs.String("head", "", "")

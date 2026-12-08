@@ -304,6 +304,25 @@ func runScript(manager, script string) string {
 	return fmt.Sprintf("%s run %s", managerCommand[manager], shellWord(script))
 }
 
+// WithArgs returns s with args appended, shell-quoted, to each of its commands; a package script run by npm gets them after --.
+func WithArgs(s port.Step, args []string) port.Step {
+	words := make([]string, len(args))
+	for i, a := range args {
+		words[i] = shellWord(a)
+	}
+	tail := strings.Join(words, " ")
+	npm := managerCommand["npm"] + " run "
+	run := make([]string, len(s.Run))
+	for i, c := range s.Run {
+		if s.Package != "" && strings.HasPrefix(c, npm) {
+			c += " --"
+		}
+		run[i] = c + " " + tail
+	}
+	s.Run = run
+	return s
+}
+
 func shellWord(s string) string {
 	safe := s != "" && !strings.ContainsFunc(s, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(":._-/@", r))
