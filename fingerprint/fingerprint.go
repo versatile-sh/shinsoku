@@ -31,9 +31,8 @@ var ErrUnhashable = errors.New("cannot be hashed")
 // ModuleFiles are the files of a Go module or workspace that can change every package.
 var ModuleFiles = []string{"go.mod", "go.sum", "go.work", "go.work.sum"}
 
-// Tree is the project root and, for a step isolated in a worktree of HEAD, the files of HEAD it will see, each digested
-// by its HEAD mode and object id rather than the bytes on disk (nil means all). With Memo set, a folder walked and a
-// file digested for one step are not walked or read again for the next.
+// Tree is the project root, for an isolated step the HEAD files it sees keyed by HEAD mode and object id (nil: all), and
+// a Memo that keeps a folder walked or a file digested for one step from being read again for the next.
 type Tree struct {
 	Root    string
 	Tracked map[string]string
@@ -42,7 +41,7 @@ type Tree struct {
 
 func (t Tree) head(rel string) (cache.File, bool) {
 	id := t.Tracked[rel]
-	if id == "" {
+	if !strings.HasPrefix(id, "100644 ") && !strings.HasPrefix(id, "100755 ") {
 		return cache.File{}, false
 	}
 	return cache.File{Path: rel, Digest: cache.Digest([]byte("head:" + id))}, true
@@ -352,7 +351,7 @@ func (t Tree) file(rel string) (cache.File, error) {
 	if err != nil {
 		return cache.File{}, fmt.Errorf("%w: %w", ErrUnhashable, err)
 	}
-	if f, ok := t.head(rel); ok {
+	if f, ok := t.head(rel); ok && info.Mode()&iofs.ModeSymlink == 0 {
 		return f, nil
 	}
 	prefix := ""
@@ -371,6 +370,14 @@ func (t Tree) file(rel string) (cache.File, error) {
 		}
 		if st, err := os.Stat(real); err == nil && st.IsDir() {
 			return cache.File{Path: rel, Digest: cache.Digest([]byte("symlink:" + link))}, nil
+		}
+		if t.Tracked != nil {
+			target := t.name(real)
+			id := t.Tracked[target]
+			if id == "" {
+				return cache.File{}, fmt.Errorf("%w: %s links to %s, which is not in HEAD, so the isolated worktree would not have it", ErrUnhashable, rel, target)
+			}
+			return cache.File{Path: rel, Digest: cache.Digest([]byte("symlink:" + link + "\n" + id))}, nil
 		}
 		prefix = "symlink:" + link + "\n"
 	}

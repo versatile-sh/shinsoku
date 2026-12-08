@@ -116,6 +116,47 @@ func TestAnIsolatedStepKeysATrackedFileByItsHeadObjectNotItsBytes(t *testing.T) 
 	}
 }
 
+func TestAnIsolatedStepKeysASymlinkByItsTextAndTheHeadObjectOfItsTarget(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	write(t, root, map[string]string{"fixtures/data.json": "1"})
+	write(t, outside, map[string]string{"cfg.json": "x"})
+	for link, target := range map[string]string{"a/data.json": filepath.FromSlash("../fixtures/data.json"), "b/cfg.json": filepath.Join(outside, "cfg.json")} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, filepath.FromSlash(link))), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(root, filepath.FromSlash(link))); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("this Windows account cannot make a symlink: %v", err)
+			}
+			t.Fatal(err)
+		}
+	}
+	key := func(tracked map[string]string, glob string) (string, error) {
+		t.Helper()
+		got, err := fingerprint.Tree{Root: root, Tracked: tracked}.Files([]string{glob})
+		if err != nil || len(got) != 1 {
+			return "", fmt.Errorf("%v: %w", got, err)
+		}
+		return got[0].Digest, nil
+	}
+	head := map[string]string{"a/data.json": "120000 blob 5555", "b/cfg.json": "120000 blob 6666", "fixtures/data.json": "100644 blob 1111"}
+	before, err := key(head, "a/**")
+	if err != nil {
+		t.Fatal(err)
+	}
+	head["fixtures/data.json"] = "100644 blob 2222"
+	if after, err := key(head, "a/**"); err != nil || after == before {
+		t.Fatalf("a committed edit of a symlink's target kept the key of an isolated step: %s %v", after, err)
+	}
+	delete(head, "fixtures/data.json")
+	if _, err := key(head, "a/**"); !errors.Is(err, fingerprint.ErrUnhashable) || !strings.Contains(err.Error(), "not in HEAD") {
+		t.Fatalf("a symlink to a file not in HEAD: %v", err)
+	}
+	if _, err := key(head, "b/**"); !errors.Is(err, fingerprint.ErrUnhashable) || !strings.Contains(err.Error(), "links outside the project") {
+		t.Fatalf("a symlink that leaves the project: %v", err)
+	}
+}
+
 func TestGoHashesLocalPackagesTestdataAndModuleFilesAndNamesVersionedModules(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, map[string]string{

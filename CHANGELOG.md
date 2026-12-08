@@ -32,7 +32,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Changed
 
-- An `isolate: worktree` task keys its inputs by the mode and object id each has in `HEAD`, which is what its worktree runs, not by the bytes on disk; an edit `git status` does not report can no longer store the pass of `HEAD` under the edited content's key.
+- An `isolate: worktree` task keys its inputs by the mode and object id each has in `HEAD`, which is what its worktree runs, not by the bytes on disk; an edit `git status` does not report can no longer store the pass of `HEAD` under the edited content's key. A symlink is keyed by its text and its target's `HEAD` object. Every isolated task misses the cache once after the upgrade.
 - `prune --filter` in a JS workspace with no `go.mod` or `go.work` at the root prunes the chosen workspace packages instead of passing their directories to the Go prune.
 - A step names the Go packages its result depends on with `go: {packages, flags}`. `run` keeps `--dry`, `--force`, `--no-cache`, `--only` and the jobs limit, and no longer takes `--filter`, `--affected`, `--base`, `--since`, `--serial`, `--cpus` or `--mem`. `plan`, `verify`, `compare` and `shadow` are not commands. The result cache still stores a passing step and serves it after the configured agreements.
 

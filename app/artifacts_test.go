@@ -296,18 +296,27 @@ func TestAServedRunDoesNotRehashTheInputsOfEveryStepThatNeedsAnother(t *testing.
 	for i := range 150 {
 		files[fmt.Sprintf("src/d%d/f%d.txt", i%10, i)] = strings.Repeat("x", 64)
 	}
+	written := time.Now()
 	p := newCacheProject(t, yml.String(), files)
 	trust(t, p)
 	p.commit(3)
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
+	age := time.Since(written)
 	_, rep := p.run(t)
 	runtime.ReadMemStats(&after)
 	if byID(rep)["use23"].Cache.Decision != schema.CacheServed {
 		t.Fatalf("%+v", byID(rep)["use23"].Cache)
 	}
-	if got := after.TotalAlloc - before.TotalAlloc; got > 12<<20 {
+	got := after.TotalAlloc - before.TotalAlloc
+	t.Logf("served run: %d bytes, %d allocations, inputs written %s before it, %d environment bytes", got, after.Mallocs-before.Mallocs, age, len(strings.Join(p.env.Environ, "")))
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	p.run(t)
+	runtime.ReadMemStats(&after)
+	t.Logf("next served run, %s after the inputs were written: %d bytes", time.Since(written), after.TotalAlloc-before.TotalAlloc)
+	if got > 12<<20 {
 		t.Fatalf("a served run allocated %d bytes", got)
 	}
 }
