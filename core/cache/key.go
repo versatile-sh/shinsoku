@@ -44,6 +44,7 @@ type Ingredients struct {
 	Tools      []Tool            `json:"tools"`
 	Needs      []Need            `json:"needs"`
 	Units      []string          `json:"units"`
+	External   string            `json:"external,omitempty"`
 }
 
 // Key is the hex SHA-256 of the canonical form of in: every list sorted, every map by key; empty when it cannot be encoded.
@@ -112,6 +113,9 @@ func Describe(in Ingredients) []string {
 	}
 	if len(in.Units) > 0 {
 		out = append(out, "units: "+strings.Join(in.Units, " "))
+	}
+	if in.External != "" {
+		out = append(out, "external dependencies: "+short(in.External))
 	}
 	return out
 }
