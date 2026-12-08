@@ -126,7 +126,14 @@ shinsoku <command> [flags]
 | `--graph[=file]` | Print the task graph instead of running. |
 | `--force` | Run every task and write the cache. Do not read it. |
 | `--no-cache` | Neither read nor write the cache. |
-| `--concurrency`, `--jobs` | How many tasks run at once. A percentage is of the machine's CPUs (`50%`). |
+| `--concurrency`, `--jobs` | How many tasks run at once. A percentage is of the machine's CPUs (`50%`). The default is half the CPUs, or `concurrency` in `shinsoku.json` and `turbo.json`; the flag wins over the key. |
+| `--global-deps <glob>` | Files that reach every task's key and every package for `--affected`, added to `globalDependencies`. Repeatable. |
+| `--framework-inference=false` | In strict env mode, do not declare the public variable prefixes of a task's framework. Loose mode hashes every variable anyway. |
+| `--cache-workers <n>` | How many cache restores and stores run at once (default 10). |
+| `--remote-cache-timeout <seconds>` | The bound of every remote cache request, in whole seconds; the same as `--remote-timeout`. |
+| `--parallel` | Deprecated. Run the selected tasks at once, without the tasks they need and ignoring `--concurrency`. |
+| `--remote-only` | Deprecated. Same as `--cache=local:,remote:rw`. |
+| `--daemon`, `--no-daemon` | Deprecated and ignored. |
 | `--continue`, `--fail-fast` | Keep going after a failure, or stop. `--continue` is the default. |
 | `--output-logs full\|errors-only\|none` | Which live lines to print. |
 | `--summarize` | Point at the run directory at the end. |
@@ -190,11 +197,11 @@ Keys shinsoku does not act on, by what happens:
 
 | Key | Result |
 |---|---|
-| `$schema`, `tasks`, `globalDependencies`, `globalEnv`, `globalPassThroughEnv`, `envMode`, `ui`, `boundaries`; package `tags`; task `dependsOn`, `inputs`, `outputs`, `outputLogs`, `cache`, `env`, `passThroughEnv`, `persistent`, `interactive`, `interruptible`, `with` | supported |
-| `extends` at the root, `futureFlags` that do not change task resolution, root `tags` (they label the root package), `remoteCache`, `daemon`, `concurrency`, `noUpdateNotifier`, `dangerouslyDisablePackageManagerCheck`; task `description`, `tags` | ignored: `run` prints one line on stderr naming each |
+| `$schema`, `tasks`, `globalDependencies`, `globalEnv`, `globalPassThroughEnv`, `envMode`, `concurrency`, `ui`, `boundaries`; package `tags`; task `dependsOn`, `inputs`, `outputs`, `outputLogs`, `cache`, `env`, `passThroughEnv`, `persistent`, `interactive`, `interruptible`, `with` | supported |
+| `extends` at the root, `futureFlags` that do not change task resolution, root `tags` (they label the root package), `remoteCache`, `daemon`, `noUpdateNotifier`, `dangerouslyDisablePackageManagerCheck`; task `description`, `tags` | ignored: `run` prints one line on stderr naming each |
 | `pipeline`, a `futureFlags` entry that changes task resolution (`affectedUsingTaskInputs`, `filterUsingTasks`, `globalConfiguration`), an unknown key, `extends` on a root task | refused at load, naming the key and the fix |
 
-A key that would change what a run does is refused rather than ignored. Pass `--concurrency` to `run`; `concurrency` in the file is not read.
+A key that would change what a run does is refused rather than ignored. `concurrency` (`"4"`, `4` or `"50%"`) sets how many tasks `run` starts at once; `--concurrency` wins over it, and `--parallel` over both.
 
 In a JS workspace, a `shinsoku.json` task without `command` is a task of every workspace package: `build` runs `npm run build` (or `pnpm`, `yarn`, `bun`) in each package that has a `build` script, as the step `<package>#build`. A package without the script has no step. `dependsOn: ["build"]` waits for the `build` of the same package, `"^build"` for the `build` of every workspace package it depends on, and `"ui#build"` for that one package's. A package without the script waits on nothing itself, but passes on what its own `dependsOn` reaches, so `^build` still orders a chain through it. A task with a `command` may name `ui#build`. Its `inputs` and `outputs` are globs of the package directory. With no `inputs`, the task is cached from the package's default files: everything git tracks there, plus untracked files git does not ignore, so `node_modules`, `dist` and `.env.local` never change the key and a new untracked `src/extra.ts` does. `$TURBO_DEFAULT$` puts that set back into an `inputs` list (`["$TURBO_DEFAULT$", "!**/*.md"]` keeps the default files except markdown). `$TURBO_ROOT$/tsconfig.base.json` reads a file from the repository root; `!$TURBO_ROOT$/` excludes one. Any other `$TURBO_` token, and a glob with `..`, is refused and the error names the fix. `shinsoku run build` runs that task of every package and what it depends on; `shinsoku run web#build` runs one. A task that reads another package without a `^` edge is not rerun when that package changes; the edge also puts the dependency's key into the task's key. The external dependencies are the other half of that key: each package task hashes the lockfile entries its own `dependencies`, `devDependencies`, `optionalDependencies` and required peers reach, including each entry's name, resolved version and integrity, and for pnpm the `patch_hash` recorded on that entry. A dependency used only by one package moves only that package's key; one shared by two moves both; a lockfile entry no package reaches moves none. The lockfile is not hashed as one file for a package task. There is no digest when the project has no lockfile. A lockfile that cannot be parsed, or a binary `bun.lockb` without `bun.lock`, makes the task uncacheable and names the fix (`bun install --save-text-lockfile` for the binary). `.npmrc` is not an input: npm, pnpm, yarn and bun do not put it in this hash. A pnpm patch counts through the hash stored in the lockfile, not through the bytes of `patches/`. An override counts because it changes the lockfile.
 
@@ -306,7 +313,7 @@ Checked in CI (`.github/workflows/prune.yml`, `go test -tags prunediff ./prune/`
 | Token | `--token <token>` | `SHINSOKU_TOKEN`, `TURBO_TOKEN` |
 | Team | `--team <id or slug>` (`team_...` is sent as `teamId`, anything else as `slug`) | `SHINSOKU_TEAM`, `TURBO_TEAM` |
 | Signing | `--signature`, key from the environment only | `SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY`, `TURBO_REMOTE_CACHE_SIGNATURE_KEY` |
-| Request bound | `--remote-timeout <duration>` (default 30s) | |
+| Request bound | `--remote-timeout <duration>` or `--remote-cache-timeout <seconds>` (default 30s) | |
 
 - A local hit never waits for the network. Only a key the local cache lacks is asked of the server, and what comes back is kept locally, so the next run is a local hit. A result a run stores is uploaded with its output files and log.
 - A remote failure never fails a run: the first one prints a warning, the rest of the run uses the local cache, and the request that failed is a miss. Every request ends at the timeout. The token is never printed, and never sent over plain `http` to a host that is not loopback: such an address is refused with the fix (use `https`).

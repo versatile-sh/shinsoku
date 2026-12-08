@@ -39,7 +39,7 @@ func (Format) Encode(cfg port.Config) ([]byte, error) { return Encode(cfg) }
 // Starter implements port.ConfigFormat.
 func (Format) Starter() []byte { return Starter() }
 
-var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "globalPassThroughEnv", "envMode", "cache", "cacheDir", "cacheMaxAge", "cacheMaxSize", "tools", "ui", "boundaries"}
+var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "globalPassThroughEnv", "envMode", "concurrency", "cache", "cacheDir", "cacheMaxAge", "cacheMaxSize", "tools", "ui", "boundaries"}
 
 var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "outputLogs", "env", "passThroughEnv", "dir", "locks", "isolate", "timeout", "go", "persistent", "interactive", "interruptible", "with"}
 
@@ -121,6 +121,9 @@ func read(data []byte) (document, error) {
 	}
 	if g.EnvMode != "" && g.EnvMode != "loose" && g.EnvMode != "strict" {
 		return document{}, fmt.Errorf("envMode %q is not loose or strict", g.EnvMode)
+	}
+	if g.Concurrency, err = concurrencyOf(top["concurrency"]); err != nil {
+		return document{}, err
 	}
 	if top["cache"] != nil {
 		if g.Cache, err = cacheConfig(top["cache"]); err != nil {
@@ -457,6 +460,9 @@ func Encode(cfg port.Config) ([]byte, error) {
 	if cfg.UI != "" {
 		doc = append(doc, pair{"ui", cfg.UI})
 	}
+	if g.Concurrency != "" {
+		doc = append(doc, pair{"concurrency", g.Concurrency})
+	}
 	if len(g.Always) > 0 {
 		doc = append(doc, pair{"globalDependencies", g.Always})
 	}
@@ -585,4 +591,19 @@ func Starter() []byte {
 		panic(err)
 	}
 	return data
+}
+
+func concurrencyOf(raw json.RawMessage) (string, error) {
+	if raw == nil {
+		return "", nil
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil && text != "" {
+		return text, nil
+	}
+	var n json.Number
+	if json.Unmarshal(raw, &n) == nil {
+		return n.String(), nil
+	}
+	return "", errors.New(`concurrency must be a whole number of at least 1 or a percentage of the CPUs, for example "4" or "50%"`)
 }

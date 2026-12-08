@@ -227,3 +227,21 @@ func TestBoundariesReadTagRulesAndRefuseAnUnknownKey(t *testing.T) {
 		}
 	}
 }
+
+func TestTheConcurrencyKeyIsReadAsTextOrANumber(t *testing.T) {
+	for file, want := range map[string]string{
+		`{"concurrency": "50%", "tasks": {"b": {}}}`: "50%",
+		`{"concurrency": 4, "tasks": {"b": {}}}`:     "4",
+	} {
+		cfg, err := jsonfile.Parse("turbo.json", []byte(file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.Gates[0].Concurrency; got != want || len(cfg.Notices) != 0 {
+			t.Errorf("%s: concurrency %q notices %q, want %q", file, got, cfg.Notices, want)
+		}
+	}
+	if _, err := jsonfile.Parse("turbo.json", []byte(`{"concurrency": true, "tasks": {"b": {}}}`)); !errors.Is(err, port.ErrInvalid) || !strings.Contains(err.Error(), "concurrency must be") {
+		t.Errorf("a boolean concurrency: %v", err)
+	}
+}
