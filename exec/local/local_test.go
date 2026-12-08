@@ -1,4 +1,4 @@
-//go:build linux
+//go:build unix
 
 package local_test
 
@@ -70,12 +70,9 @@ func TestRusageIsRecorded(t *testing.T) {
 }
 
 func alive(pid int) bool {
-	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-	if err != nil {
-		return false
-	}
-	fields := strings.Fields(string(data[strings.LastIndexByte(string(data), ')')+1:]))
-	return len(fields) > 0 && fields[0] != "Z" && fields[0] != "X"
+	out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+	state := strings.TrimSpace(string(out))
+	return err == nil && state != "" && state[0] != 'Z'
 }
 
 func childPID(t *testing.T, inv port.Invocation) int {
@@ -140,25 +137,35 @@ func TestBackgroundProcessesDieWithTheirStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond)
-	if err := syscall.Kill(pid, 0); err == nil {
-		_ = syscall.Kill(pid, syscall.SIGKILL)
-		t.Fatalf("background process %d outlived its passing step", pid)
-	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	waitDead(t, pid)
 }
 
 func TestAStepDiesWhenGateIsKilled(t *testing.T) {
+	killGate(t, "^TestAStepDiesWhenGateIsKilled$", true)
+}
+
+func TestAStepDiesWhenItsKilledGateIsNotReaped(t *testing.T) {
+	killGate(t, "^TestAStepDiesWhenItsKilledGateIsNotReaped$", false)
+}
+
+func killGate(t *testing.T, name string, reap bool) {
+	t.Helper()
 	if dir := os.Getenv("SHINSOKU_TEST_KILLED"); dir != "" {
 		inv := port.Invocation{Step: port.Step{ID: "orphan", Run: []string{"echo $$ > child.pid; exec sleep 300"}}, Dir: dir, Log: filepath.Join(dir, "orphan.log"), TmpDir: filepath.Join(dir, "tmp")}
 		local.Executor{Environ: os.Environ()}.Execute(context.Background(), inv)
 		return
 	}
 	dir := t.TempDir()
-	helper := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestAStepDiesWhenGateIsKilled$")
+	helper := exec.CommandContext(t.Context(), os.Args[0], "-test.run="+name)
 	helper.Env = append(os.Environ(), "SHINSOKU_TEST_KILLED="+dir)
 	if err := helper.Start(); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		_ = helper.Process.Kill()
+		_ = helper.Wait()
+	})
 	inv := port.Invocation{Dir: dir}
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		if raw, err := os.ReadFile(filepath.Join(dir, "child.pid")); err == nil && strings.HasSuffix(string(raw), "\n") {
@@ -173,7 +180,9 @@ func TestAStepDiesWhenGateIsKilled(t *testing.T) {
 	if err := helper.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	_ = helper.Wait()
+	if reap {
+		_ = helper.Wait()
+	}
 	waitDead(t, pid)
 }
 

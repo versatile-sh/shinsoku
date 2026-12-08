@@ -93,8 +93,16 @@ func (e Executor) run(ctx context.Context, dir string, env []string, command str
 	}
 	cmd := exec.CommandContext(ctx, shell, "-c", command)
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env, log, log
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	guardPgid, stopGuard := startGuard(ctx)
+	defer stopGuard()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: guardPgid}
 	dieWithGate(cmd.SysProcAttr)
+	group := func() int {
+		if guardPgid != 0 {
+			return guardPgid
+		}
+		return cmd.Process.Pid
+	}
 	if stdin != nil {
 		cmd.Stdin = stdin
 		if isTerminal(stdin) {
@@ -102,13 +110,13 @@ func (e Executor) run(ctx context.Context, dir string, env []string, command str
 			defer giveBackTerminal(stdin, syscall.Getpgrp())
 		}
 	}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	cmd.Cancel = func() error { return syscall.Kill(-group(), syscall.SIGTERM) }
 	cmd.WaitDelay = killGrace
 	err := cmd.Run()
 	if cmd.ProcessState == nil {
 		return rusage{}, schema.NoExit, fmt.Errorf("start %s: %w", shell, err)
 	}
-	if kerr := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); kerr != nil && !errors.Is(kerr, syscall.ESRCH) {
+	if kerr := syscall.Kill(-group(), syscall.SIGKILL); kerr != nil && !errors.Is(kerr, syscall.ESRCH) {
 		fmt.Fprintf(log, "shinsoku: kill the process group of %q: %v\n", command, kerr)
 	}
 	var u rusage
