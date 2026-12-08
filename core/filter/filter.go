@@ -331,3 +331,60 @@ func wildcard(pattern, name string) bool {
 	}
 	return strings.HasSuffix(rest, parts[len(parts)-1])
 }
+
+// Why says, for each package of names, what makes it affected by the changed files: a global file, its own files, or the
+// changed packages it depends on.
+func Why(w port.Workspace, always, files, names []string) (map[string]string, error) {
+	global, err := affect.Compile(always)
+	if err != nil {
+		return nil, err
+	}
+	own := map[string][]string{}
+	for _, f := range files {
+		if ok, _ := global.Match(f); ok {
+			out := map[string]string{}
+			for _, n := range names {
+				out[n] = "global dependency " + f + " changed"
+			}
+			return out, nil
+		}
+		if p, ok := owner(w, f); ok {
+			own[p] = append(own[p], f)
+		}
+	}
+	deps := map[string][]string{}
+	for _, p := range w.Packages {
+		deps[p.Name] = p.Deps
+	}
+	out := map[string]string{}
+	for _, n := range names {
+		if f := own[n]; len(f) > 0 {
+			out[n] = "changed: " + listed(f)
+			continue
+		}
+		seen, queue := map[string]bool{n: true}, []string{n}
+		var hit []string
+		for len(queue) > 0 {
+			for _, d := range deps[queue[0]] {
+				if !seen[d] {
+					seen[d] = true
+					queue = append(queue, d)
+					if len(own[d]) > 0 {
+						hit = append(hit, d)
+					}
+				}
+			}
+			queue = queue[1:]
+		}
+		slices.Sort(hit)
+		out[n] = "depends on changed " + listed(hit)
+	}
+	return out, nil
+}
+
+func listed(items []string) string {
+	if len(items) <= 3 {
+		return strings.Join(items, ", ")
+	}
+	return fmt.Sprintf("%s (+%d more)", strings.Join(items[:3], ", "), len(items)-3)
+}

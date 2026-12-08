@@ -55,11 +55,11 @@ func pruneCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 		return err
 	}
 	if len(filters) > 0 {
-		set, w, err := selectPackages(ctx, env, g, filters, stderr)
+		sel, err := selectPackages(ctx, env, g, filters, false, stderr)
 		if err != nil {
 			return err
 		}
-		if patterns = append(patterns, packageDirs(w, set)...); len(patterns) == 0 {
+		if patterns = append(patterns, packageDirs(sel.w, sel.set)...); len(patterns) == 0 {
 			return badUsage("--filter selected no package (fix: loosen the selectors)")
 		}
 	}

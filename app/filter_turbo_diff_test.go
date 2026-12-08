@@ -53,3 +53,48 @@ func TestFilterSelectsLikeTurborepo(t *testing.T) {
 		}
 	}
 }
+
+func TestAffectedSelectsLikeTurborepo(t *testing.T) {
+	dir, extra := filterProject(t)
+	cases := []struct {
+		name  string
+		env   []string
+		touch func()
+		args  []string
+	}{
+		{"clean tree on main", nil, func() {}, nil},
+		{"base env", []string{"TURBO_SCM_BASE=HEAD~1"}, func() {}, nil},
+		{"untracked file", nil, func() { writeFile(t, dir, "packages/c/new.txt", "x") }, nil},
+		{"unstaged file", nil, func() { writeFile(t, dir, "packages/d/src/index.txt", "changed") }, nil},
+		{"base env with filter", []string{"TURBO_SCM_BASE=HEAD~1"}, func() {}, []string{"--filter=!web"}},
+		{"base env with filter name", []string{"TURBO_SCM_BASE=HEAD~1"}, func() {}, []string{"--filter=a"}},
+	}
+	for _, tc := range cases {
+		tc.touch()
+		args := append([]string{"--affected"}, tc.args...)
+		cmd := turboCommand(append([]string{"run", "build", "--only", "--dry=json"}, args...)...)
+		cmd.Dir = dir
+		cmd.Env = append(append(os.Environ(), "TURBO_TELEMETRY_DISABLED=1", "DO_NOT_TRACK=1"), tc.env...)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s: turbo: %v", tc.name, err)
+		}
+		var dry struct {
+			Tasks []struct {
+				Package string `json:"package"`
+			} `json:"tasks"`
+		}
+		if err := json.Unmarshal(out[slices.Index(out, '{'):], &dry); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		var want []string
+		for _, task := range dry.Tasks {
+			want = append(want, task.Package+"#build")
+		}
+		slices.Sort(want)
+		r := cli(t, newEnv(t, dir, append(slices.Clone(extra), tc.env...)...), append([]string{"run", "build", "--only", "--json", "--no-cache"}, args...)...)
+		if got := ranSteps(t, r); !slices.Equal(got, want) && (len(got) > 0 || len(want) > 0) {
+			t.Errorf("%s: shinsoku %v, turbo %v", tc.name, got, want)
+		}
+	}
+}
