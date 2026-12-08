@@ -122,15 +122,16 @@ func TestSVGDrawsEveryNodeAndEdgeWithoutOverlap(t *testing.T) {
 }
 
 func TestSVGEscapesLabels(t *testing.T) {
-	g, err := coregraph.Build(port.Gate{Name: `a<b&"c"`, Steps: []port.Step{{ID: "x<y>&z", Run: []string{"true"}}}}, nil)
+	odd := `x<y>&"z"`
+	g, err := coregraph.Build(port.Gate{Name: "check", Steps: []port.Step{{ID: "t", Run: []string{"true"}}}},
+		&coregraph.GoLevel{Covers: map[string][]string{"t": {odd}}, Imports: map[string][]string{odd: nil}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, format := range []string{graph.FormatSVG, graph.FormatHTML} {
-		data := render(t, g, format)
-		d := parse(t, data)
-		if got := d.groups["task"]; !slices.Equal(got, []string{"x<y>&z"}) {
-			t.Errorf("%s: label %q, want the raw id back", format, got)
+		d := parse(t, render(t, g, format))
+		if got := d.groups["package"]; !slices.Equal(got, []string{odd}) {
+			t.Errorf("%s: label %q, want the raw path back", format, got)
 		}
 	}
 }

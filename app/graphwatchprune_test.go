@@ -83,8 +83,12 @@ func TestGraphPrintsTheTaskAndPackageGraph(t *testing.T) {
 	}
 	golden(t, "graph-packages.mmd.golden", packages.stdout)
 
-	bad := cli(t, env, "graph", "--format", "svg")
-	if bad.code != app.ExitUsage || !strings.Contains(bad.stderr, "svg") {
+	drawn := cli(t, env, "graph", "--packages", "--format", "svg")
+	if drawn.code != app.ExitOK || !strings.HasPrefix(drawn.stdout, "<svg ") {
+		t.Fatalf("graph --format svg: %d\n%s%s", drawn.code, drawn.stdout, drawn.stderr)
+	}
+	bad := cli(t, env, "graph", "--format", "png")
+	if bad.code != app.ExitUsage || !strings.Contains(bad.stderr, "png") {
 		t.Fatalf("unknown format: %d\n%s", bad.code, bad.stderr)
 	}
 }
