@@ -1,0 +1,8 @@
+{"Time":"2026-12-07T21:44:43.955570309-03:00","Action":"start","Package":"example.com/shard"}
+{"Time":"2026-12-07T21:44:43.958157681-03:00","Action":"run","Package":"example.com/shard","Test":"TestTwo"}
+{"Time":"2026-12-07T21:44:43.958207174-03:00","Action":"output","Package":"example.com/shard","Test":"TestTwo","Output":"=== RUN   TestTwo\n","OutputType":"frame"}
+{"Time":"2026-12-07T21:44:43.958241809-03:00","Action":"output","Package":"example.com/shard","Test":"TestTwo","Output":"--- PASS: TestTwo (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-07T21:44:43.958246408-03:00","Action":"pass","Package":"example.com/shard","Test":"TestTwo","Elapsed":0}
+{"Time":"2026-12-07T21:44:43.95825294-03:00","Action":"output","Package":"example.com/shard","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-07T21:44:43.958576952-03:00","Action":"output","Package":"example.com/shard","Output":"ok  \texample.com/shard\t0.003s\n"}
+{"Time":"2026-12-07T21:44:43.958594675-03:00","Action":"pass","Package":"example.com/shard","Elapsed":0.003}
