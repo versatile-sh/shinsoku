@@ -1,4 +1,4 @@
-// Package sched runs the steps of a valid gate: at most Jobs at once, a step only after its needs passed, never two holders of a lock together.
+// Package sched runs the steps of a valid gate: at most Jobs at once, within a CPU and memory budget, a step only after its needs passed, never two holders of a lock together.
 package sched
 
 import (
@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/versatile-sh/shinsoku/core/plan"
+	"github.com/versatile-sh/shinsoku/core/resource"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/schema"
 )
@@ -17,7 +18,20 @@ type Options struct {
 	Jobs     int
 	Serial   bool
 	FailFast bool
+	Budget   Budget
 }
+
+// Budget limits what the running steps may cost together: CPUs cores and MemKiB of peak memory; zero means no limit.
+// A step with no Estimate, or larger than a limit, starts only when nothing else runs.
+type Budget struct {
+	CPUs     float64
+	MemKiB   int64
+	Estimate func(id string) (resource.Estimate, bool)
+}
+
+func (b Budget) active() bool { return b.CPUs > 0 || b.MemKiB > 0 }
+
+const bypassPerJob = 2
 
 // Runner executes one step until it ends or ctx is cancelled.
 type Runner func(ctx context.Context, s port.Step) port.Outcome
@@ -88,6 +102,11 @@ type state struct {
 	locks    map[string]bool
 	running  int
 	start    time.Time
+	since    map[string]int
+	tick     int
+	bypass   map[string]int
+	used     resource.Estimate
+	cost     map[string]resource.Estimate
 }
 
 // Execute runs every step of g; a failure skips its dependents, and with FailFast or a cancelled ctx it stops the rest.
@@ -98,7 +117,7 @@ func (s Scheduler) Execute(ctx context.Context, g port.Gate, opt Options) Result
 		order = plan.Order(g)
 		jobs = 1
 	}
-	st := &state{order: slices.Clone(order), records: make([]*schema.StepRun, len(order)), started: make([]bool, len(order)), groups: map[string]*group{}, locks: map[string]bool{}, start: s.Now()}
+	st := &state{order: slices.Clone(order), records: make([]*schema.StepRun, len(order)), started: make([]bool, len(order)), groups: map[string]*group{}, locks: map[string]bool{}, start: s.Now(), since: map[string]int{}, bypass: map[string]int{}, cost: map[string]resource.Estimate{}}
 	for _, step := range g.Steps {
 		st.listing = append(st.listing, step.ID)
 	}
@@ -113,22 +132,8 @@ func (s Scheduler) Execute(ctx context.Context, g port.Gate, opt Options) Result
 		}
 		s.settle(st, stopping)
 		s.checks(runCtx, st, done)
-		for i := 0; i < len(st.order) && st.running < jobs && !stopping; i++ {
-			step := st.order[i]
-			if st.started[i] || st.records[i] != nil || !st.ready(step) || st.locked(step) {
-				continue
-			}
-			st.started[i] = true
-			st.hold(step, true)
-			st.running++
-			if step.Split != nil && s.Split != nil {
-				go s.expand(runCtx, step, done)
-				continue
-			}
-			if s.Observer != nil {
-				s.Observer.Started(step)
-			}
-			go s.launch(runCtx, step, done)
+		if !stopping {
+			s.admit(runCtx, st, opt.Budget, jobs, done)
 		}
 		if st.running == 0 {
 			if st.pending() == 0 {
@@ -151,11 +156,89 @@ func (s Scheduler) Execute(ctx context.Context, g port.Gate, opt Options) Result
 	return s.result(st, ctx.Err() != nil)
 }
 
+func (s Scheduler) admit(ctx context.Context, st *state, b Budget, jobs int, done chan<- finished) {
+	var cands []int
+	for i, step := range st.order {
+		if st.started[i] || st.records[i] != nil || !st.ready(step) {
+			continue
+		}
+		if _, ok := st.since[step.ID]; !ok {
+			st.tick++
+			st.since[step.ID] = st.tick
+		}
+		cands = append(cands, i)
+	}
+	slices.SortStableFunc(cands, func(a, c int) int { return st.since[st.order[a].ID] - st.since[st.order[c].ID] })
+	head := -1
+	for _, i := range cands {
+		step := st.order[i]
+		if st.running >= jobs {
+			return
+		}
+		if st.locked(step) {
+			continue
+		}
+		expands := step.Split != nil && s.Split != nil
+		need, ok := st.admission(step, b, expands)
+		if !ok {
+			if head < 0 {
+				head = i
+			}
+			continue
+		}
+		if head >= 0 {
+			if st.bypass[st.order[head].ID] >= bypassPerJob*jobs {
+				continue
+			}
+			st.bypass[st.order[head].ID]++
+		}
+		st.started[i] = true
+		st.hold(step, true)
+		st.running++
+		if expands {
+			go s.expand(ctx, step, done)
+			continue
+		}
+		if b.active() {
+			st.cost[step.ID] = need
+			st.used.CPUs += need.CPUs
+			st.used.MemKiB += need.MemKiB
+		}
+		if s.Observer != nil {
+			s.Observer.Started(step)
+		}
+		go s.launch(ctx, step, done)
+	}
+}
+
+func (st *state) admission(step port.Step, b Budget, expands bool) (resource.Estimate, bool) {
+	if !b.active() || expands {
+		return resource.Estimate{}, true
+	}
+	var est resource.Estimate
+	known := false
+	if b.Estimate != nil {
+		est, known = b.Estimate(step.ID)
+	}
+	const slack = 1e-9
+	if !known || (b.CPUs > 0 && est.CPUs > b.CPUs+slack) || (b.MemKiB > 0 && est.MemKiB > b.MemKiB) {
+		return est, st.running == 0
+	}
+	fitsCPU := b.CPUs <= 0 || st.used.CPUs+est.CPUs <= b.CPUs+slack
+	fitsMem := b.MemKiB <= 0 || st.used.MemKiB+est.MemKiB <= b.MemKiB
+	return est, fitsCPU && fitsMem
+}
+
 func (s Scheduler) finish(st *state, f finished, stopping bool) bool {
 	i := st.position[f.id]
 	step := st.order[i]
 	if f.kind != jobCheck {
 		st.hold(step, false)
+	}
+	if need, ok := st.cost[f.id]; ok && f.kind == jobStep {
+		st.used.CPUs -= need.CPUs
+		st.used.MemKiB -= need.MemKiB
+		delete(st.cost, f.id)
 	}
 	switch f.kind {
 	case jobExpand:

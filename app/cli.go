@@ -45,6 +45,8 @@ var runCommand = command{
 		{[]string{"force"}, "", "ignore cached results; accepted now, no cache exists yet, so every run already runs everything"},
 		{[]string{"force-selection"}, "", "with --affected: narrow every task the selection narrows, whatever its trust"},
 		{[]string{"concurrency", "jobs"}, "<n|N%>", "tasks and shards running at once (default half the CPUs); 1 runs one at a time, still split"},
+		{[]string{"cpus"}, "<n>", "CPU budget in cores (default all the CPUs, 0 for none): a task starts when its recorded cores fit what the running ones leave; a task with no record, or above the budget, runs alone"},
+		{[]string{"mem"}, "<size>", "memory budget such as 512M or 2G (default none): a task starts when its recorded peak memory fits what the running ones leave"},
 		{[]string{"serial"}, "", "the reference run: one task at a time in file order, split steps unsplit"},
 		{[]string{"continue"}, "[=false]", "keep going after a failure, skipping only the tasks that need it (default true);\n--continue=false stops everything at the first failure"},
 		{[]string{"fail-fast"}, "", "same as --continue=false"},

@@ -1,0 +1,148 @@
+package sched_test
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/versatile-sh/shinsoku/core/resource"
+	"github.com/versatile-sh/shinsoku/core/sched"
+	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/schema"
+)
+
+type load struct {
+	mu      sync.Mutex
+	cur     resource.Estimate
+	peak    resource.Estimate
+	alone   map[string]bool
+	running int
+	order   []string
+	costs   map[string]resource.Estimate
+}
+
+func (l *load) run(ctx context.Context, s port.Step) port.Outcome {
+	l.mu.Lock()
+	c := l.costs[s.ID]
+	l.running++
+	l.cur.CPUs += c.CPUs
+	l.cur.MemKiB += c.MemKiB
+	l.peak.CPUs = max(l.peak.CPUs, l.cur.CPUs)
+	l.peak.MemKiB = max(l.peak.MemKiB, l.cur.MemKiB)
+	if l.alone != nil && l.alone[s.ID] && l.running != 1 {
+		l.alone[s.ID] = false
+	}
+	l.order = append(l.order, s.ID)
+	l.mu.Unlock()
+	time.Sleep(15 * time.Millisecond)
+	l.mu.Lock()
+	l.running--
+	l.cur.CPUs -= c.CPUs
+	l.cur.MemKiB -= c.MemKiB
+	l.mu.Unlock()
+	return port.Outcome{Status: schema.StatusPassed}
+}
+
+func (l *load) budget(cpus float64, mem int64) sched.Budget {
+	return sched.Budget{CPUs: cpus, MemKiB: mem, Estimate: func(id string) (resource.Estimate, bool) {
+		e, ok := l.costs[id]
+		return e, ok
+	}}
+}
+
+func TestBudgetKeepsPeakMemoryUnderLimit(t *testing.T) {
+	l := &load{costs: map[string]resource.Estimate{
+		"heavy1": {CPUs: 1, MemKiB: 600}, "heavy2": {CPUs: 1, MemKiB: 600},
+		"l1": {CPUs: 1, MemKiB: 50}, "l2": {CPUs: 1, MemKiB: 50}, "l3": {CPUs: 1, MemKiB: 50},
+	}}
+	g := port.Gate{Name: "check", Steps: []port.Step{step("heavy1"), step("heavy2"), step("l1"), step("l2"), step("l3")}}
+	s := sched.Scheduler{Now: clock(), Run: l.run}
+	res := s.Execute(t.Context(), g, sched.Options{Jobs: 5, Budget: l.budget(0, 1000)})
+	if res.Status != schema.StatusPassed {
+		t.Fatalf("status %s", res.Status)
+	}
+	if l.peak.MemKiB > 1000 || l.peak.MemKiB < 700 {
+		t.Fatalf("peak %d KiB: want under 1000 and a heavy task beside light ones", l.peak.MemKiB)
+	}
+}
+
+func TestNoBudgetOverlapsEverything(t *testing.T) {
+	l := &load{costs: map[string]resource.Estimate{"a": {MemKiB: 600}, "b": {MemKiB: 600}}}
+	g := port.Gate{Name: "check", Steps: []port.Step{step("a"), step("b")}}
+	sched.Scheduler{Now: clock(), Run: l.run}.Execute(t.Context(), g, sched.Options{Jobs: 2})
+	if l.peak.MemKiB != 1200 {
+		t.Fatalf("peak %d, want both at once", l.peak.MemKiB)
+	}
+}
+
+func TestBudgetCapsCPUs(t *testing.T) {
+	l := &load{costs: map[string]resource.Estimate{"a": {CPUs: 2}, "b": {CPUs: 2}, "c": {CPUs: 2}}}
+	g := port.Gate{Name: "check", Steps: []port.Step{step("a"), step("b"), step("c")}}
+	sched.Scheduler{Now: clock(), Run: l.run}.Execute(t.Context(), g, sched.Options{Jobs: 3, Budget: l.budget(4, 0)})
+	if l.peak.CPUs != 4 {
+		t.Fatalf("peak cpus %v, want 4", l.peak.CPUs)
+	}
+}
+
+func TestUnknownAndOversizedStepsRunAlone(t *testing.T) {
+	l := &load{
+		alone: map[string]bool{"unknown": true, "big": true},
+		costs: map[string]resource.Estimate{"big": {CPUs: 1, MemKiB: 5000}, "x": {MemKiB: 10}, "y": {MemKiB: 10}},
+	}
+	delete(l.costs, "unknown")
+	g := port.Gate{Name: "check", Steps: []port.Step{step("x"), step("unknown"), step("big"), step("y")}}
+	res := sched.Scheduler{Now: clock(), Run: l.run}.Execute(t.Context(), g, sched.Options{Jobs: 4, Budget: l.budget(0, 1000)})
+	if res.Status != schema.StatusPassed {
+		t.Fatalf("status %s", res.Status)
+	}
+	for id, still := range l.alone {
+		if !still {
+			t.Errorf("%s ran beside another step", id)
+		}
+	}
+}
+
+func TestBudgetHonoursJobsLimit(t *testing.T) {
+	l := &load{costs: map[string]resource.Estimate{"a": {}, "b": {}, "c": {}, "d": {}}}
+	g := port.Gate{Name: "check", Steps: []port.Step{step("a"), step("b"), step("c"), step("d")}}
+	var mu sync.Mutex
+	var cur, peak int
+	run := func(ctx context.Context, s port.Step) port.Outcome {
+		mu.Lock()
+		cur++
+		peak = max(peak, cur)
+		mu.Unlock()
+		time.Sleep(10 * time.Millisecond)
+		mu.Lock()
+		cur--
+		mu.Unlock()
+		return port.Outcome{Status: schema.StatusPassed}
+	}
+	sched.Scheduler{Now: clock(), Run: run}.Execute(t.Context(), g, sched.Options{Jobs: 2, Budget: l.budget(100, 1<<20)})
+	if peak != 2 {
+		t.Fatalf("peak %d running, want the jobs limit 2", peak)
+	}
+}
+
+func TestLargeStepIsNotStarvedByLightStream(t *testing.T) {
+	costs := map[string]resource.Estimate{"big": {MemKiB: 900}}
+	steps := []port.Step{step("first"), step("big")}
+	costs["first"] = resource.Estimate{MemKiB: 300}
+	for i := range 40 {
+		id := string(rune('a'+i%26)) + string(rune('A'+i/26))
+		costs[id] = resource.Estimate{MemKiB: 300}
+		steps = append(steps, step(id))
+	}
+	l := &load{costs: costs}
+	sched.Scheduler{Now: clock(), Run: l.run}.Execute(t.Context(), port.Gate{Name: "check", Steps: steps}, sched.Options{Jobs: 3, Budget: l.budget(0, 1000)})
+	at := 0
+	for i, id := range l.order {
+		if id == "big" {
+			at = i
+		}
+	}
+	if at == 0 || at > 4*2*3 {
+		t.Fatalf("big started as number %d of %d: starved", at, len(l.order))
+	}
+}

@@ -183,6 +183,8 @@ Every command takes `--cwd <dir>` (run as if started there: read its configurati
 | `--graph[=file]` | Print the task graph of the selected tasks instead of running: DOT on standard output, or written to a file ending in `.dot`, `.mmd` or `.json`. HTML is refused. Takes no `--dry` |
 | `--force` | Accepted for Turborepo compatibility. shinsoku caches no task result, so every task runs anyway |
 | `--concurrency <n\|N%>`, `--jobs` | The jobs limit; default half the CPUs. `--concurrency 1` runs one task at a time but still splits |
+| `--cpus <n>` | CPU budget in cores, default all the CPUs; `0` sets none. A task starts only when the cores it used in the last five passed runs (CPU time over wall time, p75) fit what the running tasks leave. A task with no passed run, or above the budget, starts only when nothing else runs, so a first run is one task at a time. The jobs limit still applies, and no ready task is passed over for more than twice the jobs limit starts. Flag only: `shinsoku.yml` and `shinsoku.json` take no `cpus` key yet |
+| `--mem <size>` | Memory budget such as `512M` or `2G`, default none: the same rule with the p75 peak memory of the last five passed runs |
 | `--serial` | The reference run: one task at a time, in file order, split tasks unsplit. Refuses `--affected` and `--filter` |
 | `--continue[=false]` | Default on: keep going after a failure so one run reports every failing task; tasks that depend on a failed one are skipped. `--continue=false` (also `never`, or `--fail-fast`) stops at the first failure. `dependencies-successful` is today's default; `always` is refused |
 | `--output-logs full\|errors-only\|none` | What the live lines print: everything (default), only failures, or only the final line. Logs on disk and the report are the same either way |
@@ -372,6 +374,7 @@ Every step gets its own empty `TMPDIR` outside the project, `<system temp>/shins
 | `--dry`, `--dry=json` | `--dry`, `--dry-run` and `--dry=json` print the plan and run nothing; `shinsoku plan` is `run --dry` |
 | `--force` | Accepted. No cache exists yet, so every task already runs |
 | `--concurrency <n\|N%>` | A count or a percentage of the CPUs, default half of them; `--jobs` is an alias |
+| `--cpus <n>`, `--mem <size>` | CPU and memory budgets, as in `run`; they read the cores and peak memory of earlier runs under `.shinsoku/runs` |
 | `--continue` | On by default: a failure skips only the tasks that need it. `--continue=false` or `--fail-fast` stops at the first failure |
 | `--output-logs` | `full`, `errors-only`, `none` |
 | `--summarize`, `--cwd` | `--summarize` prints the path of the run's `report.json`; `--cwd <dir>` runs as if started in `<dir>` |

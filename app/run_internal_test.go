@@ -11,7 +11,7 @@ import (
 
 func TestRunFlagsMapToOneSpec(t *testing.T) {
 	const cpus = 8
-	base := runOptions{jobs: 4, outputLogs: logsFull, executor: "local"}
+	base := runOptions{jobs: 4, cpus: cpus, outputLogs: logsFull, executor: "local"}
 	with := func(edit func(*runOptions)) runOptions {
 		o := base
 		edit(&o)
@@ -37,6 +37,11 @@ func TestRunFlagsMapToOneSpec(t *testing.T) {
 		"concurrency percent":      {[]string{"--concurrency=25%"}, with(func(o *runOptions) { o.jobs = 2 })},
 		"concurrency 1":            {[]string{"--concurrency", "1"}, with(func(o *runOptions) { o.jobs = 1 })},
 		"jobs alias":               {[]string{"--jobs", "6"}, with(func(o *runOptions) { o.jobs = 6 })},
+		"cpus":                     {[]string{"--cpus", "3.5"}, with(func(o *runOptions) { o.cpus = 3.5 })},
+		"cpus 0 is no limit":       {[]string{"--cpus=0"}, with(func(o *runOptions) { o.cpus = 0 })},
+		"mem megabytes":            {[]string{"--mem", "512M"}, with(func(o *runOptions) { o.memKiB = 512 << 10 })},
+		"mem gibibytes":            {[]string{"--mem=2GiB"}, with(func(o *runOptions) { o.memKiB = 2 << 20 })},
+		"mem bytes":                {[]string{"--mem", "4096"}, with(func(o *runOptions) { o.memKiB = 4 })},
 		"serial":                   {[]string{"--serial"}, with(func(o *runOptions) { o.serial = true })},
 		"continue":                 {[]string{"--continue"}, base},
 		"continue=true":            {[]string{"--continue=true"}, base},
@@ -81,6 +86,9 @@ func TestRunFlagsThatCannotGoTogetherAreUsageErrors(t *testing.T) {
 		"bad output-logs":       {[]string{"--output-logs", "some"}, `--output-logs "some"`},
 		"bad concurrency":       {[]string{"--concurrency", "0"}, `--concurrency "0"`},
 		"bad percent":           {[]string{"--concurrency", "x%"}, "a percentage must be above 0"},
+		"bad cpus":              {[]string{"--cpus", "-1"}, `--cpus "-1"`},
+		"bad mem":               {[]string{"--mem", "lots"}, `--mem "lots"`},
+		"zero mem":              {[]string{"--mem", "0"}, `--mem "0"`},
 		"continue=always":       {[]string{"--continue=always"}, "never does"},
 		"bad dry":               {[]string{"--dry=yaml"}, "--dry takes text or json"},
 		"unknown flag":          {[]string{"--parallel"}, "see shinsoku run --help"},
