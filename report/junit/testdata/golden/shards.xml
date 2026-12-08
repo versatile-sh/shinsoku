@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="2" failures="0" errors="0" skipped="0" time="0.006">
+  <testsuite name="example.com/shard" tests="2" failures="0" errors="0" skipped="0" time="0.006">
+    <testcase classname="example.com/shard" name="TestOne" time="0"/>
+    <testcase classname="example.com/shard" name="TestTwo" time="0"/>
+  </testsuite>
+</testsuites>

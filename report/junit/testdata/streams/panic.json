@@ -1,0 +1,12 @@
+{"Time":"2026-12-07T21:44:43.179648838-03:00","Action":"start","Package":"example.com/panic"}
+{"Time":"2026-12-07T21:44:43.181435148-03:00","Action":"run","Package":"example.com/panic","Test":"TestCrash"}
+{"Time":"2026-12-07T21:44:43.181464824-03:00","Action":"output","Package":"example.com/panic","Test":"TestCrash","Output":"=== RUN   TestCrash\n","OutputType":"frame"}
+{"Time":"2026-12-07T21:44:43.183555338-03:00","Action":"output","Package":"example.com/panic","Test":"TestCrash","Output":"panic: boom\n"}
+{"Time":"2026-12-07T21:44:43.183566239-03:00","Action":"output","Package":"example.com/panic","Test":"TestCrash","Output":"\n"}
+{"Time":"2026-12-07T21:44:43.183570176-03:00","Action":"output","Package":"example.com/panic","Test":"TestCrash","Output":"goroutine 8 [running]:\n"}
+{"Time":"2026-12-07T21:44:43.183575376-03:00","Action":"output","Package":"example.com/panic","Test":"TestCrash","Output":"example.com/panic.TestCrash.func1()\n"}
+{"Time":"2026-12-07T21:44:43.183578963-03:00","Action":"output","Package":"example.com/panic","Test":"TestCrash","Output":"\texample.com/panic/panic_test.go:6 +0x25\n"}
+{"Time":"2026-12-07T21:44:43.183582439-03:00","Action":"output","Package":"example.com/panic","Test":"TestCrash","Output":"created by example.com/panic.TestCrash in goroutine 7\n"}
+{"Time":"2026-12-07T21:44:43.18358808-03:00","Action":"output","Package":"example.com/panic","Test":"TestCrash","Output":"\texample.com/panic/panic_test.go:6 +0x1a\n"}
+{"Time":"2026-12-07T21:44:43.183961494-03:00","Action":"output","Package":"example.com/panic","Output":"FAIL\texample.com/panic\t0.004s\n","OutputType":"frame"}
+{"Time":"2026-12-07T21:44:43.183981412-03:00","Action":"fail","Package":"example.com/panic","Elapsed":0.004}
