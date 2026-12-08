@@ -45,7 +45,7 @@ The name is Japanese, 神速 (*shinsoku*), "godlike speed".
   <img src="docs/assets/section-status-light.svg" alt="Status" width="100%">
 </picture>
 
-shinsoku is new. The race-enabled tests of this repository pass on Linux. macOS is untried and Windows is not supported. No benchmark is published, so this README states no speed.
+shinsoku is new. The race-enabled tests of this repository pass on Linux. macOS is untried; the check builds and vets it. Windows is not supported: shinsoku builds there, but `run` fails each command with "local execution needs a Unix system". No benchmark is published, so this README states no speed.
 
 <a id="how-it-works"></a>
 
