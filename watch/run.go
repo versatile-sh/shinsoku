@@ -12,12 +12,12 @@ import (
 	"github.com/versatile-sh/shinsoku/port"
 )
 
-// Session is one watch session: the watcher, how to read the config, how to run one task, and the clock.
-// Run must return once its ctx is cancelled and everything it started has ended; After is time.After in production.
+// Session is one watch session: Run runs a task (only steps and their needs when steps is not nil) and returns once its
+// ctx is cancelled and everything it started has ended; After is time.After in production.
 type Session struct {
 	Watcher port.Watcher
 	Load    func(ctx context.Context) (watchloop.Config, error)
-	Run     func(ctx context.Context, task string) error
+	Run     func(ctx context.Context, task string, steps []string) error
 	Now     port.Clock
 	After   func(d time.Duration) <-chan time.Time
 	Out     io.Writer
@@ -122,7 +122,7 @@ func (d *driver) apply(ctx context.Context, actions []watchloop.Action) bool {
 			rctx, cancel := context.WithCancel(ctx)
 			d.cancels[a.Run] = cancel
 			d.bg.Go(func() {
-				err := d.s.Run(rctx, a.Task)
+				err := d.s.Run(rctx, a.Task, a.Steps)
 				if rctx.Err() != nil && err != nil {
 					err = context.Canceled
 				}
