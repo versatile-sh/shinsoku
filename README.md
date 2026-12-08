@@ -102,6 +102,7 @@ shinsoku <command> [flags]
 | `run [task...]` | Runs the gate, or the named tasks and the tasks they need. |
 | `ls [--packages]` | Lists the tasks. With `--packages`, lists the Go packages of each `go:` task and the packages of a JS workspace. |
 | `report [run]` | Prints a run. The default is the latest. |
+| `query packages\|tasks\|affected` | The workspace packages, the tasks, or what a change affects and why, as a table or stable JSON. See [Query](#query). |
 | `cache status` | How many entries each task has, and the agreement streak. |
 | `cache clear [--task id]` | Deletes cached results of one task, or of every task. |
 | `graph [--packages]` | The task graph as DOT, Mermaid or JSON. `--packages` adds Go packages and their imports. |
@@ -243,6 +244,8 @@ A stored entry keeps the end of the log of the run that made it (up to 4 MiB) an
 | `turbo run --affected` | `shinsoku run --affected`: [Affected packages](#affected) |
 | `turbo ls --output=json` | `shinsoku ls --packages --json`: the workspace packages, their paths, scripts and dependencies |
 | `turbo run build` with a `build` task in `turbo.json` | a `shinsoku.json` task `build` without `command` |
+| `turbo query affected [--tasks] [--exit-code]` | `shinsoku query affected [--tasks] [--exit-code]`: [Query](#query) |
+| `turbo query ls` | `shinsoku query packages` (`query ls` works too) |
 | `turbo boundaries` | `shinsoku boundaries`: [Boundaries](#boundaries) |
 | `turbo run --graph` | `shinsoku graph` and `shinsoku run --graph` |
 | `turbo watch` | `shinsoku watch` |
@@ -271,7 +274,7 @@ A stored entry keeps the end of the log of the run that made it (up to 4 MiB) an
 - A remote failure never fails a run: the first one prints a warning, the rest of the run uses the local cache, and the request that failed is a miss. Every request ends at the timeout. The token is never printed, and never sent over plain `http` to a host that is not loopback: such an address is refused with the fix (use `https`).
 - With `--signature` every upload is tagged with an HMAC-SHA256 of the artifact bound to its hash and team, and a download without a valid tag is a miss. Asking for signing without a key ignores the remote cache instead of running unsigned.
 - An artifact that does not unpack, whose entry is not the key asked for, is not a passing result, lists a file twice or with a mode beyond the permission bits (setuid, setgid, sticky), or whose files do not match their digests is a miss and leaves nothing in the local cache.
-- A remote hit is used only when it carries a verified signature (`--signature`) and the step has earned the configured agreements locally. Without `--signature`, anyone who may write to the server could plant a result, so an unsigned remote hit always runs and is checked, whatever the step's streak; its passing run then replaces it in the local cache. The local cache records that an entry came from the remote and whether it was signed, and an entry's tree, commit and run come from the local run, never from the archive, so a step that declares no inputs is never served from the remote. A run that agrees with an unsigned remote entry is recorded but never adds to the step's streak, so planted entries cannot speed up trust.
+- A remote hit is used only when it carries a verified signature (`--signature`) and the step has earned the configured agreements locally. Without `--signature`, anyone who may write to the server could plant a result, so an unsigned remote hit always runs and is checked, whatever the step's streak; its passing run then replaces it in the local cache. The local cache records that an entry came from the remote and a fingerprint of the signing key it was verified with (never the key itself), and uses the entry only while that key is the current one: after a key change, or in a run without `--signature`, it runs and is checked like an unsigned hit, so rotating a leaked key ends the trust earned under it. An entry's tree, commit and run come from the local run, never from the archive, so a step that declares no inputs is never served from the remote. A run that agrees with an unsigned remote entry is recorded but never adds to the step's streak, so planted entries cannot speed up trust.
 - A signing key is one trust domain: whoever holds it can make any of its holders run their result. Give each team or project its own key and never reuse one across them; the server ignores the team, so two teams that share a key and a server also overwrite each other.
 - A local entry records the entry format it was written with; an entry from an older shinsoku, including one fetched from a remote before remote entries were marked, is a miss and is stored again by the next passing run.
 - The remote name of a key also covers the operating system and architecture, so a Linux artifact is never served to another platform.
@@ -344,6 +347,44 @@ With a persistent `dev` task, `shinsoku run dev` starts `web#dev` and `docs#dev`
 - `$schema`, `version`, `options.disableOverrides`, `development.fallback`, `routing[].group`, `routing[].flag`, `assetPrefix` and `projectId` are read and ignored, with one line each on stderr from `run` and `shinsoku microfrontends`; any other key is refused. Because `assetPrefix` is ignored, a child application's assets under that prefix reach the default application unless a `paths` entry routes them. Two configuration files in one workspace are refused.
 - A file that is refused stops only a run that includes the development task of an application it names (or of the package that holds it). Any other run, such as `run storybook` or `run dev --filter <other>`, prints one `microfrontends ignored` line on stderr and runs without the proxy.
 - The request keeps its `Host` and gains the `X-Forwarded-*` headers.
+
+<a id="query"></a>
+
+### Query
+
+`shinsoku query` answers three questions without running anything. It prints a table, or with `--json` a document whose shape only grows: a field is added under the same `schema`, never renamed or removed.
+
+| Command | Answers |
+|---|---|
+| `query packages [--filter s] [--affected]` | The workspace packages: name, path, every package each depends on (directly or not), and every package that depends on it. |
+| `query tasks [task...] [--filter s] [--affected]` | The tasks: id, package, needs, command, the inputs a change is matched against (root-relative globs), outputs, whether it is cached, whether it is persistent. |
+| `query affected [--tasks [task...]] [--exit-code]` | The affected packages, or with `--tasks` their tasks, each with every reason. |
+
+`affected` uses the base and head of [`--affected`](#affected); `--base <ref>` and `--head <ref>` override them. `--exit-code` exits 1 when anything is affected and 0 when nothing is, so a CI step can skip work; a usage or configuration error exits 2. A package's `reasons` list every cause, in this order and with no truncation:
+
+| `kind` | Fields | Means |
+|---|---|---|
+| `global` | `file` | A global file changed (`globalDependencies`, the default `always` list, a root configuration file, the root `package.json`); every package lists each one. |
+| `file` | `file` | A file of the package changed. A rename lists both paths. |
+| `lockfile` | `file`, `detail` | The lockfile (`file`, the first lockfile among the changed files, the one `detail` names) changed and the package's external dependency closure differs, or the closures could not be compared. |
+| `dependency` | `package`, `path` | A package it depends on changed; `path` is the shortest chain of workspace edges from this package to that one (`["web", "a", "b"]`). |
+| `shallow` | `detail` | A shallow clone lacks the history, so every package counts. |
+
+```json
+{
+  "schema": 1,
+  "query": "affected",
+  "base": "main",
+  "affected": true,
+  "packages": [
+    {"name": "web", "path": "apps/web", "dependencies": ["a", "b"], "dependents": [],
+     "reasons": [{"kind": "dependency", "package": "b", "path": ["web", "a", "b"]}]}
+  ],
+  "notes": []
+}
+```
+
+Here `web` depends on `a`, which depends on `b`, so its `dependencies` (every package it depends on, directly or not) are `a` and `b`. `head` is present only when one is set; `affected` only for `query affected` and `--affected`; `packages` (for `query packages` and `query affected`) or `tasks` (for `query tasks` and `query affected --tasks`) is always present and always an array, `[]` when nothing matches. A task carries the reasons of its package. The affected set and the reason of each package agree with `turbo query affected` (checked against Turborepo 2.11.14 with `mise run turbo-diff`); where Turborepo gives one reason, shinsoku lists every one.
 
 <a id="boundaries"></a>
 
