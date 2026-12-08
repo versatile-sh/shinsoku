@@ -2,8 +2,10 @@ package fingerprint_test
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -163,5 +165,25 @@ func TestWithoutAMemoEveryReadSeesTheDiskAsItIsNow(t *testing.T) {
 	second, err := tree.Files([]string{"src/**"})
 	if err != nil || len(second) != 2 || second[0].Digest == first[0].Digest {
 		t.Fatalf("%v %v: an edit and a new file must show without a memo", second, err)
+	}
+}
+
+func TestHashingManyFilesAllocatesNoBufferPerFile(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{}
+	for i := range 200 {
+		files[fmt.Sprintf("src/f%03d.go", i)] = strings.Repeat("x", 1000+i)
+	}
+	write(t, root, files)
+	tree := fingerprint.Tree{Root: root}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got, err := tree.Files([]string{"src/**"})
+	runtime.ReadMemStats(&after)
+	if err != nil || len(got) != 200 {
+		t.Fatalf("%d files, %v", len(got), err)
+	}
+	if used := after.TotalAlloc - before.TotalAlloc; used > 1<<20 {
+		t.Fatalf("hashing 200 small files allocated %d bytes: a read buffer per file is back", used)
 	}
 }

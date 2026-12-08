@@ -441,9 +441,17 @@ func blob(f format, e entry, buf []byte) ([]byte, error) {
 		return nil, err
 	}
 	fmt.Fprintf(h, "blob %d\x00", fi.Size())
-	n, err := io.CopyBuffer(h, file, buf)
-	if err != nil {
-		return nil, err
+	var n int64
+	for {
+		read, err := file.Read(buf)
+		_, _ = h.Write(buf[:read])
+		n += int64(read)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	if n != fi.Size() {
 		return nil, fmt.Errorf("%s changed while it was hashed", e.path)
