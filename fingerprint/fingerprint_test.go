@@ -137,3 +137,31 @@ func TestDefinitionChangesWithTheStepAndOnlyWithIt(t *testing.T) {
 		t.Fatal("definition digests")
 	}
 }
+
+func TestAMemoReadsEachFileOnceForEveryStepOfARun(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{"src/a.go": "a", "src/b.go": "b"})
+	memo := fingerprint.NewMemo()
+	tree := fingerprint.Tree{Root: root, Memo: memo}
+	first, err := tree.Files([]string{"src/**"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, root, map[string]string{"src/a.go": "edited", "src/c.go": "c"})
+	second, err := tree.Files([]string{"src/*.go"})
+	if err != nil || !slices.Equal(paths(second), []string{"src/a.go", "src/b.go"}) || second[0].Digest != first[0].Digest {
+		t.Fatalf("%v %v: a second step of the same run must reuse the folder walk and the digests", second, err)
+	}
+}
+
+func TestWithoutAMemoEveryReadSeesTheDiskAsItIsNow(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{"src/a.go": "a"})
+	tree := fingerprint.Tree{Root: root}
+	first, _ := tree.Files([]string{"src/**"})
+	write(t, root, map[string]string{"src/a.go": "edited", "src/c.go": "c"})
+	second, err := tree.Files([]string{"src/**"})
+	if err != nil || len(second) != 2 || second[0].Digest == first[0].Digest {
+		t.Fatalf("%v %v: an edit and a new file must show without a memo", second, err)
+	}
+}

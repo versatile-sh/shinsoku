@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/versatile-sh/shinsoku/core/affect"
 	"github.com/versatile-sh/shinsoku/core/cache"
@@ -30,9 +31,64 @@ var ErrUnhashable = errors.New("cannot be hashed")
 var ModuleFiles = []string{"go.mod", "go.sum", "go.work", "go.work.sum"}
 
 // Tree is the project root and, for a step isolated in a worktree of HEAD, the tracked files it will see; nil means all.
+// With Memo set, a folder walked and a file digested for one step are not walked or read again for the next.
 type Tree struct {
 	Root    string
 	Tracked map[string]bool
+	Memo    *Memo
+}
+
+// Memo remembers the file lists and digests one run has already read; it is valid for one run only.
+type Memo struct {
+	mu      sync.Mutex
+	walks   map[string][]string
+	digests map[string]string
+}
+
+// NewMemo returns an empty Memo.
+func NewMemo() *Memo {
+	return &Memo{walks: map[string][]string{}, digests: map[string]string{}}
+}
+
+func (m *Memo) walked(start string) ([]string, bool) {
+	if m == nil {
+		return nil, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l, ok := m.walks[start]
+	return l, ok
+}
+
+func (m *Memo) keepWalk(start string, l []string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.walks[start] = l
+	m.mu.Unlock()
+}
+
+func (m *Memo) digest(abs, prefix string) (string, error) {
+	key := prefix + "\x00" + abs
+	if m != nil {
+		m.mu.Lock()
+		d, ok := m.digests[key]
+		m.mu.Unlock()
+		if ok {
+			return d, nil
+		}
+	}
+	d, err := digestFile(abs, prefix)
+	if err != nil {
+		return "", err
+	}
+	if m != nil {
+		m.mu.Lock()
+		m.digests[key] = d
+		m.mu.Unlock()
+	}
+	return d, nil
 }
 
 // Files returns the files under the root that globs select (only tracked ones when Tracked is set), with their digests, by path.
@@ -89,10 +145,19 @@ func (t Tree) Files(globs []string) ([]cache.File, error) {
 
 func (t Tree) walk(rel string, visit func(rel string) error) error {
 	start := filepath.Join(t.Root, filepath.FromSlash(rel))
+	if files, ok := t.Memo.walked(start); ok {
+		for _, r := range files {
+			if err := visit(r); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	if _, err := os.Lstat(start); errors.Is(err, iofs.ErrNotExist) {
 		return nil
 	}
-	return filepath.WalkDir(start, func(p string, d iofs.DirEntry, err error) error {
+	var files []string
+	err := filepath.WalkDir(start, func(p string, d iofs.DirEntry, err error) error {
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrUnhashable, err)
 		}
@@ -107,8 +172,19 @@ func (t Tree) walk(rel string, visit func(rel string) error) error {
 			}
 			return nil
 		}
-		return visit(r)
+		files = append(files, r)
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	t.Memo.keepWalk(start, files)
+	for _, r := range files {
+		if err := visit(r); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (t Tree) file(rel string) (cache.File, error) {
@@ -135,7 +211,7 @@ func (t Tree) file(rel string) (cache.File, error) {
 		}
 		prefix = "symlink:" + link + "\n"
 	}
-	d, err := digestFile(abs, prefix)
+	d, err := t.Memo.digest(abs, prefix)
 	if err != nil {
 		return cache.File{}, err
 	}
@@ -180,7 +256,7 @@ func (t Tree) Go(dir string, pkgs []golist.Package) ([]cache.File, []string, err
 		if t.Tracked != nil && !t.Tracked[rel] {
 			return fmt.Errorf("%w: %s is not in HEAD, so the isolated worktree would not have it", ErrUnhashable, rel)
 		}
-		d, err := digestFile(abs, "")
+		d, err := t.Memo.digest(abs, "")
 		if err != nil {
 			return err
 		}

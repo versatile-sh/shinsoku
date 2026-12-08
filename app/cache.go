@@ -67,6 +67,7 @@ type keyer struct {
 	tracked map[string]bool
 	tools   map[string]cache.Tool
 	lists   map[string]golist.Closure
+	memo    *fingerprint.Memo
 }
 
 func (k *keyer) original(id string) port.Step {
@@ -105,7 +106,7 @@ func (k *keyer) ingredients(ctx context.Context, def port.Step, command, units [
 	if in.Definition == "" {
 		return in, errors.New("its definition cannot be encoded")
 	}
-	tree := fingerprint.Tree{Root: k.env.Dir}
+	tree := fingerprint.Tree{Root: k.env.Dir, Memo: k.memo}
 	if def.Isolate == port.IsolateWorktree {
 		if k.dirty {
 			return in, errors.New("isolate: worktree runs HEAD, and the tree has uncommitted changes the key would hash")
@@ -227,6 +228,8 @@ type prepared struct {
 }
 
 func prepare(ctx context.Context, k *keyer, store port.Cache, run port.Gate, writeOnly bool, warn io.Writer) (prepared, error) {
+	k.memo = fingerprint.NewMemo()
+	defer func() { k.memo = nil }()
 	p := prepared{keyed: map[string]cache.Keyed{}, ingr: map[string]cache.Ingredients{}, entries: map[string]port.CacheEntry{}, decisions: map[string]schema.CacheStep{}, defs: map[string]string{}}
 	checks, err := k.env.cacheLedger().Load()
 	if err != nil {
