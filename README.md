@@ -126,7 +126,14 @@ shinsoku <command> [flags]
 | `--graph[=file]` | Print the task graph instead of running: DOT on stdout, or a file ending in `.dot`, `.mmd` or `.mermaid`, `.json`, `.svg` (drawn without Graphviz) or `.html` (one page that fetches nothing). |
 | `--force` | Run every task and write the cache. Do not read it. |
 | `--no-cache` | Neither read nor write the cache. |
-| `--concurrency`, `--jobs` | How many tasks run at once. A percentage is of the machine's CPUs (`50%`). |
+| `--concurrency`, `--jobs` | How many tasks run at once. A percentage is of the machine's CPUs (`50%`). The default is half the CPUs, or `concurrency` in `shinsoku.json` and `turbo.json`; the flag wins over the key. |
+| `--global-deps <glob>` | Files that reach every task's key and every package for `--affected`, added to `globalDependencies`. Repeatable. |
+| `--framework-inference=false` | In strict env mode, do not declare the public variable prefixes of a task's framework. Loose mode hashes every variable anyway. |
+| `--cache-workers <n>` | How many cache restores and stores run at once (default 10). |
+| `--remote-cache-timeout <seconds>` | The bound of every remote cache request, in whole seconds; the same as `--remote-timeout`. |
+| `--parallel` | Deprecated. Run the selected tasks at once, without the tasks they need and ignoring `--concurrency`. |
+| `--remote-only` | Deprecated. Same as `--cache=local:,remote:rw`. |
+| `--daemon`, `--no-daemon` | Deprecated and ignored. |
 | `--continue`, `--fail-fast` | Keep going after a failure, or stop. `--continue` is the default. |
 | `--output-logs full\|hash-only\|new-only\|errors-only\|none` | What each task shows: its output (a hit replays the cached log) and its start and end lines; only its key; only tasks that ran; only failed tasks; nothing. |
 | `--log-order stream\|grouped\|auto` | Print each task output line as it comes, or a task's output together when it ends. `auto` (default) is `grouped` when `CI` is set, else `stream`; `TURBO_LOG_ORDER` sets it when the flag is absent. |
@@ -193,11 +200,11 @@ Keys shinsoku does not act on, by what happens:
 
 | Key | Result |
 |---|---|
-| `$schema`, `tasks`, `globalDependencies`, `globalEnv`, `globalPassThroughEnv`, `envMode`, `ui`, `boundaries`; package `tags`; task `dependsOn`, `inputs`, `outputs`, `outputLogs`, `cache`, `env`, `passThroughEnv`, `persistent`, `interactive`, `interruptible`, `with` | supported |
-| `extends` at the root, `futureFlags` that do not change task resolution, root `tags` (they label the root package), `remoteCache`, `daemon`, `concurrency`, `noUpdateNotifier`, `dangerouslyDisablePackageManagerCheck`; task `description`, `tags` | ignored: `run` prints one line on stderr naming each |
+| `$schema`, `tasks`, `globalDependencies`, `globalEnv`, `globalPassThroughEnv`, `envMode`, `concurrency`, `ui`, `boundaries`; package `tags`; task `dependsOn`, `inputs`, `outputs`, `outputLogs`, `cache`, `env`, `passThroughEnv`, `persistent`, `interactive`, `interruptible`, `with` | supported |
+| `extends` at the root, `futureFlags` that do not change task resolution, root `tags` (they label the root package), `remoteCache`, `daemon`, `noUpdateNotifier`, `dangerouslyDisablePackageManagerCheck`; task `description`, `tags` | ignored: `run` prints one line on stderr naming each |
 | `pipeline`, a `futureFlags` entry that changes task resolution (`affectedUsingTaskInputs`, `filterUsingTasks`, `globalConfiguration`), an unknown key, `extends` on a root task | refused at load, naming the key and the fix |
 
-A key that would change what a run does is refused rather than ignored. Pass `--concurrency` to `run`; `concurrency` in the file is not read.
+A key that would change what a run does is refused rather than ignored. `concurrency` (`"4"`, `4` or `"50%"`) sets how many tasks `run` starts at once; `--concurrency` wins over it, and `--parallel` over both.
 
 An `inputs` entry may be an object that hashes files when the task starts instead of when the run plans its keys: `{"mode": "jit", "globs": ["src/generated/**"]}` hashes the files those globs match (relative to the package, like plain globs) after the task's needs ended, so a file a need generates reaches the key with the content the task will read; a plain `!` exclusion does not remove them. A task with such an entry, and every task that needs it, has no key in the plan: `--dry=json` shows it with decision `deferred`, no `key`, and the reason. Tasks without one keep the key the plan made. `mode: "dependencyOutputs"` is refused with the fix for now, and `from` is valid only with it.
 
@@ -311,7 +318,7 @@ Checked in CI (`.github/workflows/prune.yml`, `go test -tags prunediff ./prune/`
 | Token | `--token <token>` | `SHINSOKU_TOKEN`, `TURBO_TOKEN` |
 | Team | `--team <id or slug>` (`team_...` is sent as `teamId`, anything else as `slug`) | `SHINSOKU_TEAM`, `TURBO_TEAM` |
 | Signing | `--signature`, key from the environment only | `SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY`, `TURBO_REMOTE_CACHE_SIGNATURE_KEY` |
-| Request bound | `--remote-timeout <duration>` (default 30s) | |
+| Request bound | `--remote-timeout <duration>` or `--remote-cache-timeout <seconds>` (default 30s) | |
 
 - A local hit never waits for the network. Only a key the local cache lacks is asked of the server, and what comes back is kept locally, so the next run is a local hit. A result a run stores is uploaded with its output files and log.
 - A remote failure never fails a run: the first one prints a warning, the rest of the run uses the local cache, and the request that failed is a miss. Every request ends at the timeout. The token is never printed, and never sent over plain `http` to a host that is not loopback: such an address is refused with the fix (use `https`).

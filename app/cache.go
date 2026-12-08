@@ -43,9 +43,10 @@ type cacheSpec struct {
 	mode cache.Mode
 	save bool
 
-	remote *remote.Client
-	access cache.Sources
-	prof   *profiler
+	remote  *remote.Client
+	access  cache.Sources
+	workers int
+	prof    *profiler
 }
 
 func (s *cacheSpec) keyID() string {
@@ -64,7 +65,7 @@ func newCacheSpec(g port.Gate, o runOptions) *cacheSpec {
 		cfg.Dir = o.cacheDir
 	}
 	read := o.sources.Local.Read || o.sources.Remote.Read
-	return &cacheSpec{full: g, cfg: cfg, save: o.sources.Local.Write || o.sources.Remote.Write, mode: cache.Mode{Read: read && !o.force, Agreements: g.Cache.Agreements}, remote: o.remote, access: o.sources}
+	return &cacheSpec{full: g, cfg: cfg, save: o.sources.Local.Write || o.sources.Remote.Write, mode: cache.Mode{Read: read && !o.force, Agreements: g.Cache.Agreements}, remote: o.remote, access: o.sources, workers: o.workers}
 }
 
 func (env Env) specStore(ctx context.Context, spec *cacheSpec) (port.Cache, error) {
@@ -706,6 +707,7 @@ type resultCache struct {
 	staged  map[string]string
 	checks  []schema.CacheCheck
 	written atomic.Bool
+	slots   chan struct{}
 }
 
 type earlyPrepare struct {
@@ -765,7 +767,7 @@ func openCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, rep
 		k.dirty = git.Dirty
 	}
 	pre.decide(run, spec.mode)
-	rc := &resultCache{env: env, spec: spec, store: store, keyer: k, pre: pre, start: git, run: report.Name, live: live, units: map[string][]string{}, parts: map[string]*part{}, puts: map[string]port.CacheEntry{}, staged: map[string]string{}}
+	rc := &resultCache{env: env, spec: spec, store: store, keyer: k, pre: pre, start: git, run: report.Name, live: live, units: map[string][]string{}, parts: map[string]*part{}, puts: map[string]port.CacheEntry{}, staged: map[string]string{}, slots: slotsOf(spec.workers)}
 	mode := "write-only: passing results are stored, none is used"
 	switch {
 	case spec.mode.Read && !spec.save:
@@ -875,6 +877,8 @@ func (r *stepRunner) fromCache(ctx context.Context, step port.Step, inv port.Inv
 	if pt.decision != schema.CacheServed {
 		return port.Outcome{}, false
 	}
+	release := rc.acquire()
+	defer release()
 	began := rc.spec.prof.begin()
 	defer func() { rc.spec.prof.end(step.ID, phaseCacheRead, began) }()
 	if err := rc.restore(rc.keyer.original(step.ID), pt); err != nil {
@@ -930,9 +934,11 @@ func (r *stepRunner) toCache(ctx context.Context, step port.Step, inv port.Invoc
 	}
 	tail, _ := fs.Tail(inv.Log, logTail)
 	token := r.dir.Name + "/" + step.ID
+	release := rc.acquire()
 	began := rc.spec.prof.begin()
 	files, kept, err := rc.stage(rc.keyer.original(step.ID), pt, inv.Log, token)
 	rc.spec.prof.end(step.ID, phaseCacheWrite, began)
+	release()
 	if err != nil {
 		fmt.Fprintf(rc.live, "cache    %s  not stored: %v\n", step.ID, err)
 		return
@@ -1185,4 +1191,19 @@ func (rc *resultCache) evict() {
 	if gone > 0 {
 		fmt.Fprintf(rc.live, "cache: evicted %s over the limits\n", plural(gone, "entry"))
 	}
+}
+
+func slotsOf(n int) chan struct{} {
+	if n < 1 {
+		return nil
+	}
+	return make(chan struct{}, n)
+}
+
+func (rc *resultCache) acquire() func() {
+	if rc.slots == nil {
+		return func() {}
+	}
+	rc.slots <- struct{}{}
+	return func() { <-rc.slots }
 }

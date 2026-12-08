@@ -83,16 +83,17 @@ type SourceOptions struct {
 	Independent []string
 }
 
-// Gate is a named list of steps in file order.
-// Always reaches every step, Cache turns the cache on, Tools join every key; Tasks maps a workspace task to the steps it runs; EnvMode is loose or strict.
+// Gate is a named list of steps in file order. Always reaches every step, Cache turns the cache on, Tools join every key;
+// Tasks maps a workspace task to the steps it runs; EnvMode is loose or strict; Concurrency is the configured run --concurrency.
 type Gate struct {
-	Name    string
-	Steps   []Step
-	Always  []string
-	Cache   *CacheConfig
-	Tools   []string
-	Tasks   map[string][]string
-	EnvMode string
+	Name        string
+	Steps       []Step
+	Always      []string
+	Cache       *CacheConfig
+	Tools       []string
+	Tasks       map[string][]string
+	EnvMode     string
+	Concurrency string
 }
 
 // Package is one package of a JS workspace: name, directory, scripts and the workspace packages it depends on, sorted.
