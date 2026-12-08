@@ -69,6 +69,9 @@ func TestRunFlagsMapToOneSpec(t *testing.T) {
 		"gate":             {[]string{"--gate", "ci"}, with(func(o *runOptions) { o.gate = "ci" })},
 		"log-order":        {[]string{"--log-order=grouped"}, with(func(o *runOptions) { o.logOrder = orderGrouped })},
 		"log-prefix":       {[]string{"--log-prefix", "none"}, with(func(o *runOptions) { o.logPrefix = prefixNone })},
+		"profile":          {[]string{"--profile"}, with(func(o *runOptions) { o.profile = true })},
+		"profile name":     {[]string{"--profile=p"}, with(func(o *runOptions) { o.profile, o.profName = true, "p" })},
+		"anon-profile":     {[]string{"--anon-profile=a"}, with(func(o *runOptions) { o.profile, o.anon, o.profName = true, true, "a" })},
 		"kept flags": {[]string{"--label", "x", "--allow-dirty", "--keep-tmp", "--json", "--executor", "e"}, with(func(o *runOptions) {
 			o.label, o.allowDirty, o.keepTmp, o.asJSON, o.executor = "x", true, true, true, "e"
 		})},
@@ -103,6 +106,7 @@ func TestRunFlagsThatCannotGoTogetherAreUsageErrors(t *testing.T) {
 		"two timeouts":       {[]string{"--remote-cache-timeout=5", "--remote-timeout=5s"}, "give one of them"},
 		"zero timeout":       {[]string{"--remote-cache-timeout=0"}, "--remote-cache-timeout 0"},
 		"zero workers":       {[]string{"--cache-workers=0"}, "--cache-workers 0"},
+		"two profiles":       {[]string{"--profile", "--anon-profile"}, "give one of them"},
 		"graph and dry":      {[]string{"--graph", "--dry"}, "use one of them"},
 		"bad ui":             {[]string{"--ui", "web"}, `--ui "web"`},
 		"bad log-order":      {[]string{"--log-order", "random"}, `--log-order "random": use stream, grouped or auto`},

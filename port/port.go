@@ -65,7 +65,17 @@ type Step struct {
 	Interactive   bool
 	Interruptible bool
 	With          []string
+	Deferred      []DeferredInput
 }
+
+// DeferredInput is an inputs entry hashed when its task starts, after its needs ended; Mode jit hashes the files Globs match.
+type DeferredInput struct {
+	Mode  string
+	Globs []string
+}
+
+// DeferJIT is the mode of a deferred input whose files are hashed just before its task runs.
+const DeferJIT = "jit"
 
 // SourceOptions names the nested tasks whose commands become steps, and those whose commands do not chain.
 type SourceOptions struct {

@@ -18,7 +18,7 @@ type Mode struct {
 }
 
 // Keyed is one step before the run: its key or why it has none, its entry (Hit, from EntryTree, Unverified when it came from a
-// remote cache unsigned), its streak, whether it declares no inputs (Undeclared) and output files (NeedsFiles) it can restore.
+// remote cache unsigned), its streak, no inputs (Undeclared), output files (NeedsFiles) it can restore, a key made at start (Deferred).
 type Keyed struct {
 	Key        string
 	Reason     string
@@ -29,6 +29,7 @@ type Keyed struct {
 	Undeclared bool
 	NeedsFiles bool
 	Restorable bool
+	Deferred   bool
 }
 
 // Uncacheable returns why step can have no key in g, empty when it can: nothing sourced says what its result depends on,
@@ -58,7 +59,7 @@ func Uncacheable(g port.Gate, step port.Step, sourced bool, keyed map[string]Key
 		return fmt.Sprintf("its outputs are unknown and %s needs it (fix: declare outputs: [] when it makes no file others read, or list their globs)", strings.Join(dependents, ", "))
 	}
 	for _, n := range step.Needs {
-		if k, ok := keyed[n]; !ok || k.Key == "" {
+		if k, ok := keyed[n]; !ok || (k.Key == "" && !k.Deferred) {
 			return fmt.Sprintf("it needs %s, which has no key", n)
 		}
 	}
@@ -106,6 +107,8 @@ func Decide(run port.Gate, keyed map[string]Keyed, m Mode) []schema.CacheStep {
 		d := schema.CacheStep{ID: s.ID, StepCache: schema.StepCache{Key: k.Key, Streak: k.Streak}}
 		d.Trusted = m.Read && k.Streak >= m.Agreements && !k.Unverified
 		switch {
+		case k.Deferred:
+			d.Decision, d.Reason, d.Key = schema.CacheDeferred, k.Reason, ""
 		case k.Key == "":
 			d.Decision, d.Reason, d.Key = schema.CacheUncacheable, k.Reason, ""
 		default:
@@ -154,6 +157,20 @@ func reason(decision string, streak int, m Mode) string {
 		return fmt.Sprintf("hit, but not trusted yet (%d agreements in a row, the cache needs %d): it runs and is checked", streak, m.Agreements)
 	case schema.CacheServed:
 		return fmt.Sprintf("hit trusted (%d agreements in a row)", streak)
+	}
+	return ""
+}
+
+// Deferral is why step gets its key only when it starts, empty when its key is made with the plan: it hashes deferred
+// inputs, or it needs a step whose key is deferred.
+func Deferral(step port.Step, keyed map[string]Keyed) string {
+	if len(step.Deferred) > 0 {
+		return "it hashes inputs with mode jit when it starts, after its needs end"
+	}
+	for _, n := range step.Needs {
+		if keyed[n].Deferred {
+			return fmt.Sprintf("it needs %s, whose key is made when it starts", n)
+		}
 	}
 	return ""
 }

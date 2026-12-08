@@ -60,6 +60,9 @@ type runOptions struct {
 	parallel   bool
 	jobsFlag   bool
 	notices    []string
+	profile    bool
+	anon       bool
+	profName   string
 	logOrder   string
 	logPrefix  string
 }
@@ -122,6 +125,9 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	fs.BoolVar(&remoteOnly, "remote-only", false, "")
 	seconds := 0
 	fs.IntVar(&seconds, "remote-cache-timeout", 0, "")
+	var anonName string
+	fs.Var(graphValue{on: &o.profile, file: &o.profName}, "profile", "")
+	fs.Var(graphValue{on: &o.anon, file: &anonName}, "anon-profile", "")
 	fs.StringVar(&o.logOrder, "log-order", "", "")
 	fs.StringVar(&o.logPrefix, "log-prefix", prefixAuto, "")
 	tasks, rest, err := parseArgsRest(runCommand, fs, args)
@@ -132,6 +138,15 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	}
 	o.tasks, o.passArgs = tasks, rest
 	o.logsFlag, o.jobsFlag, o.noInfer = set["output-logs"], set["concurrency"] || set["jobs"], !infer
+	if o.profile && o.anon {
+		return runOptions{}, badUsage("--profile and --anon-profile write the same files: give one of them")
+	}
+	if o.anon {
+		o.profile, o.profName = true, anonName
+	}
+	if o.profName != "" && !filepath.IsAbs(o.profName) && !filepath.IsLocal(o.profName) {
+		return runOptions{}, badUsage(fmt.Sprintf("--profile=%s leaves the profile folder (fix: a plain name, kept under .shinsoku/profiles, or an absolute path)", o.profName))
+	}
 	if o.jobs, err = concurrency(jobs, cpus); err != nil {
 		return runOptions{}, err
 	}
@@ -276,7 +291,17 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 		return graphRun(ctx, env, scoped, o.graphFile, stdout)
 	}
 	cached := newCacheSpec(g, o)
+	var prof *profiler
+	if o.profile && o.dry == "" {
+		prof = &profiler{origin: env.Now(), now: env.Now}
+		if cached != nil {
+			cached.prof = prof
+		}
+	}
 	if o.dry != "" {
+		if o.profile {
+			fmt.Fprintln(stderr, "shinsoku: --dry runs no task, so --profile writes nothing")
+		}
 		return dryRun(ctx, env, scoped, cached, o, stdout, stderr)
 	}
 	if n := plan.Persistent(scoped); n > o.jobs {
@@ -304,6 +329,13 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	report, dir, err := execute(ctx, env, spec, stdout, stderr)
 	if err != nil {
 		return err
+	}
+	if prof != nil {
+		base, err := prof.write(env.Dir, o.profName, report, o.anon)
+		if err != nil {
+			return fmt.Errorf("profile: %w", err)
+		}
+		fmt.Fprintf(stderr, "profile: %s.json (trace events) and %s.md\n", base, base)
 	}
 	if !report.Succeeded() {
 		return errFailed

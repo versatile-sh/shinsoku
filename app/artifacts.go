@@ -142,6 +142,11 @@ func (rc *resultCache) keyOf(id string) string {
 	if rc == nil {
 		return ""
 	}
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	if pt, ok := rc.parts[id]; ok {
+		return pt.key
+	}
 	return rc.pre.keyed[id].Key
 }
 
