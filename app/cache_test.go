@@ -286,7 +286,7 @@ func TestCacheUsageErrors(t *testing.T) {
 		{plain.env, []string{"run", "--force-cache"}, "flag provided but not defined: -force-cache"},
 		{newCacheProject(t, strings.Replace(passFail, "agreements: 1", "agreements: 0", 1), nil).env, []string{"run"}, "cache agreements 0"},
 		{newCacheProject(t, strings.Replace(passFail, "agreements: 1", "agreements: 1, store: s3", 1), nil).env, []string{"run"}, `unknown cache store "s3"`},
-		{plain.env, []string{"cache"}, "cache takes status or clear"},
+		{plain.env, []string{"cache"}, "cache takes status, clear or serve"},
 		{plain.env, []string{"cache", "status", "extra"}, "cache status takes no arguments"},
 	}
 	for _, c := range cases {
