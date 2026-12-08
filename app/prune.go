@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/versatile-sh/shinsoku/core/affect"
+	"github.com/versatile-sh/shinsoku/core/plan"
 	"github.com/versatile-sh/shinsoku/golist"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/prune"
@@ -96,7 +97,11 @@ func pruneCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 func inputMatcher(g port.Gate) (func(string) bool, bool, error) {
 	var globs []string
 	for _, s := range g.Steps {
-		globs = append(globs, s.Inputs...)
+		in, err := plan.AffectInputs(s)
+		if err != nil {
+			return nil, false, err
+		}
+		globs = append(globs, in...)
 	}
 	if len(globs) == 0 {
 		return nil, false, nil

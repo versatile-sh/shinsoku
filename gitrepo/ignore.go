@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path"
+	"path/filepath"
 	"strings"
 )
 
@@ -20,6 +22,21 @@ func (Repo) Ignored(ctx context.Context, dir string, paths []string) ([]string, 
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(strings.Join(paths, "\x00") + "\x00")
 	return nulList(cmd, "git check-ignore")
+}
+
+// WorktreeFiles lists the slash-separated paths, relative to root, of tracked files and untracked files git does not ignore under dir.
+// A tracked file removed from the worktree is still listed.
+func (Repo) WorktreeFiles(ctx context.Context, root, dir string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	cmd.Dir = filepath.Join(root, filepath.FromSlash(dir))
+	rels, err := nulList(cmd, "git ls-files")
+	if err != nil || dir == "" || dir == "." {
+		return rels, err
+	}
+	for i, r := range rels {
+		rels[i] = path.Join(dir, r)
+	}
+	return rels, nil
 }
 
 // IgnoredTree returns the ignored untracked paths under dir, relative to it; a wholly ignored directory ends in a slash.

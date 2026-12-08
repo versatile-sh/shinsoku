@@ -18,6 +18,7 @@ import (
 	"github.com/versatile-sh/shinsoku/core/cache"
 	"github.com/versatile-sh/shinsoku/core/plan"
 	"github.com/versatile-sh/shinsoku/fingerprint"
+	"github.com/versatile-sh/shinsoku/gitrepo"
 	"github.com/versatile-sh/shinsoku/golist"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/schema"
@@ -61,15 +62,18 @@ func (env Env) cacheLedger() fs.CacheLedger {
 }
 
 type keyer struct {
-	env     Env
-	spec    *cacheSpec
-	dirty   bool
-	mu      sync.Mutex
-	tracked map[string]bool
-	tools   map[string]cache.Tool
-	lists   map[string]golist.Closure
-	memo    *fingerprint.Memo
-	kept    func() []string
+	env        Env
+	spec       *cacheSpec
+	dirty      bool
+	mu         sync.Mutex
+	tracked    map[string]bool
+	tools      map[string]cache.Tool
+	lists      map[string]golist.Closure
+	memo       *fingerprint.Memo
+	kept       func() []string
+	listed     []string
+	listedErr  error
+	haveListed bool
 }
 
 func (k *keyer) original(id string) port.Step {
@@ -95,7 +99,7 @@ func goOptions(s port.Step) ([]string, string) {
 }
 
 func sourced(s port.Step) bool {
-	return len(s.Inputs) > 0 || usesGo(s)
+	return len(s.Inputs) > 0 || s.DefaultInputs || usesGo(s)
 }
 
 func (k *keyer) alwaysGlobs() []string {
@@ -120,7 +124,7 @@ func (k *keyer) ingredients(ctx context.Context, def port.Step, command, units [
 		tree.Tracked = tracked
 	}
 	var err error
-	if in.Inputs, err = tree.Files(def.Inputs); err != nil {
+	if in.Inputs, err = k.inputFiles(ctx, tree, def); err != nil {
 		return in, fmt.Errorf("inputs: %w", err)
 	}
 	if in.Always, err = tree.Files(k.alwaysGlobs()); err != nil {
@@ -229,6 +233,176 @@ func (k *keyer) trackedFiles(ctx context.Context) (map[string]bool, error) {
 	return k.tracked, nil
 }
 
+func (k *keyer) inputFiles(ctx context.Context, tree fingerprint.Tree, def port.Step) ([]cache.File, error) {
+	if !resolvesDefaults(def) {
+		return tree.Files(def.Inputs)
+	}
+	var acc []cache.File
+	index := map[string]int{}
+	add := func(files []cache.File) {
+		for _, f := range files {
+			if i, ok := index[f.Path]; ok {
+				acc[i] = f
+				continue
+			}
+			index[f.Path] = len(acc)
+			acc = append(acc, f)
+		}
+	}
+	remove := func(glob string) error {
+		p, err := affect.Compile([]string{strings.TrimPrefix(glob, "!")})
+		if err != nil {
+			return err
+		}
+		next := make([]cache.File, 0, len(acc))
+		clear(index)
+		for _, f := range acc {
+			if ok, _ := p.Match(f.Path); ok {
+				continue
+			}
+			index[f.Path] = len(next)
+			next = append(next, f)
+		}
+		acc = next
+		return nil
+	}
+	patterns := def.Inputs
+	if def.DefaultInputs && !slices.Contains(patterns, port.TurboDefault) {
+		patterns = slices.Concat([]string{port.TurboDefault}, patterns)
+	}
+	var defaults []cache.File
+	var exclusions []string
+	loaded := false
+	for _, g := range patterns {
+		body := g
+		if strings.HasPrefix(body, "!"+port.TurboRoot) || strings.HasPrefix(body, port.TurboRoot) {
+			neg := strings.HasPrefix(body, "!")
+			body = strings.TrimPrefix(strings.TrimPrefix(body, "!"), port.TurboRoot)
+			body = strings.TrimPrefix(body, "./")
+			if neg {
+				body = "!" + body
+			}
+		}
+		switch {
+		case g == port.TurboDefault:
+			if !loaded {
+				var err error
+				defaults, err = k.defaultFiles(ctx, tree, def.Dir)
+				if err != nil {
+					return nil, err
+				}
+				loaded = true
+			}
+			add(defaults)
+		case strings.HasPrefix(body, "!"):
+			exclusions = append(exclusions, body)
+		default:
+			files, err := tree.Files([]string{body})
+			if err != nil {
+				return nil, err
+			}
+			add(files)
+		}
+	}
+	for _, g := range exclusions {
+		if err := remove(g); err != nil {
+			return nil, err
+		}
+	}
+	if def.Package != "" && !def.DefaultInputs && !slices.Contains(def.Inputs, port.TurboDefault) {
+		files, err := tree.Paths([]string{packageManifest(def.Dir)})
+		if err != nil {
+			return nil, err
+		}
+		add(files)
+	}
+	if len(acc) == 0 {
+		return nil, nil
+	}
+	slices.SortFunc(acc, func(a, b cache.File) int { return strings.Compare(a.Path, b.Path) })
+	return acc, nil
+}
+
+func resolvesDefaults(def port.Step) bool {
+	if def.DefaultInputs || slices.Contains(def.Inputs, port.TurboDefault) {
+		return true
+	}
+	for _, g := range def.Inputs {
+		if strings.Contains(g, "$TURBO_") {
+			return true
+		}
+	}
+	if def.Package == "" {
+		return false
+	}
+	for _, g := range def.Inputs {
+		if strings.HasPrefix(g, "!") {
+			continue
+		}
+		if outsidePackage(def.Dir, g) {
+			return true
+		}
+	}
+	return false
+}
+
+func outsidePackage(dir, glob string) bool {
+	if dir == "" || dir == "." {
+		return false
+	}
+	body := strings.TrimPrefix(glob, "!")
+	return body != dir && !strings.HasPrefix(body, dir+"/")
+}
+
+func packageManifest(dir string) string {
+	if dir == "" || dir == "." {
+		return "package.json"
+	}
+	return dir + "/package.json"
+}
+
+func (k *keyer) defaultFiles(ctx context.Context, tree fingerprint.Tree, dir string) ([]cache.File, error) {
+	listed, err := k.worktreeFiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, p := range listed {
+		if inPackageDir(dir, p) {
+			paths = append(paths, p)
+		}
+	}
+	return tree.Paths(paths)
+}
+
+func inPackageDir(dir, p string) bool {
+	if dir == "" || dir == "." {
+		return p != ".." && !strings.HasPrefix(p, "../")
+	}
+	return p == dir || strings.HasPrefix(p, dir+"/")
+}
+
+func (k *keyer) worktreeFiles(ctx context.Context) ([]string, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.haveListed {
+		return k.listed, k.listedErr
+	}
+	k.listed, k.listedErr = gitrepo.Repo{}.WorktreeFiles(ctx, k.env.Dir, ".")
+	k.haveListed = true
+	return k.listed, k.listedErr
+}
+
+func resolvedInputs(ctx context.Context, root string, step port.Step) ([]cache.File, error) {
+	k := &keyer{env: Env{Dir: root}}
+	return k.inputFiles(ctx, fingerprint.Tree{Root: root}, step)
+}
+
+// ResolvedInputs returns the files hashed into the cache key of step at root, without running the step.
+func ResolvedInputs(ctx context.Context, root string, step port.Step) ([]cache.File, error) {
+	return resolvedInputs(ctx, root, step)
+}
+
 type prepared struct {
 	keyed     map[string]cache.Keyed
 	ingr      map[string]cache.Ingredients
@@ -278,7 +452,7 @@ func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate,
 	}
 	for _, s := range order {
 		def := k.original(s.ID)
-		kd := cache.Keyed{Streak: p.streaks[s.ID], Undeclared: len(def.Inputs) == 0, Reason: cache.Uncacheable(k.spec.full, def, sourced(def), p.keyed)}
+		kd := cache.Keyed{Streak: p.streaks[s.ID], Undeclared: len(def.Inputs) == 0 && !def.DefaultInputs, Reason: cache.Uncacheable(k.spec.full, def, sourced(def), p.keyed)}
 		if kd.Reason == "" {
 			in, err := k.ingredients(ctx, def, s.Run, nil, needKeys(def, p.keyed))
 			switch {
