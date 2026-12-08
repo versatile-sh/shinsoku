@@ -37,6 +37,7 @@ Dependencies point inward: adapters import `port`, `schema`, `core` and `golist`
 | `exec/local` | `Executor` on this machine: `sh -c`, process groups, rusage |
 | `report/text`, `report/json`, `report/graph` | `Reporter`s, the live start and end lines, and the task graph |
 | `store/fs` | `Store` under `.shinsoku/runs` and the cache ledger `.shinsoku/cache/ledger.jsonl` |
+| `artifact/` | Finds a task's declared output files and restores a stored set of them: all or none, inside the project |
 | `cache/fs` | `Cache` of step results under the user cache folder |
 | `fingerprint/` | Hashes the ingredients of a cache key from the disk: input globs, the Go closure of a step, the inherited environment, a step definition |
 | `gitrepo/` | `Repo` through the git command line: HEAD, the tree hash and whether the tree is dirty |

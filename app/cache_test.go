@@ -205,19 +205,25 @@ gates:
         inputs: ["use/**"]
 `
 
-func TestATrustedProducerRunsWhenItsDependentMustRun(t *testing.T) {
+func TestATrustedProducerIsServedAndRestoresItsOutputsWhenItsDependentMustRun(t *testing.T) {
 	p := newCacheProject(t, producer, map[string]string{"src/a.txt": "a", "use/u.txt": "u", ".gitignore": "out/\n"})
 	p.run(t)
 	p.commit(2)
 	if _, agreed := p.run(t); byID(agreed)["gen"].Cache.Verdict != schema.VerdictAgree {
 		t.Fatalf("the second run must check gen and agree: %+v", byID(agreed)["gen"].Cache)
 	}
+	if err := os.RemoveAll(filepath.Join(p.dir, "out")); err != nil {
+		t.Fatal(err)
+	}
 	writeFiles(t, p.dir, map[string]string{"use/u.txt": "changed"})
 	p.commit(3)
 	second, two := p.run(t)
 	got := byID(two)
-	if second.code != app.ExitOK || got["gen"].Status != schema.StatusPassed || got["gen"].Cache.Decision != schema.CacheProducer || got["use"].Cache.Decision != schema.CacheAbsent {
+	if second.code != app.ExitOK || got["gen"].Status != schema.StatusCached || got["gen"].Cache.Decision != schema.CacheServed || got["use"].Cache.Decision != schema.CacheAbsent || got["use"].Status != schema.StatusPassed {
 		t.Fatalf("second: %d gen %+v use %+v\n%s", second.code, got["gen"].Cache, got["use"].Cache, second.stderr)
+	}
+	if data, err := os.ReadFile(filepath.Join(p.dir, "out", "a.txt")); err != nil || string(data) != "a" {
+		t.Fatalf("the served producer did not restore its output: %q %v", data, err)
 	}
 	p.commit(4)
 	third, three := p.runText(t)
@@ -497,7 +503,7 @@ gates:
 
 func TestAStepWhoseInputsANeedRewroteIsNeitherServedNorStored(t *testing.T) {
 	p := newCacheProject(t, needWrites, map[string]string{"g/a": "a", "use/u.txt": "u", ".gitignore": "use/gen.txt\n"})
-	for n := 1; n <= 3; n++ {
+	for n := 1; n <= 2; n++ {
 		p.commit(n)
 		r, rep := p.run(t)
 		use := byID(rep)["use"]

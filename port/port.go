@@ -39,7 +39,7 @@ const TurboDefault = "$TURBO_DEFAULT$"
 const TurboRoot = "$TURBO_ROOT$/"
 
 // Step is one unit of a gate, run through sh in Dir; Script marks a task of every workspace package and Package names the package of one.
-// Persistent, Interactive, Interruptible and With shape a task that never ends; Declared, PassThrough and EnvStrict the environment; Outputs, NoCache, Go and DefaultInputs its result and key.
+// Persistent, Interactive, Interruptible and With shape a task that never ends; Declared, PassThrough and EnvStrict the environment; Outputs, NoCache, Go and DefaultInputs its result and key; OutputLogs sets its live lines.
 type Step struct {
 	ID            string
 	Script        bool
@@ -58,6 +58,7 @@ type Step struct {
 	Outputs       []string
 	OutputsSet    bool
 	NoCache       bool
+	OutputLogs    string
 	DefaultInputs bool
 	Go            *GoTask
 	Persistent    bool

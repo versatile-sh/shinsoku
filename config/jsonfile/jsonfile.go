@@ -39,7 +39,7 @@ func (Format) Starter() []byte { return Starter() }
 
 var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "globalPassThroughEnv", "envMode", "cache", "tools", "ui"}
 
-var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "env", "passThroughEnv", "dir", "locks", "isolate", "timeout", "go", "persistent", "interactive", "interruptible", "with"}
+var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "outputLogs", "env", "passThroughEnv", "dir", "locks", "isolate", "timeout", "go", "persistent", "interactive", "interruptible", "with"}
 
 // Parse reads shinsoku.json content; path is only used in messages. Any broken rule fails the whole file.
 func Parse(path string, data []byte) (port.Config, error) {
@@ -141,7 +141,7 @@ func cacheConfig(raw json.RawMessage) (*port.CacheConfig, error) {
 
 func task(id string, raw json.RawMessage) (port.Step, error) {
 	where := fmt.Sprintf("task %q", id)
-	fields, _, err := object(raw, where, taskKeys, "a task takes command, dependsOn, inputs, outputs, cache, env, passThroughEnv, dir, locks, isolate, timeout, go, persistent, interactive, interruptible and with")
+	fields, _, err := object(raw, where, taskKeys, "a task takes command, dependsOn, inputs, outputs, outputLogs, cache, env, passThroughEnv, dir, locks, isolate, timeout, go, persistent, interactive, interruptible and with")
 	if err != nil {
 		return port.Step{}, err
 	}
@@ -167,6 +167,12 @@ func task(id string, raw json.RawMessage) (port.Step, error) {
 		return port.Step{}, err
 	}
 	s.NoCache = !cache
+	if err := decode(fields["outputLogs"], &s.OutputLogs, where+" outputLogs", "full, hash-only, new-only, errors-only or none"); err != nil {
+		return port.Step{}, err
+	}
+	if !slices.Contains([]string{"", "full", "hash-only", "new-only", "errors-only", "none"}, s.OutputLogs) {
+		return port.Step{}, fmt.Errorf("%s outputLogs %q is not full, hash-only, new-only, errors-only or none", where, s.OutputLogs)
+	}
 	if s.Env, s.Declared, err = envFields(fields["env"], where+" env"); err != nil {
 		return port.Step{}, err
 	}
@@ -470,6 +476,9 @@ func taskOf(s port.Step) ordered {
 	}
 	if len(s.With) > 0 {
 		t = append(t, pair{"with", s.With})
+	}
+	if s.OutputLogs != "" {
+		t = append(t, pair{"outputLogs", s.OutputLogs})
 	}
 	if s.Go != nil {
 		g := ordered{}

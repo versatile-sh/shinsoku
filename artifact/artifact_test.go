@@ -1,0 +1,159 @@
+package artifact_test
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/versatile-sh/shinsoku/artifact"
+	"github.com/versatile-sh/shinsoku/port"
+)
+
+func write(t *testing.T, root, rel, body string, mode os.FileMode) {
+	t.Helper()
+	abs := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(abs, []byte(body), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(abs, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func file(path, body string, mode uint32) (port.OutputFile, string) {
+	sum := sha256.Sum256([]byte(body))
+	return port.OutputFile{Path: path, Digest: hex.EncodeToString(sum[:]), Mode: mode}, body
+}
+
+func opener(bodies []string) func(int) (io.ReadCloser, error) {
+	return func(i int) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(bodies[i])), nil }
+}
+
+func read(t *testing.T, root, rel string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestRestoreWritesTheStoredSetAndRemovesTheLeftoversOfTheOutputSet(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "dist/a.js", "edited by hand", 0o644)
+	write(t, root, "dist/b.js", "leftover", 0o644)
+	write(t, root, "src/keep.js", "not an output", 0o644)
+	a, abody := file("dist/a.js", "built a", 0o755)
+	c, cbody := file("dist/sub/c.js", "built c", 0o644)
+	if err := artifact.Restore(root, []string{"dist/**"}, []port.OutputFile{a, c}, opener([]string{abody, cbody})); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, root, "dist/a.js") != "built a" || read(t, root, "dist/sub/c.js") != "built c" {
+		t.Fatal("the stored bytes are not on disk")
+	}
+	if _, err := os.Stat(filepath.Join(root, "dist", "b.js")); !os.IsNotExist(err) {
+		t.Fatalf("a leftover of the output set survived: %v", err)
+	}
+	if read(t, root, "src/keep.js") != "not an output" {
+		t.Fatal("a file outside the output set changed")
+	}
+	if info, _ := os.Stat(filepath.Join(root, "dist", "a.js")); info.Mode().Perm() != 0o755 {
+		t.Fatalf("mode %v", info.Mode())
+	}
+	left, _ := filepath.Glob(filepath.Join(root, "dist", ".shinsoku-restore-*"))
+	if len(left) != 0 {
+		t.Fatalf("temporary files left: %v", left)
+	}
+}
+
+func TestRestoreTouchesNothingWhenOneStoredFileIsBad(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "dist/a.js", "old", 0o644)
+	write(t, root, "dist/b.js", "leftover", 0o644)
+	a, abody := file("dist/a.js", "new", 0o644)
+	c, _ := file("dist/c.js", "expected", 0o644)
+	err := artifact.Restore(root, []string{"dist/**"}, []port.OutputFile{a, c}, opener([]string{abody, "tampered"}))
+	if err == nil {
+		t.Fatal("a stored file that does not match its digest was restored")
+	}
+	if read(t, root, "dist/a.js") != "old" || read(t, root, "dist/b.js") != "leftover" {
+		t.Fatal("a failed restore changed the output set")
+	}
+	left, _ := filepath.Glob(filepath.Join(root, "dist", ".shinsoku-restore-*"))
+	if len(left) != 0 {
+		t.Fatalf("temporary files left: %v", left)
+	}
+}
+
+func TestRestoreRefusesPathsOutsideTheProject(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "dist"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "dist", "link")); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{"dotdot": "../escape.js", "absolute": "/tmp/escape.js", "unclean": "dist/../../escape.js", "through a symlink": "dist/link/escape.js", "not an output": "other/x.js"} {
+		f, body := file(path, "x", 0o644)
+		globs := []string{"dist/**"}
+		if name == "dotdot" || name == "absolute" || name == "unclean" {
+			globs = []string{"**"}
+		}
+		err := artifact.Restore(root, globs, []port.OutputFile{f}, opener([]string{body}))
+		if !errors.Is(err, artifact.ErrOutside) {
+			t.Errorf("%s: err = %v, want ErrOutside", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(outside, "escape.js")); !os.IsNotExist(err) {
+		t.Fatal("a file was written outside the project")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(root), "escape.js")); !os.IsNotExist(err) {
+		t.Fatal("a file was written above the project")
+	}
+}
+
+func TestFindRefusesGlobsOutsideTheProjectAndSpecialFiles(t *testing.T) {
+	root := t.TempDir()
+	if _, err := artifact.Find(root, []string{"../x/**"}); !errors.Is(err, artifact.ErrOutside) {
+		t.Fatalf("err = %v", err)
+	}
+	write(t, root, "dist/a.js", "a", 0o644)
+	if err := os.Symlink("a.js", filepath.Join(root, "dist", "link.js")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := artifact.Find(root, []string{"dist/**"}); err == nil {
+		t.Fatal("a symlink in the output set was accepted")
+	}
+}
+
+func TestUnwrittenNamesTheFileTheRunLeftAsItWas(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "dist/old.js", "old", 0o644)
+	write(t, root, "dist/rewritten.js", "v1", 0o644)
+	found, err := artifact.Find(root, []string{"dist/**"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := artifact.Snapshot(found)
+	write(t, root, "dist/rewritten.js", "v2 longer", 0o644)
+	write(t, root, "dist/new.js", "new", 0o644)
+	found, _ = artifact.Find(root, []string{"dist/**"})
+	err = artifact.Unwritten(found, before)
+	if !errors.Is(err, artifact.ErrUnproduced) || !strings.Contains(err.Error(), "dist/old.js") {
+		t.Fatalf("err = %v", err)
+	}
+	write(t, root, "dist/old.js", "rebuilt", 0o644)
+	found, _ = artifact.Find(root, []string{"dist/**"})
+	if err := artifact.Unwritten(found, before); err != nil {
+		t.Fatalf("a rewritten file is a produced one: %v", err)
+	}
+}

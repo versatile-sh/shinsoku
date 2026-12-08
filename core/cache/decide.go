@@ -18,7 +18,7 @@ type Mode struct {
 }
 
 // Keyed is one step before the run: its key or why it has none, its entry (Hit, from EntryTree), its streak, and whether
-// it declares no inputs (Undeclared).
+// it declares no inputs (Undeclared), and whether it declares output files (NeedsFiles) its entry can restore (Restorable).
 type Keyed struct {
 	Key        string
 	Reason     string
@@ -26,6 +26,8 @@ type Keyed struct {
 	EntryTree  string
 	Streak     int
 	Undeclared bool
+	NeedsFiles bool
+	Restorable bool
 }
 
 // Uncacheable returns why step can have no key in g, empty when it can: nothing sourced says what its result depends on,
@@ -39,6 +41,9 @@ func Uncacheable(g port.Gate, step port.Step, sourced bool, keyed map[string]Key
 	}
 	if !sourced {
 		return "no inputs and no go task, so nothing says what its result depends on (fix: add inputs: or go:)"
+	}
+	if step.Isolate == port.IsolateWorktree && len(step.Outputs) > 0 {
+		return "outputs are written in a throwaway checkout of an isolated step, so nothing could store them (fix: drop isolate or outputs)"
 	}
 	var dependents []string
 	for _, s := range g.Steps {
@@ -67,6 +72,8 @@ func Use(k Keyed, m Mode) (decision, why string) {
 		decision = schema.CacheWriteOnly
 	case !k.Hit:
 		decision = schema.CacheAbsent
+	case k.NeedsFiles && !k.Restorable:
+		return schema.CacheShadow, NoFiles
 	case k.Streak < m.Agreements:
 		decision = schema.CacheShadow
 	case k.Undeclared && (m.Tree == "" || k.EntryTree != m.Tree):
@@ -76,6 +83,9 @@ func Use(k Keyed, m Mode) (decision, why string) {
 	}
 	return decision, reason(decision, k.Streak, m)
 }
+
+// NoFiles is why a hit of a step that declares output files runs: its entry holds none to restore.
+const NoFiles = "hit, but its entry holds no output files to restore, so it runs and stores them"
 
 // UndeclaredTree is why a trusted hit of a step that declares no inputs runs: the tree differs from its entry's.
 const UndeclaredTree = "trusted hit, but the step declares no inputs and the tree differs from its entry's, so it runs and is checked (fix: declare inputs:)"
@@ -109,7 +119,7 @@ func Decide(run port.Gate, keyed map[string]Keyed, m Mode) []schema.CacheStep {
 				if !ok || out[i].Decision != schema.CacheServed {
 					continue
 				}
-				if p := find(run, n); p.OutputsSet && len(p.Outputs) == 0 {
+				if p := find(run, n); (p.OutputsSet && len(p.Outputs) == 0) || keyed[n].Restorable {
 					continue
 				}
 				out[i].Decision, out[i].Reason, changed = schema.CacheProducer, fmt.Sprintf("trusted hit, but %s needs its outputs and runs, and a hit does not restore outputs", s.ID), true
