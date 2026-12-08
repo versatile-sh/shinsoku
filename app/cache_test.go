@@ -262,6 +262,9 @@ func TestACorruptEntryIsAMissWithAWarning(t *testing.T) {
 	if !strings.Contains(second.stderr, "the entry cannot be read, so it is a miss") || byID(two)["ok"].Cache.Decision != schema.CacheAbsent || byID(two)["ok"].Status != schema.StatusPassed {
 		t.Fatalf("%+v\n%s", byID(two)["ok"].Cache, second.stderr)
 	}
+	if warn, mode := strings.Index(second.stderr, "the entry cannot be read"), strings.Index(second.stderr, "cache: read-write"); warn < 0 || mode < 0 || warn > mode {
+		t.Fatalf("the warning must come before the cache mode line, as when keys were made after the run directory:\n%s", second.stderr)
+	}
 }
 
 func TestCacheUsageErrors(t *testing.T) {

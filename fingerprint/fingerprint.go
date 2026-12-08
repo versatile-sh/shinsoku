@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/versatile-sh/shinsoku/core/affect"
 	"github.com/versatile-sh/shinsoku/core/cache"
@@ -38,17 +39,67 @@ type Tree struct {
 	Memo    *Memo
 }
 
-// Memo remembers the file lists and digests one run has already read; it is valid for one run only.
+// Memo remembers the file lists and digests one run has already read, and every file and folder they came from; it is
+// valid for one run only.
 type Memo struct {
 	mu      sync.Mutex
+	start   time.Time
 	walks   map[string][]string
 	digests map[string]string
+	read    map[string]bool
 }
 
-// NewMemo returns an empty Memo.
-func NewMemo() *Memo {
-	return &Memo{walks: map[string][]string{}, digests: map[string]string{}}
+// NewMemo returns an empty Memo whose reads all start at start.
+func NewMemo(start time.Time) *Memo {
+	return &Memo{start: start, walks: map[string][]string{}, digests: map[string]string{}, read: map[string]bool{}}
 }
+
+func (m *Memo) note(abs string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.read[abs] = true
+	m.mu.Unlock()
+}
+
+func (m *Memo) noteAbsent(abs string) {
+	if m == nil {
+		return
+	}
+	for d := abs; ; d = filepath.Dir(d) {
+		if _, err := os.Lstat(d); err == nil || d == filepath.Dir(d) {
+			m.note(d)
+			return
+		}
+	}
+}
+
+// Unchanged reports whether no file or folder the memo read has changed since the memo was made, judged by change times
+// older than that by the 2 second racy margin; false when any is newer, gone, or the system gives no change time.
+func (m *Memo) Unchanged() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	limit := m.start.Add(-racyMargin)
+	for p := range m.read {
+		for _, stat := range []func(string) (iofs.FileInfo, error){os.Lstat, os.Stat} {
+			info, err := stat(p)
+			if err != nil {
+				return false
+			}
+			changed, ok := changeTime(info)
+			if !ok || !changed.Before(limit) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+const racyMargin = 2 * time.Second
 
 func (m *Memo) walked(start string) ([]string, bool) {
 	if m == nil {
@@ -71,6 +122,7 @@ func (m *Memo) keepWalk(start string, l []string) {
 
 func (m *Memo) digest(abs, prefix string) (string, error) {
 	key := prefix + "\x00" + abs
+	m.note(abs)
 	if m != nil {
 		m.mu.Lock()
 		d, ok := m.digests[key]
@@ -154,6 +206,7 @@ func (t Tree) walk(rel string, visit func(rel string) error) error {
 		return nil
 	}
 	if _, err := os.Lstat(start); errors.Is(err, iofs.ErrNotExist) {
+		t.Memo.noteAbsent(start)
 		return nil
 	}
 	var files []string
@@ -170,6 +223,7 @@ func (t Tree) walk(rel string, visit func(rel string) error) error {
 			if d.Name() == ".git" || r == ".shinsoku" || r == ".vtc" {
 				return filepath.SkipDir
 			}
+			t.Memo.note(p)
 			return nil
 		}
 		files = append(files, r)
@@ -189,6 +243,7 @@ func (t Tree) walk(rel string, visit func(rel string) error) error {
 
 func (t Tree) file(rel string) (cache.File, error) {
 	abs := filepath.Join(t.Root, filepath.FromSlash(rel))
+	t.Memo.note(abs)
 	info, err := os.Lstat(abs)
 	if err != nil {
 		return cache.File{}, fmt.Errorf("%w: %w", ErrUnhashable, err)
@@ -304,6 +359,7 @@ func (t Tree) Go(dir string, pkgs []golist.Package) ([]cache.File, []string, err
 		if p.Dir == "" {
 			return nil, nil, fmt.Errorf("%w: package %s has no folder", ErrUnhashable, p.ImportPath)
 		}
+		t.Memo.note(p.Dir)
 		for _, f := range append(p.BuildFiles(), p.TestFiles()...) {
 			if !filepath.IsAbs(f) {
 				f = filepath.Join(p.Dir, f)
@@ -320,8 +376,12 @@ func (t Tree) Go(dir string, pkgs []golist.Package) ([]cache.File, []string, err
 		testdata := filepath.Join(p.Dir, "testdata")
 		if st, err := os.Stat(testdata); err == nil && st.IsDir() {
 			err := filepath.WalkDir(testdata, func(q string, d iofs.DirEntry, err error) error {
-				if err != nil || d.IsDir() {
+				if err != nil {
 					return err
+				}
+				if d.IsDir() {
+					t.Memo.note(q)
+					return nil
 				}
 				return add(q)
 			})
@@ -331,6 +391,7 @@ func (t Tree) Go(dir string, pkgs []golist.Package) ([]cache.File, []string, err
 		}
 	}
 	for d := filepath.Join(t.Root, filepath.FromSlash(dir)); ; d = filepath.Dir(d) {
+		t.Memo.note(d)
 		for _, name := range ModuleFiles {
 			if _, err := os.Stat(filepath.Join(d, name)); err == nil {
 				if err := add(filepath.Join(d, name)); err != nil {
