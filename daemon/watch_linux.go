@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -205,14 +206,30 @@ func leaves(root, link string) bool {
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(filepath.Dir(link), target)
 	}
-	if !within(root, filepath.Clean(target)) {
+	target = filepath.Clean(target)
+	if !within(root, target) || unwatched(root, target) {
 		return true
 	}
 	real, err := filepath.EvalSymlinks(link)
 	if err != nil {
 		return false
 	}
-	return !within(root, real)
+	return !within(root, real) || unwatched(root, real)
+}
+
+func unwatched(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	if err != nil {
+		return true
+	}
+	rel = filepath.ToSlash(rel)
+	for dir := path.Dir(rel); dir != "."; dir = path.Dir(dir) {
+		if !watched(dir) {
+			return true
+		}
+	}
+	fi, err := os.Stat(p)
+	return err == nil && fi.IsDir() && !watched(rel)
 }
 
 func within(root, p string) bool {
