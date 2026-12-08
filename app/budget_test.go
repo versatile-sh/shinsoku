@@ -19,7 +19,7 @@ func TestBudgetEstimatesComeFromTheRunsOfTheSameGate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	b := budget(env, "check", runSpec{cpus: 8, memKiB: 4096})
+	b := resourceBudget(env, "check", runSpec{cpus: 8, memKiB: 4096})
 	got, ok := b.Estimate("test")
 	if !ok || got.CPUs != 3 || got.MemKiB != 2048 {
 		t.Fatalf("got %+v ok=%t", got, ok)
@@ -31,10 +31,10 @@ func TestBudgetEstimatesComeFromTheRunsOfTheSameGate(t *testing.T) {
 
 func TestBudgetIsOffWithoutLimitsAndInSerial(t *testing.T) {
 	env := Env{Dir: t.TempDir()}
-	if b := budget(env, "check", runSpec{}); b.Estimate != nil {
+	if b := resourceBudget(env, "check", runSpec{}); b.Estimate != nil {
 		t.Error("budget on with no limit")
 	}
-	if b := budget(env, "check", runSpec{cpus: 8, serial: true}); b.Estimate != nil {
+	if b := resourceBudget(env, "check", runSpec{cpus: 8, serial: true}); b.Estimate != nil {
 		t.Error("budget on in serial")
 	}
 }

@@ -120,6 +120,12 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 		detail = io.Discard
 	}
 	g := spec.gate
+	inputs, starts := make(chan string, 1), make(chan gitState, 1)
+	go func() { inputs <- inputsHash(ctx, env, spec.inputs) }()
+	go func() {
+		git, ok := env.Registry.Repo.Head(ctx, env.Dir)
+		starts <- gitState{git, ok}
+	}()
 	wholes, err := validateSplits(ctx, env, g)
 	if err != nil {
 		return schema.Report{}, port.RunDir{}, err
@@ -137,12 +143,14 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 	if spec.serial {
 		mode, jobs = schema.ModeSerial, 1
 	}
-	report := schema.Report{Schema: schema.Version, Tool: "shinsoku", Version: Version, Gate: g.Name, Label: spec.label, Mode: mode, Jobs: jobs, FailFast: spec.failFast, HostCPUs: env.CPUs, Selection: spec.selection, Inputs: inputsHash(ctx, env, spec.inputs), Start: env.Now().UTC()}
+	report := schema.Report{Schema: schema.Version, Tool: "shinsoku", Version: Version, Gate: g.Name, Label: spec.label, Mode: mode, Jobs: jobs, FailFast: spec.failFast, HostCPUs: env.CPUs, Selection: spec.selection}
+	start := <-starts
 	head := "nogit"
-	if git, ok := env.Registry.Repo.Head(ctx, env.Dir); ok {
-		report.Git = &git
-		head = cmp.Or(git.Head, "nocommit")
+	if start.ok {
+		report.Git = &start.git
+		head = cmp.Or(start.git.Head, "nocommit")
 	}
+	report.Inputs, report.Start = <-inputs, env.Now().UTC()
 	store := env.store()
 	dir, err := store.Create(runName(env.Now(), head, mode, spec.label))
 	if err != nil {
@@ -165,7 +173,7 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 	} else {
 		runner := newStepRunner(env, spec.executor, dir)
 		runner.jobs, runner.keepTmp, runner.live, runner.wholes, runner.prefix = jobs, spec.keepTmp, detail, wholes, projectPrefix(ctx, env)
-		runner.only, runner.reuse = spec.only, spec.reuse
+		runner.only, runner.reuse, runner.splits = spec.only, spec.reuse, splitSteps(spec.gate)
 		if spec.cache != nil {
 			if runner.cache, err = openCache(ctx, env, spec.cache, g, report, spec.serial, live); err != nil {
 				return schema.Report{}, port.RunDir{}, err
@@ -177,7 +185,7 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 			Run:      runner.run,
 			Split:    runner,
 		}
-		opts := sched.Options{Jobs: jobs, Serial: spec.serial, FailFast: spec.failFast, Budget: budget(env, g.Name, spec)}
+		opts := sched.Options{Jobs: jobs, Serial: spec.serial, FailFast: spec.failFast, Budget: resourceBudget(env, g.Name, spec)}
 		var res sched.Result
 		if spec.ui == term.UITUI {
 			res = runInTerminal(ctx, env, s, g, opts, live, liveOut(spec.asJSON, stdout, stderr), term.Config{Color: useColor(env), RunPath: shown(dir.Path), LogPath: runner.log, Shown: shown})
@@ -186,6 +194,10 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 		}
 		report.Start, report.WallMS, report.Status = res.Start.UTC(), res.Wall.Milliseconds(), res.Status
 		runner.finish(res.Steps)
+		if report.Git != nil {
+			end, _ := env.Registry.Repo.Head(ctx, env.Dir)
+			report.Git.EndTree = endState(end)
+		}
 		runner.collect.save(detail, shown)
 		report.Steps = res.Steps
 		if spec.order != nil {
@@ -393,7 +405,7 @@ func splitList(s string) []string {
 	return out
 }
 
-func budget(env Env, gate string, spec runSpec) sched.Budget {
+func resourceBudget(env Env, gate string, spec runSpec) sched.Budget {
 	if spec.serial || (spec.cpus <= 0 && spec.memKiB <= 0) {
 		return sched.Budget{}
 	}
@@ -403,4 +415,16 @@ func budget(env Env, gate string, spec runSpec) sched.Budget {
 		e, ok := known[id]
 		return e, ok
 	}}
+}
+
+func endState(end schema.Git) string {
+	if end.Tree != "" {
+		return end.Tree
+	}
+	return schema.Unhashable + cmp.Or(end.TreeError, "the repository could not be read")
+}
+
+type gitState struct {
+	git schema.Git
+	ok  bool
 }

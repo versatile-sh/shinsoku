@@ -537,15 +537,14 @@ func TestShardsAreCachedOneByOneAndTheirRestoredResultsStillProveTheRun(t *testi
 	}
 	ex.ran = nil
 	third, three := p.run(t, "--executor", "script")
-	rest := three.Steps[len(three.Steps)-1].ID
-	if third.code != app.ExitOK || three.Status != schema.StatusPassed || !slices.Equal(ex.ran, []string{rest}) {
+	if third.code != app.ExitOK || three.Status != schema.StatusCached || len(ex.ran) != 0 {
 		t.Fatalf("third: %d %s ran %v\n%s", third.code, three.Status, ex.ran, third.stderr)
 	}
 	for _, s := range three.Steps {
-		if s.ID == "test#check" || (s.ID != rest && s.Status != schema.StatusCached) {
+		if s.ID == "test#check" || s.Status != schema.StatusCached {
 			t.Fatalf("%s %s %+v", s.ID, s.Status, s.Cache)
 		}
-		if s.ID != rest && s.Results == "" {
+		if s.Results == "" {
 			t.Fatalf("%s restored no results", s.ID)
 		}
 	}
@@ -556,9 +555,7 @@ func TestShardsAreCachedOneByOneAndTheirRestoredResultsStillProveTheRun(t *testi
 	writeFiles(t, p.dir, map[string]string{"c/c.go": "package c\n\nconst changed = 1\n"})
 	ex.ran = nil
 	fourth, four := p.run(t, "--executor", "script")
-	want := []string{shardOf(t, four, "m/c"), rest}
-	slices.Sort(want)
-	slices.Sort(ex.ran)
+	want := []string{shardOf(t, four, "m/c")}
 	if fourth.code != app.ExitOK || !slices.Equal(ex.ran, want) {
 		t.Fatalf("fourth ran %v, want %v\n%s", ex.ran, want, fourth.stderr)
 	}
