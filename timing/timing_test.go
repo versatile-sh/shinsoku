@@ -604,3 +604,81 @@ func childRecord() error {
 	}
 	return nil
 }
+
+func writeTimingFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mergedBytes(t *testing.T, paths ...string) []byte {
+	t.Helper()
+	merged, err := Merge(paths...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := merged.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+func TestMergeIsIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.json")
+	b := filepath.Join(dir, "b.json")
+	writeTimingFile(t, a, `{"schema":2,"keep":5,"units":{"u":{"samples":[{"ms":10,"at":"2026-01-01T00:00:01Z","pass":true},{"ms":20,"at":"2026-01-01T00:00:02Z","pass":true}]}}}`)
+	writeTimingFile(t, b, `{"schema":2,"keep":5,"units":{"u":{"samples":[{"ms":20,"at":"2026-01-01T00:00:02Z","pass":true},{"ms":30,"at":"2026-01-01T00:00:03Z","pass":false}]}}}`)
+
+	norm, err := Merge(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	normBody, err := norm.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mergedBytes(t, a, a); !bytes.Equal(got, normBody) {
+		t.Fatalf("Merge(a, a) != a\n%s\n%s", got, normBody)
+	}
+
+	ab, err := Merge(a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(ab.Units["u"].Samples); n != 3 {
+		t.Fatalf("shared sample kept twice: %d samples", n)
+	}
+	abPath := filepath.Join(dir, "ab.json")
+	if err := Write(abPath, ab); err != nil {
+		t.Fatal(err)
+	}
+	want := mergedBytes(t, a, b)
+	if got := mergedBytes(t, a, abPath); !bytes.Equal(got, want) {
+		t.Fatalf("Merge(a, Merge(a, b)) != Merge(a, b)\n%s\n%s", got, want)
+	}
+	if got := mergedBytes(t, b, a, abPath, a); !bytes.Equal(got, want) {
+		t.Fatalf("re-merge changed bytes\n%s", got)
+	}
+}
+
+func TestMergeKeepsSamplesWithSameRunTimeAndDifferentDuration(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.json")
+	b := filepath.Join(dir, "b.json")
+	writeTimingFile(t, a, `{"schema":2,"keep":5,"units":{"u":{"samples":[{"ms":10,"at":"2026-01-01T00:00:01Z","pass":true}]}}}`)
+	writeTimingFile(t, b, `{"schema":2,"keep":5,"units":{"u":{"samples":[{"ms":11,"at":"2026-01-01T00:00:01Z","pass":true}]}}}`)
+	merged, err := Merge(a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples := merged.Units["u"].Samples
+	if len(samples) != 2 || samples[0].Milliseconds != 10 || samples[1].Milliseconds != 11 {
+		t.Fatalf("samples %+v", samples)
+	}
+	if got, want := mergedBytes(t, b, a), mergedBytes(t, a, b); !bytes.Equal(got, want) {
+		t.Fatalf("order changed bytes\n%s", got)
+	}
+}

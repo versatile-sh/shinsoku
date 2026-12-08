@@ -1,8 +1,11 @@
 package timing
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
-// Merge unions timing files: each unit's samples are ordered by run time and the last N are kept.
+// Merge unions timing files: identical samples (unit, run time, duration, verdict) count once, then the last N by run time are kept.
 // The same inputs encode to the same bytes in any order. N is the largest keep, or DefaultKeep.
 func Merge(paths ...string) (File, error) {
 	files := make([]File, 0, len(paths))
@@ -45,7 +48,8 @@ func Merge(paths ...string) (File, error) {
 		}
 	}
 	for name, unit := range out.Units {
-		unit.Samples = trimSamples(unit.Samples, keep)
+		slices.SortFunc(unit.Samples, compareSamples)
+		unit.Samples = trimSamples(slices.CompactFunc(unit.Samples, func(a, b Sample) bool { return compareSamples(a, b) == 0 }), keep)
 		if len(unit.Samples) == 0 {
 			delete(out.Units, name)
 			continue
