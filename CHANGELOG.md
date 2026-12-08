@@ -81,6 +81,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Fixed
 
+- shinsoku builds for macOS again: the file stamps of the hash cache read `Mtimespec` and `Ctimespec` there, and the native git status scan stays Linux only. On Windows it builds and `run` fails every step with "local execution needs a Unix system". The check builds and vets every package for Linux, macOS and Windows.
 - `--affected` reads the lockfile and the `package.json` files of a revision with one `git cat-file --batch` process instead of several per file, and a cancelled run returns the cancellation instead of selecting every package.
 - The daemon holds a lock for its lifetime, so a second daemon of the same tree cannot start while the first is slow to answer, and removes its socket on exit only if it is the one it bound; a replay record names the ledger by device and inode as well as path, so a replaced ledger ends the replay; a symlink into `.shinsoku`, `.vtc` or the git objects counts as leaving the watched tree.
 - A daemon replay ends after `shinsoku cache clear --cache-dir <dir>` (or with `cacheDir`): the replay record now stamps the entries of the configured cache folder, not of the default one.

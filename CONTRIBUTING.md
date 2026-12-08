@@ -15,7 +15,7 @@ lefthook install
 mise run check
 ```
 
-It runs gofmt, `go vet`, the generated golangci config drift check, `vlint` with every analyzer, golangci-lint, the race tests and Semgrep on new findings. lefthook runs it before every push. Repository rules for golangci-lint go in `lint/golangci.local.yml`; regenerate the config with `vlint golangci`.
+It runs gofmt, `go vet`, a build and `go vet` of every package for Linux, macOS and Windows, the generated golangci config drift check, `vlint` with every analyzer, golangci-lint, the race tests and Semgrep on new findings. lefthook runs it before every push. Repository rules for golangci-lint go in `lint/golangci.local.yml`; regenerate the config with `vlint golangci`.
 
 ## Layout
 
