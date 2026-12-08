@@ -60,7 +60,10 @@ func TestAMemoTrustsAFolderChangedWithinTheRacyMarginWhileItListsTheSameEntries(
 	}
 	root, spare := t.TempDir(), t.TempDir()
 	write(t, root, map[string]string{"src/a.go": "a", "src/gen": "not an input", "mise.local.toml": "m"})
-	write(t, spare, map[string]string{"src/a.go": "swapped", "src/gen/b.go": "b2", "gen/b.go": "b"})
+	write(t, spare, map[string]string{
+		"src/a.go": "swapped", "src/gen/b.go": "b2", "gen/b.go": "b", "older/a.go": "older",
+		"twin/src/a.go": "twin", "twin/src/gen": "not an input", "twin/mise.local.toml": "m",
+	})
 	time.Sleep(2100 * time.Millisecond)
 	scratch := filepath.Join(root, "scratch")
 	if err := os.WriteFile(scratch, nil, 0o644); err != nil {
@@ -81,6 +84,23 @@ func TestAMemoTrustsAFolderChangedWithinTheRacyMarginWhileItListsTheSameEntries(
 		t.Fatal("a folder whose entries are the same was distrusted because it changed within 2 seconds, so the run plans its keys twice")
 	}
 	memo := plan()
+	if err := os.Rename(root, filepath.Join(spare, "root")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(spare, "twin"), root); err != nil {
+		t.Fatal(err)
+	}
+	if memo.Unchanged() {
+		t.Fatal("a project folder swapped for another with the same entries was not seen")
+	}
+	memo = plan()
+	if err := os.Rename(filepath.Join(spare, "older", "a.go"), filepath.Join(root, "src", "a.go")); err != nil {
+		t.Fatal(err)
+	}
+	if memo.Unchanged() {
+		t.Fatal("an older file renamed over an input of a trusted folder was not seen")
+	}
+	memo = plan()
 	write(t, root, map[string]string{"other.txt": "o"})
 	if memo.Unchanged() {
 		t.Fatal("a new entry in a walked folder was not seen")

@@ -166,6 +166,19 @@ var formats = map[string]format{
 	"sha256": {"sha256", sha256.New, sha256.Size},
 }
 
+// LinkObject returns the git object id of a symlink whose target is target, in the object format whose ids have that many
+// hex digits; false when no format has ids of that length.
+func LinkObject(target string, hexDigits int) (string, bool) {
+	for _, f := range formats {
+		if f.size*2 == hexDigits {
+			h := f.new()
+			fmt.Fprintf(h, "blob %d\x00%s", len(target), target)
+			return hex.EncodeToString(h.Sum(nil)), true
+		}
+	}
+	return "", false
+}
+
 func (r Repo) now() time.Time {
 	if r.Now == nil {
 		return time.Time{}
