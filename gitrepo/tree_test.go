@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -124,8 +125,11 @@ func TestTheExecutableBitAndSymlinksCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := treeOf(t, dir)
-	if before == exec || exec == link {
-		t.Fatalf("trees %q, %q, %q: a mode change and a new symlink must each change the tree", before, exec, link)
+	if runtime.GOOS != "windows" && before == exec {
+		t.Fatalf("trees %q, %q, %q: a mode change must change the tree where the file mode records an executable bit", before, exec, link)
+	}
+	if exec == link {
+		t.Fatalf("trees %q, %q: a new symlink must change the tree", exec, link)
 	}
 }
 
@@ -145,6 +149,9 @@ func TestASparseCheckoutStaysUnproven(t *testing.T) {
 }
 
 func TestAnUntrackedPathEndingInCRIsHashedByItsOwnName(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows file name cannot hold a carriage return")
+	}
 	dir := committed(t, map[string]string{"data": "same\n"})
 	write(t, dir, map[string]string{"data\r": "ok\n"})
 	before := treeOf(t, dir)
@@ -165,6 +172,9 @@ func TestAnUntrackedPathDifferingOnlyInCaseCountsUnderIgnorecase(t *testing.T) {
 }
 
 func TestADirtyTreeHashesToTheTreeGitWouldWrite(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows file mode records no executable bit for git add to read")
+	}
 	dir := committed(t, map[string]string{"a-b": "1\n", "a.txt": "2\n", "a/x": "3\n", "a0": "4\n", "run.sh": "echo\n"})
 	write(t, dir, map[string]string{"a/y": "5\n", "a-c/z": "6\n", "b.txt": "7\n", "a.txt": "8\n"})
 	if err := os.Chmod(filepath.Join(dir, "run.sh"), 0o755); err != nil {
@@ -240,6 +250,9 @@ func TestAProjectInASubfolderSeesItsUntrackedAndIgnoredGoFiles(t *testing.T) {
 }
 
 func TestIgnoredNamesWithANewlineCannotForgeAnotherFileSet(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows file name cannot hold a newline")
+	}
 	blob := func(dir, content string) string {
 		path := filepath.Join(dir, "blob.tmp")
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
@@ -261,6 +274,9 @@ func TestIgnoredNamesWithANewlineCannotForgeAnotherFileSet(t *testing.T) {
 }
 
 func TestTheExecutableBitOfAnIgnoredGoFileCounts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows file mode records no executable bit")
+	}
 	dir := committed(t, map[string]string{".gitignore": "zz_*\n", "p/p.go": "package p\n", "p/zz_g.go": "package p\n"})
 	before := treeOf(t, dir)
 	if err := os.Chmod(filepath.Join(dir, "p", "zz_g.go"), 0o755); err != nil {

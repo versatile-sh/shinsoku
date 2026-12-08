@@ -349,6 +349,7 @@ func (t Tree) file(rel string) (cache.File, error) {
 		if err != nil {
 			return cache.File{}, fmt.Errorf("%w: %w", ErrUnhashable, err)
 		}
+		link = filepath.ToSlash(link)
 		real, err := filepath.EvalSymlinks(abs)
 		if err != nil {
 			return cache.File{}, fmt.Errorf("%w: %w", ErrUnhashable, err)

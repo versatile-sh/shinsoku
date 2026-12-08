@@ -1,6 +1,5 @@
-//go:build unix
-
-// Package local executes steps on this machine: each command through sh -c in its own process group, output to the step log, rusage from wait4.
+// Package local executes steps on this machine: each command through a shell, output to the step log. On Unix a command
+// runs in its own process group; on Windows in its own job object. Either way its whole process tree dies with the step.
 package local
 
 import (
@@ -12,7 +11,6 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/versatile-sh/shinsoku/core/envpat"
@@ -29,7 +27,7 @@ type Executor struct {
 }
 
 // Execute runs the commands of inv.Step in order and stops at the first failure; after each command, and on timeout or
-// cancellation, it kills the command's whole process group, so no background process outlives its step.
+// cancellation, it kills the command's whole process tree, so no background process outlives its step.
 func (e Executor) Execute(ctx context.Context, inv port.Invocation) port.Outcome {
 	out := port.Outcome{Status: schema.StatusPassed, ExitCode: 0}
 	log, err := os.OpenFile(inv.Log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
@@ -86,48 +84,12 @@ type rusage struct {
 	rssKiB    int64
 }
 
-func (e Executor) run(ctx context.Context, dir string, env []string, command string, log, stdin *os.File) (rusage, int, error) {
-	shell := e.Shell
-	if shell == "" {
-		shell = "/bin/sh"
-	}
-	cmd := exec.CommandContext(ctx, shell, "-c", command)
-	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env, log, log
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	dieWithGate(cmd.SysProcAttr)
-	if stdin != nil {
-		cmd.Stdin = stdin
-		if isTerminal(stdin) {
-			takeTerminal(cmd.SysProcAttr, stdin)
-			defer giveBackTerminal(stdin, syscall.Getpgrp())
-		}
-	}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
-	cmd.WaitDelay = killGrace
-	err := cmd.Run()
-	if cmd.ProcessState == nil {
-		return rusage{}, schema.NoExit, fmt.Errorf("start %s: %w", shell, err)
-	}
-	if kerr := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); kerr != nil && !errors.Is(kerr, syscall.ESRCH) {
-		fmt.Fprintf(log, "shinsoku: kill the process group of %q: %v\n", command, kerr)
-	}
-	var u rusage
-	if ru, ok := cmd.ProcessState.SysUsage().(*syscall.Rusage); ok {
-		u = rusage{user: time.Duration(ru.Utime.Nano()), sys: time.Duration(ru.Stime.Nano()), rssKiB: maxRSSKiB(ru)}
-	}
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) && ctx.Err() == nil {
-		return u, cmd.ProcessState.ExitCode(), err
-	}
-	return u, cmd.ProcessState.ExitCode(), nil
-}
-
 func (e Executor) env(inv port.Invocation) []string {
 	env := slices.Clone(e.Environ)
 	if inv.Step.EnvStrict {
 		env = envpat.Strict(env, inv.Step.Declared, inv.Step.PassThrough)
 	}
-	env = setEnv(env, "TMPDIR", inv.TmpDir)
+	env = tempEnv(env, inv.TmpDir)
 	for k, v := range inv.Step.Env {
 		env = setEnv(env, k, v)
 	}
@@ -135,15 +97,18 @@ func (e Executor) env(inv port.Invocation) []string {
 }
 
 func setEnv(env []string, key, value string) []string {
-	env = slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, key+"=") })
+	env = slices.DeleteFunc(env, func(kv string) bool {
+		k, _, ok := strings.Cut(kv, "=")
+		return ok && sameName(k, key)
+	})
 	return append(env, key+"="+value)
 }
 
 func interrupted(ctx context.Context, timeout time.Duration) (schema.Status, string) {
 	if errors.Is(context.Cause(ctx), errTimeout) {
-		return schema.StatusTimedOut, fmt.Sprintf("timed out after %s; process group killed", timeout)
+		return schema.StatusTimedOut, fmt.Sprintf("timed out after %s; process %s killed", timeout, treeName)
 	}
-	return schema.StatusCancelled, "cancelled; process group killed"
+	return schema.StatusCancelled, fmt.Sprintf("cancelled; process %s killed", treeName)
 }
 
 func failure(reason string) port.Outcome {

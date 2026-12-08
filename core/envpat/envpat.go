@@ -2,12 +2,28 @@
 package envpat
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 )
 
-// StrictBase are the variables a strict-mode step always gets, declared or not.
-var StrictBase = []string{"PATH", "SHELL", "SYSTEMROOT"}
+// StrictBase are the variables a strict-mode step always gets, declared or not; on Windows also those a program needs
+// to start, matched without case.
+var StrictBase = strictBase(runtime.GOOS)
+
+func strictBase(goos string) []string {
+	if goos == "windows" {
+		return []string{"PATH", "SHELL", "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR", "SYSTEMDRIVE"}
+	}
+	return []string{"PATH", "SHELL", "SYSTEMROOT"}
+}
+
+func baseName(base []string, name string, fold bool) bool {
+	if !fold {
+		return slices.Contains(base, name)
+	}
+	return slices.ContainsFunc(base, func(b string) bool { return strings.EqualFold(b, name) })
+}
 
 // Match reports whether name is selected by patterns: some pattern without a leading ! matches it and no pattern
 // with one does. A * matches any run of characters, including none.
@@ -81,7 +97,7 @@ func Strict(environ []string, declared, passed []string) []string {
 		if !ok || name == "" {
 			continue
 		}
-		if slices.Contains(StrictBase, name) || Match(declared, name) || Match(passed, name) {
+		if baseName(StrictBase, name, runtime.GOOS == "windows") || Match(declared, name) || Match(passed, name) {
 			out = append(out, kv)
 		}
 	}
