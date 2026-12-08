@@ -157,8 +157,14 @@ func ms(d time.Duration) string {
 func (p *profiler) write(dir, name string, r schema.Report, anon bool) (string, error) {
 	pr := p.collect(r, anon)
 	base := strings.TrimSuffix(name, ".json")
+	if base == "" {
+		base = filepath.Join(stateDir, "profiles", "profile-"+p.origin.UTC().Format("20060102T150405Z"))
+	}
 	if !filepath.IsAbs(base) {
 		base = filepath.Join(dir, base)
+	}
+	if err := os.MkdirAll(filepath.Dir(base), 0o750); err != nil {
+		return "", err
 	}
 	data, err := json.MarshalIndent(map[string]any{"traceEvents": pr.trace(), "displayTimeUnit": "ms"}, "", "  ")
 	if err != nil {
@@ -168,8 +174,4 @@ func (p *profiler) write(dir, name string, r schema.Report, anon bool) (string, 
 		return "", err
 	}
 	return base, os.WriteFile(base+".md", []byte(pr.markdown()), 0o600)
-}
-
-func profileName(now time.Time) string {
-	return "profile-" + now.UTC().Format("20060102T150405Z")
 }

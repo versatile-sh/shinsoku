@@ -250,7 +250,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 		return err
 	}
 	if prof != nil {
-		base, err := prof.write(env.Dir, cmp.Or(o.profName, profileName(env.Now())), report, o.anon)
+		base, err := prof.write(env.Dir, o.profName, report, o.anon)
 		if err != nil {
 			return fmt.Errorf("profile: %w", err)
 		}

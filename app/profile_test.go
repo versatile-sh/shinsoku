@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/versatile-sh/shinsoku/app"
+	"github.com/versatile-sh/shinsoku/schema"
 )
 
 type traceFile struct {
@@ -82,5 +83,31 @@ func TestAnonProfileHoldsNoTaskNameOrPath(t *testing.T) {
 func TestProfileAndAnonProfileTogetherAreAUsageError(t *testing.T) {
 	if r := cli(t, envProjectWith(t).env, "run", "--profile", "--anon-profile"); r.code != app.ExitUsage {
 		t.Fatalf("%d %s", r.code, r.stderr)
+	}
+}
+
+func TestADefaultProfileLeavesTheTreeClean(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: \"true\"\n"})
+	git(t, dir, "init", "-q")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-q", "-m", "init")
+	if r := cli(t, newEnv(t, dir), "run", "--profile"); r.code != app.ExitOK || !strings.Contains(r.stderr, filepath.Join(".shinsoku", "profiles", "profile-")) {
+		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	next := runReport(t, cli(t, newEnv(t, dir), "run", "--json"))
+	if next.Git == nil || next.Git.Dirty {
+		t.Fatalf("git %+v: a default profile must not dirty the tree", next.Git)
+	}
+}
+
+func TestADefaultProfileKeepsTheNextRunCached(t *testing.T) {
+	p := envProjectWith(t)
+	if r := cli(t, p.env, "run", "--profile"); r.code != app.ExitOK {
+		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	next := runReport(t, cli(t, p.env, "run", "--json"))
+	if next.Steps[0].Status != schema.StatusCached {
+		t.Fatalf("after a profiled run the step is %s, want cached: the profile must not enter the inputs", next.Steps[0].Status)
 	}
 }
