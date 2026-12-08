@@ -142,7 +142,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	if err != nil {
 		return err
 	}
-	g = withEnvMode(g, o.envMode)
+	g = withEnvMode(g, o.envMode, env.Dir)
 	scoped, err := scope(g, cfg, o)
 	if err != nil {
 		return err
@@ -173,7 +173,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	return nil
 }
 
-func withEnvMode(g port.Gate, flagMode string) port.Gate {
+func withEnvMode(g port.Gate, flagMode, root string) port.Gate {
 	mode := cmp.Or(flagMode, g.EnvMode)
 	if mode != envStrict {
 		return g
@@ -181,6 +181,7 @@ func withEnvMode(g port.Gate, flagMode string) port.Gate {
 	g.Steps = slices.Clone(g.Steps)
 	for i := range g.Steps {
 		g.Steps[i].EnvStrict = true
+		g.Steps[i].Declared = slices.Concat(inferredEnv(filepath.Join(root, g.Steps[i].Dir)), g.Steps[i].Declared)
 	}
 	return g
 }

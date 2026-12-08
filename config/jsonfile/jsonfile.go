@@ -156,9 +156,6 @@ func task(id string, raw json.RawMessage) (port.Step, error) {
 	if err := decode(fields["inputs"], &s.Inputs, where+" inputs", "a list of globs"); err != nil {
 		return port.Step{}, err
 	}
-	if slices.ContainsFunc(s.Inputs, func(in string) bool { return strings.Contains(in, "$TURBO_") }) {
-		return port.Step{}, fmt.Errorf(`%s inputs holds a $TURBO_ marker, which has no meaning here (fix: list globs; a task without inputs is reached by every change)`, where)
-	}
 	if fields["outputs"] != nil {
 		s.Outputs, s.OutputsSet = []string{}, true
 		if err := decode(fields["outputs"], &s.Outputs, where+" outputs", "a list of globs"); err != nil {

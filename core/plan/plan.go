@@ -128,7 +128,11 @@ func validateStep(gate string, s port.Step) error {
 	if s.Isolate != "" && s.Isolate != port.IsolateWorktree {
 		return invalid(gate, s.ID, fmt.Sprintf("has isolate %q", s.Isolate), "use isolate: worktree, or remove it")
 	}
-	if _, err := affect.Compile(s.Inputs); err != nil {
+	globs, err := AffectInputs(s)
+	if err != nil {
+		return invalid(gate, s.ID, "has inputs "+err.Error(), "use $TURBO_DEFAULT$, $TURBO_ROOT$/ followed by a glob, or a glob relative to the package")
+	}
+	if _, err := affect.Compile(globs); err != nil {
 		return invalid(gate, s.ID, "has a bad inputs "+err.Error(), globFix)
 	}
 	return nil

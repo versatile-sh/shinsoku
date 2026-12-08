@@ -102,7 +102,12 @@ func (x *expander) packageStep(s port.Step, p port.Package) (port.Step, error) {
 	t.Package = p.Name
 	t.Dir = path.Join(p.Dir, s.Dir)
 	t.Run = []string{runScript(x.w.Manager, s.ID)}
-	t.Inputs = inPackage(p.Dir, s.Inputs)
+	inputs, defaults, err := packageInputs(p.Dir, s.Inputs)
+	if err != nil {
+		return port.Step{}, invalid(x.g.Name, s.ID, "has inputs "+err.Error(), "use $TURBO_DEFAULT$, $TURBO_ROOT$/ followed by a glob, or a glob inside the package")
+	}
+	t.Inputs = inputs
+	t.DefaultInputs = defaults
 	if s.OutputsSet {
 		t.Outputs = inPackage(p.Dir, s.Outputs)
 	}

@@ -123,3 +123,18 @@ func TestEnvModeRejectsAnUnknownMode(t *testing.T) {
 		t.Fatalf("%d %s", r.code, r.stderr)
 	}
 }
+
+func TestStrictModeInfersTheDeclaredPrefixesOfAFrameworkTheTaskDirDependsOn(t *testing.T) {
+	p := envProjectWith(t, "VITE_KEY=1", "NEXT_PUBLIC_X=1", "UNRELATED=1")
+	writeFiles(t, p.dir, map[string]string{"package.json": `{"devDependencies": {"vite": "5.0.0"}}`})
+	if r := cli(t, p.env, "run", "--env-mode=strict"); r.code != app.ExitOK {
+		t.Fatalf("%d %s %s", r.code, r.stdout, r.stderr)
+	}
+	seen, err := os.ReadFile(filepath.Join(p.dir, "seen.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(seen), "VITE_KEY=1") || strings.Contains(string(seen), "UNRELATED") {
+		t.Errorf("inferred prefixes wrong:\n%s", seen)
+	}
+}

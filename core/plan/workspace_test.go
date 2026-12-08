@@ -62,6 +62,48 @@ func TestExpandMakesOneStepPerPackageWithTheScript(t *testing.T) {
 	}
 }
 
+func TestWorkspaceInputsDefaultToThePackageAndHonourTurboTokens(t *testing.T) {
+	w := port.Workspace{Manager: "npm", Packages: []port.Package{{
+		Name: "ui", Dir: "packages/ui", Scripts: map[string]string{"build": "x", "docs": "x", "types": "x", "plain": "x"},
+	}}}
+	g := port.Gate{Name: "check", Steps: []port.Step{
+		{ID: "build", Script: true},
+		{ID: "docs", Script: true, Inputs: []string{"$TURBO_DEFAULT$", "!**/*.md"}},
+		{ID: "types", Script: true, Inputs: []string{"$TURBO_ROOT$/tsconfig.base.json"}},
+		{ID: "plain", Script: true, Inputs: []string{"src/**", "!src/**/*.md"}},
+	}}
+	out, err := plan.Expand(g, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]port.Step{}
+	for _, s := range out.Steps {
+		byID[s.ID] = s
+	}
+	if build := byID["ui#build"]; !build.DefaultInputs || build.Inputs != nil {
+		t.Fatalf("no inputs: %+v", build)
+	}
+	if docs := byID["ui#docs"]; !docs.DefaultInputs || !slices.Equal(docs.Inputs, []string{"$TURBO_DEFAULT$", "!packages/ui/**/*.md"}) {
+		t.Fatalf("default token: %+v", docs.Inputs)
+	}
+	if types := byID["ui#types"]; types.DefaultInputs || !slices.Equal(types.Inputs, []string{"tsconfig.base.json"}) {
+		t.Fatalf("root token: %+v", types.Inputs)
+	}
+	if plain := byID["ui#plain"]; plain.DefaultInputs || !slices.Equal(plain.Inputs, []string{"packages/ui/src/**", "!packages/ui/src/**/*.md"}) {
+		t.Fatalf("explicit: %+v", plain.Inputs)
+	}
+	for _, in := range [][]string{{"$TURBO_NOPE$"}, {"../secret"}, {"$TURBO_ROOT$/../secret"}, {"$TURBO_ROOT$/"}} {
+		_, err := plan.Expand(port.Gate{Name: "check", Steps: []port.Step{{ID: "build", Script: true, Inputs: in}}}, w)
+		if err == nil || !strings.Contains(err.Error(), "fix:") || !strings.Contains(err.Error(), in[0]) {
+			t.Errorf("inputs %v: %v", in, err)
+		}
+	}
+	globs, err := plan.AffectInputs(byID["ui#build"])
+	if err != nil || !slices.Equal(globs, []string{"packages/ui/**"}) {
+		t.Fatalf("watch globs %v %v", globs, err)
+	}
+}
+
 func TestExpandQuotesAScriptNameAndUsesTheManager(t *testing.T) {
 	w := port.Workspace{Manager: "berry", Packages: []port.Package{{Name: "a", Dir: "a", Scripts: map[string]string{"go fast": "x"}}}}
 	g := port.Gate{Name: "check", Steps: []port.Step{{ID: "go fast", Script: true}}}

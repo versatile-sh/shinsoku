@@ -28,27 +28,34 @@ type GoTask struct {
 	Flags    string
 }
 
-// Step is one unit of a gate, run through sh in Dir; Script marks a task of every workspace package, Package names the package of one, and Outputs are the files it makes.
-// Declared patterns select the variables a key hashes, PassThrough ones reach the step but not the key, and EnvStrict hides the rest.
+// TurboDefault is the inputs entry that restores a package's default files where it stands in the list.
+const TurboDefault = "$TURBO_DEFAULT$"
+
+// TurboRoot is the inputs prefix that anchors the rest of the glob at the repository root.
+const TurboRoot = "$TURBO_ROOT$/"
+
+// Step is one unit of a gate, run through sh in Dir; Script marks a task of every workspace package and Package names the package of one.
+// Declared, PassThrough and EnvStrict shape the environment; Outputs, NoCache, Go and DefaultInputs shape its result and its key.
 type Step struct {
-	ID          string
-	Script      bool
-	Package     string
-	Run         []string
-	Dir         string
-	Env         map[string]string
-	Declared    []string
-	PassThrough []string
-	EnvStrict   bool
-	Needs       []string
-	Locks       []string
-	Timeout     time.Duration
-	Isolate     string
-	Inputs      []string
-	Outputs     []string
-	OutputsSet  bool
-	NoCache     bool
-	Go          *GoTask
+	ID            string
+	Script        bool
+	Package       string
+	Run           []string
+	Dir           string
+	Env           map[string]string
+	Declared      []string
+	PassThrough   []string
+	EnvStrict     bool
+	Needs         []string
+	Locks         []string
+	Timeout       time.Duration
+	Isolate       string
+	Inputs        []string
+	Outputs       []string
+	OutputsSet    bool
+	NoCache       bool
+	DefaultInputs bool
+	Go            *GoTask
 }
 
 // SourceOptions names the nested tasks whose commands become steps, and those whose commands do not chain.

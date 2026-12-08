@@ -254,6 +254,41 @@ func (t Tree) Files(globs []string) ([]cache.File, error) {
 	return out, nil
 }
 
+// Paths returns the digests of rels that exist as files under the root, in path order, skipping one that is not on disk.
+// A symlink that leaves the root and an unreadable file are errors wrapping ErrUnhashable; Tracked limits an isolated step.
+func (t Tree) Paths(rels []string) ([]cache.File, error) {
+	seen := map[string]bool{}
+	var out []cache.File
+	for _, rel := range rels {
+		rel = path.Clean(rel)
+		if rel == "." || rel == "" || rel == ".." || strings.HasPrefix(rel, "../") || seen[rel] {
+			continue
+		}
+		seen[rel] = true
+		if t.Tracked != nil && !t.Tracked[rel] {
+			continue
+		}
+		abs := filepath.Join(t.Root, filepath.FromSlash(rel))
+		info, err := os.Lstat(abs)
+		if errors.Is(err, iofs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrUnhashable, err)
+		}
+		if info.IsDir() {
+			continue
+		}
+		f, err := t.file(rel)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	slices.SortFunc(out, func(a, b cache.File) int { return strings.Compare(a.Path, b.Path) })
+	return out, nil
+}
+
 func (t Tree) walk(rel string, visit func(rel string) error) error {
 	start := filepath.Join(t.Root, filepath.FromSlash(rel))
 	if files, ok := t.Memo.walked(start); ok {
@@ -563,13 +598,14 @@ type definition struct {
 	Packages []string          `json:"packages,omitempty"`
 	Flags    string            `json:"flags,omitempty"`
 	Go       bool              `json:"go,omitempty"`
+	Defaults bool              `json:"default_inputs,omitempty"`
 }
 
 // Definition is the digest of a step as the configuration defines it, before it is split or narrowed.
 func Definition(s port.Step) string {
 	data, err := json.Marshal(definition{
 		ID: s.ID, Run: s.Run, Dir: s.Dir, Env: s.Env, Declared: s.Declared, Relayed: s.PassThrough, Strict: s.EnvStrict, Needs: s.Needs, Locks: s.Locks, Timeout: int64(s.Timeout),
-		Isolate: s.Isolate, Inputs: s.Inputs, Outputs: s.Outputs, Known: s.OutputsSet, Packages: goPackages(s), Flags: goFlags(s), Go: s.Go != nil,
+		Isolate: s.Isolate, Inputs: s.Inputs, Outputs: s.Outputs, Known: s.OutputsSet, Packages: goPackages(s), Flags: goFlags(s), Go: s.Go != nil, Defaults: s.DefaultInputs,
 	})
 	if err != nil {
 		return ""

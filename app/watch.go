@@ -151,7 +151,11 @@ func reached(ctx context.Context, env Env, g port.Gate, closures map[string][]st
 	hit := map[string]bool{}
 	var goSteps []port.Step
 	for _, step := range g.Steps {
-		inputs, err := affect.Compile(step.Inputs)
+		globs, err := plan.AffectInputs(step)
+		if err != nil {
+			return every()
+		}
+		inputs, err := affect.Compile(globs)
 		if err != nil {
 			return every()
 		}
