@@ -160,7 +160,7 @@ func (r Record) fresh(path string) (int64, bool) {
 }
 
 func (r Record) position(path string) int64 {
-	data, err := os.ReadFile(path + posSuffix)
+	data, err := os.ReadFile(filepath.Clean(path + posSuffix))
 	if err != nil {
 		return r.LedgerSize
 	}
