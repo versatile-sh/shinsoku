@@ -1,0 +1,1 @@
+{"name":"root","private":true,"packageManager":"bun@1.4.5","workspaces":["apps/*","packages/*"],"dependencies":{"which":"4.0.0"}}

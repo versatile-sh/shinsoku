@@ -108,7 +108,7 @@ shinsoku <command> [flags]
 | `graph [--packages]` | The task graph as DOT, Mermaid or JSON. `--packages` adds Go packages and their imports. |
 | `boundaries [--filter s] [--json]` | Checks imports that leave their package, undeclared dependencies and tag rules. See [Boundaries](#boundaries). |
 | `watch [task...] [--by package\|inputs]` | Reruns the tasks a file change reaches, until Ctrl-C. |
-| `prune <package pattern...>` | A copy of the repository with only what those Go packages need. |
+| `prune <package pattern...>`, `prune <workspace package...>` | A copy of the repository with only what those Go packages need, or a JS workspace cut down to those packages with a pruned lockfile: [Pruning a JS workspace](#prune-js). |
 | `daemon [status\|stop] [--idle d]` | Watches the project tree so a run whose every task is served skips the scan. Opt in, Linux. |
 | `version`, `help` | The version, and the command list. |
 
@@ -252,11 +252,41 @@ A change never counts when git ignores it, when it is in `.shinsoku/`, `.git/` o
 | `turbo boundaries` | `shinsoku boundaries`: [Boundaries](#boundaries) |
 | `turbo run --graph` | `shinsoku graph` and `shinsoku run --graph` |
 | `turbo watch` | `shinsoku watch` |
-| `turbo prune` | `shinsoku prune <package pattern...>` |
+| `turbo prune <pkg> [--docker] [--production] [--out-dir] [--use-gitignore]` | `shinsoku prune <pkg> [--docker] [--production] [--out-dir] [--use-gitignore]`: [Pruning a JS workspace](#prune-js); `shinsoku prune <package pattern...>` for Go packages |
 | `turbo run --dry` | `shinsoku run --dry` |
 | `turbo run --filter`, `turbo ls --filter` | `shinsoku run --filter`, `ls`, `graph` and `prune --filter`: [Filtering packages](#filter) |
 
 `shinsoku.json` reads the task fields Turborepo uses (`command`, `dependsOn`, `inputs`, `outputs`, `env`, `cache`) and adds `go`.
+
+<a id="prune-js"></a>
+
+### Pruning a JS workspace
+
+`shinsoku prune web` writes to `out/` the workspace packages `web` needs: `web` and every workspace package it depends on, directly or not, through `dependencies`, `devDependencies`, `optionalDependencies` or a workspace link. The lockfile is cut down to what the root package and the kept packages resolve. A kept entry is copied unchanged, except that a yarn key drops the descriptors no kept package asks for and `--production` drops the references to the packages it leaves out, so the install resolves the same versions as the original. npm (`package-lock.json` v2 and v3), pnpm (`pnpm-lock.yaml` v6 and v9), yarn 1, yarn 2 and later, and `bun.lock` are pruned. Pruning by name needs no configuration file; `--filter` reads the configuration like `run` does. Arguments that name workspace packages prune the JS workspace; Go package patterns (`./cmd/server`, `./...`) keep the Go prune; mixing the two exits 2.
+
+With `--docker`, the layout is the one `turbo prune --docker` writes, so a Dockerfile can cache the install layer:
+
+| Path | Holds |
+|---|---|
+| `out/json/` | The root `package.json`, each kept package's `package.json`, `pnpm-workspace.yaml`, `.npmrc`, `.yarnrc.yml`, `bunfig.toml`, `.yarn/plugins`, `.yarn/releases`, `.yarn/patches`, the patch files the kept packages use, and the pruned lockfile: everything the install reads. |
+| `out/full/` | The root `package.json`, the workspace files above, `.gitignore`, `.gitattributes`, the shinsoku or `turbo.json` configuration and the whole directory of each kept package. |
+| `out/<lockfile>` | The pruned lockfile, and `pnpm-workspace.yaml` for pnpm. |
+
+```dockerfile
+COPY out/json/ .
+RUN pnpm install --frozen-lockfile
+COPY out/full/ .
+RUN pnpm --filter web build
+```
+
+- `--production` follows only `dependencies`, `optionalDependencies` and `peerDependencies` between workspace packages, so a package reached only through `devDependencies` is left out. The kept manifests and the lockfile drop their references to it, so a frozen install still passes.
+- `--use-gitignore` (default true) skips the files git ignores inside a kept package; `node_modules` and `.git` are always skipped. Outside a git repository nothing is skipped.
+- `--filter` chooses the packages to prune instead of, or as well as, the names.
+- The root `package.json` and `pnpm-workspace.yaml` keep their globs: a directory left out simply matches nothing.
+- Patches survive the prune. yarn 2 and later keep a `patch:` entry and the entry it patches, including a patch applied through the root `resolutions`. pnpm keeps in `patchedDependencies` only the patches of kept packages, drops the others from the lockfile, the root `package.json` and `pnpm-workspace.yaml`, and copies only the patch files it keeps.
+- A missing lockfile, a missing patch file the pruned lockfile names, an unknown package or an `--out-dir` that is not empty exits with the fix. In a root with no `go.mod` or `go.work`, a name no workspace package has exits 2 instead of falling through to the Go prune.
+
+Checked in CI (`.github/workflows/prune.yml`, `go test -tags prunediff ./prune/`): for each package manager the pruned `json/` installs with `npm ci`, `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`, `yarn install --immutable` and `bun install --frozen-lockfile`, the target runs after `full/` is copied over it, and the file tree of `out/` equals the one `turbo prune web --docker` (Turborepo 2.11.14) writes for the same fixture, with and without `--production`. A second test patches `ms` (kept) and `is-number` (left out) with `pnpm patch` and `pnpm patch-commit`, and `ms` with `yarn patch` and `yarn patch-commit -s`; the pruned `json/` installs frozen and `packages/b` loads the patched `ms`.
 
 <a id="filter"></a>
 
@@ -302,7 +332,7 @@ The archive is a tar inside a zstd frame, the form Turborepo reads, with the fil
 | `web{./apps/*}[HEAD~1]` | A name, a directory and a range together narrow to the packages that match all of them. |
 | `!web`, `!./apps/*`, `!...[main...HEAD]` | The packages the selector chooses are removed from the result. |
 
-A rename counts both paths. A changed file reaches the package whose directory holds it; a file that matches `globalDependencies` or the default `always` list (the configuration, task runner files, `mise.toml`, `.tool-versions`) reaches every package. A changed file outside every package reaches none. A shallow clone that lacks the history a range needs counts every package as changed and says so on stderr. A syntax error or an unknown ref exits 2 with the fix. `prune --filter` adds `./<dir>/...` for each chosen package to the Go package patterns. The range is read with `git diff` and `git merge-base`, because decoding a range needs delta decoding and rename rules the in-process reader does not carry.
+A rename counts both paths. A changed file reaches the package whose directory holds it; a file that matches `globalDependencies` or the default `always` list (the configuration, task runner files, `mise.toml`, `.tool-versions`) reaches every package. A changed file outside every package reaches none. A shallow clone that lacks the history a range needs counts every package as changed and says so on stderr. A syntax error or an unknown ref exits 2 with the fix. `prune --filter` prunes the chosen packages of a JS workspace, and in a repository with a `go.mod` or `go.work` at the root adds `./<dir>/...` for each chosen package to the Go package patterns. The range is read with `git diff` and `git merge-base`, because decoding a range needs delta decoding and rename rules the in-process reader does not carry.
 
 <a id="affected"></a>
 

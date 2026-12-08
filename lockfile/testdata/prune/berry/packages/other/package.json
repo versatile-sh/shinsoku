@@ -1,0 +1,9 @@
+{
+  "name": "other",
+  "version": "1.0.0",
+  "main": "index.js",
+  "dependencies": {
+    "is-number": "7.0.0",
+    "once": "1.4.0"
+  }
+}

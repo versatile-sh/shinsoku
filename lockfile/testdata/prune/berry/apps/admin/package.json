@@ -1,0 +1,11 @@
+{
+  "name": "admin",
+  "version": "1.0.0",
+  "scripts": {
+    "build": "node index.js"
+  },
+  "dependencies": {
+    "ms": "^2.1.3",
+    "other": "workspace:*"
+  }
+}

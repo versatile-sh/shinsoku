@@ -65,8 +65,11 @@ func parseBun(data []byte) (*parsed, error) {
 		if strings.HasPrefix(spec, "workspace:") {
 			return "", hitWorkspace, nil
 		}
-		ws := p.Name
-		if dir, ok := file.Workspaces[p.Dir]; ok && dir.Name != "" {
+		ws, wsDir := p.Name, p.Dir
+		if wsDir == "." {
+			wsDir = ""
+		}
+		if dir, ok := file.Workspaces[wsDir]; ok && dir.Name != "" {
 			ws = dir.Name
 		}
 		if key, ok := bunMatch(pkgs, ws, dep.name, spec); ok {

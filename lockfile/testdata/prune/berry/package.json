@@ -1,0 +1,12 @@
+{
+  "name": "root",
+  "private": true,
+  "packageManager": "yarn@4.5.3",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "dependencies": {
+    "which": "4.0.0"
+  }
+}
