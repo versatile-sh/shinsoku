@@ -324,7 +324,7 @@ func (c *contentHashes) hash(p string) ([sha256.Size]byte, bool) {
 	}
 	defer f.Close()
 	h := sha256.New()
-	_, _ = h.Write([]byte{byte(info.Mode().Perm() >> 6)})
+	_, _ = io.WriteString(h, info.Mode().Perm().String())
 	if _, err := io.Copy(h, f); err != nil {
 		return [sha256.Size]byte{}, false
 	}
