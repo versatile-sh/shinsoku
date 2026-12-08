@@ -735,14 +735,16 @@ type definition struct {
 }
 
 type deferredInput struct {
-	Mode  string   `json:"mode"`
-	Globs []string `json:"globs"`
+	Mode    string   `json:"mode"`
+	Globs   []string `json:"globs"`
+	From    []string `json:"from,omitempty"`
+	Outputs []string `json:"outputs,omitempty"`
 }
 
 func deferredOf(s port.Step) []deferredInput {
 	out := make([]deferredInput, 0, len(s.Deferred))
 	for _, d := range s.Deferred {
-		out = append(out, deferredInput{Mode: d.Mode, Globs: d.Globs})
+		out = append(out, deferredInput{Mode: d.Mode, Globs: d.Globs, From: d.From, Outputs: d.Outputs})
 	}
 	return out
 }

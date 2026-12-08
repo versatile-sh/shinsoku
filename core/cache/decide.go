@@ -165,7 +165,7 @@ func reason(decision string, streak int, m Mode) string {
 // inputs, or it needs a step whose key is deferred.
 func Deferral(step port.Step, keyed map[string]Keyed) string {
 	if len(step.Deferred) > 0 {
-		return "it hashes inputs with mode jit when it starts, after its needs end"
+		return fmt.Sprintf("it hashes inputs with mode %s when it starts, after its needs end", step.Deferred[0].Mode)
 	}
 	for _, n := range step.Needs {
 		if keyed[n].Deferred {

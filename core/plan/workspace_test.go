@@ -1,6 +1,8 @@
 package plan_test
 
 import (
+	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -156,5 +158,89 @@ func TestWithArgsQuotesAndPutsDashDashOnlyBeforeAnNpmScript(t *testing.T) {
 		if !slices.Equal(tc.step.Run, before) {
 			t.Errorf("WithArgs changed the commands of its argument: %q", tc.step.Run)
 		}
+	}
+}
+
+func dependencyOutputsWorkspace() port.Workspace {
+	return port.Workspace{Manager: "pnpm", Packages: []port.Package{
+		{Name: "ui", Dir: "packages/ui", Scripts: map[string]string{"build": "tsc", "lint": "eslint .", "check": "tsc --noEmit"}},
+		{Name: "web", Dir: "apps/web", Scripts: map[string]string{"build": "next build", "lint": "eslint .", "check": "tsc --noEmit"}, Deps: []string{"ui"}},
+	}}
+}
+
+func TestDependencyOutputsTakeTheSelectedNeedsOutputsAndPlaceTheGlobsInTheirPackage(t *testing.T) {
+	g := port.Gate{Name: "check", Steps: []port.Step{
+		{ID: "build", Script: true, Outputs: []string{"dist/**"}, OutputsSet: true},
+		{ID: "lint", Script: true},
+		{ID: "check", Script: true, Needs: []string{"^build", "lint"}, Deferred: []port.DeferredInput{
+			{Mode: port.DeferDependencyOutputs, Globs: []string{"dist/**/*.d.ts"}, From: []string{"^build"}},
+		}},
+	}}
+	out, err := plan.Expand(g, dependencyOutputsWorkspace())
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]port.Step{}
+	for _, s := range out.Steps {
+		byID[s.ID] = s
+	}
+	want := []port.DeferredInput{{Mode: port.DeferDependencyOutputs, Globs: []string{"packages/ui/dist/**/*.d.ts"}, From: []string{"ui#build"}, Outputs: byID["ui#build"].Outputs}}
+	if got := byID["web#check"].Deferred; !reflect.DeepEqual(got, want) {
+		t.Fatalf("web#check deferred %+v, want %+v", got, want)
+	}
+	if !slices.Contains(byID["web#check"].Needs, "ui#build") || slices.Contains(byID["web#check"].Needs, "web#build") {
+		t.Fatalf("needs %q: dependencyOutputs adds no edge", byID["web#check"].Needs)
+	}
+	if got := byID["ui#check"].Deferred; len(got) != 0 {
+		t.Fatalf("ui#check has no dependency to take outputs from, yet deferred %+v", got)
+	}
+}
+
+func TestDependencyOutputsFromDefaultsToEveryNeedAndRefusesBadSelections(t *testing.T) {
+	steps := func(check port.Step) port.Gate {
+		return port.Gate{Name: "check", Steps: []port.Step{
+			{ID: "build", Script: true, Outputs: []string{"dist/**"}, OutputsSet: true},
+			{ID: "lint", Script: true},
+			check,
+		}}
+	}
+	all := port.Step{ID: "check", Script: true, Needs: []string{"build"}, Deferred: []port.DeferredInput{{Mode: port.DeferDependencyOutputs, Globs: []string{"dist/**"}}}}
+	out, err := plan.Expand(steps(all), dependencyOutputsWorkspace())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range out.Steps {
+		if s.ID == "web#check" && (len(s.Deferred) != 1 || !reflect.DeepEqual(s.Deferred[0].From, []string{"web#build"}) || s.Deferred[0].Globs[0] != "apps/web/dist/**") {
+			t.Fatalf("default from: %+v", s.Deferred)
+		}
+	}
+	for name, tc := range map[string]struct {
+		check port.Step
+		want  string
+	}{
+		"not a need": {port.Step{ID: "check", Script: true, Needs: []string{"lint"}, Deferred: []port.DeferredInput{{Mode: port.DeferDependencyOutputs, Globs: []string{"dist/**"}, From: []string{"build"}}}}, "not one of its dependsOn tasks"},
+		"no outputs": {port.Step{ID: "check", Script: true, Needs: []string{"lint"}, Deferred: []port.DeferredInput{{Mode: port.DeferDependencyOutputs, Globs: []string{"dist/**"}}}}, "declares no outputs"},
+	} {
+		if _, err := plan.Expand(steps(tc.check), dependencyOutputsWorkspace()); !errors.Is(err, port.ErrInvalid) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", name, err, tc.want)
+		}
+	}
+}
+
+func TestDependencyOutputsOfCommandTasksUseRootGlobs(t *testing.T) {
+	g := port.Gate{Name: "check", Steps: []port.Step{
+		{ID: "gen", Run: []string{"gen"}, Outputs: []string{"out/**"}, OutputsSet: true},
+		{ID: "use", Run: []string{"use"}, Needs: []string{"gen"}, Deferred: []port.DeferredInput{{Mode: port.DeferDependencyOutputs, Globs: []string{"out/*.txt"}}}},
+	}}
+	out, err := plan.DependencyOutputs(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []port.DeferredInput{{Mode: port.DeferDependencyOutputs, Globs: []string{"out/*.txt"}, From: []string{"gen"}, Outputs: []string{"out/**"}}}
+	if got := out.Steps[1].Deferred; !reflect.DeepEqual(got, want) {
+		t.Fatalf("deferred %+v, want %+v", got, want)
+	}
+	if g.Steps[1].Deferred[0].Outputs != nil {
+		t.Fatal("DependencyOutputs changed the gate it was given")
 	}
 }

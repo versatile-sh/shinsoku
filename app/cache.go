@@ -230,7 +230,7 @@ func withDeferred(tree fingerprint.Tree, def port.Step, files []cache.File) ([]c
 		seen[f.Path] = true
 	}
 	for _, d := range def.Deferred {
-		more, err := tree.Files(d.Globs)
+		more, err := deferredFiles(tree, d)
 		if err != nil {
 			return nil, err
 		}
@@ -243,6 +243,22 @@ func withDeferred(tree fingerprint.Tree, def port.Step, files []cache.File) ([]c
 	}
 	slices.SortFunc(files, func(a, b cache.File) int { return strings.Compare(a.Path, b.Path) })
 	return files, nil
+}
+
+func deferredFiles(tree fingerprint.Tree, d port.DeferredInput) ([]cache.File, error) {
+	files, err := tree.Files(d.Globs)
+	if err != nil || d.Mode != port.DeferDependencyOutputs {
+		return files, err
+	}
+	outputs, err := tree.Files(d.Outputs)
+	if err != nil {
+		return nil, err
+	}
+	written := make(map[string]bool, len(outputs))
+	for _, f := range outputs {
+		written[f.Path] = true
+	}
+	return slices.DeleteFunc(files, func(f cache.File) bool { return !written[f.Path] }), nil
 }
 
 func (k *keyer) alwaysFiles(tree fingerprint.Tree) ([]cache.File, error) {

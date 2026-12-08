@@ -70,13 +70,19 @@ type Step struct {
 }
 
 // DeferredInput is an inputs entry hashed when its task starts, after its needs ended; Mode jit hashes the files Globs match.
+// Mode dependencyOutputs hashes the files of the needs From that match both their Outputs and Globs.
 type DeferredInput struct {
-	Mode  string
-	Globs []string
+	Mode    string
+	Globs   []string
+	From    []string
+	Outputs []string
 }
 
-// DeferJIT is the mode of a deferred input whose files are hashed just before its task runs.
-const DeferJIT = "jit"
+// The modes of a deferred input.
+const (
+	DeferJIT               = "jit"
+	DeferDependencyOutputs = "dependencyOutputs"
+)
 
 // SourceOptions names the nested tasks whose commands become steps, and those whose commands do not chain.
 type SourceOptions struct {
