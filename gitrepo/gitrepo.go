@@ -26,10 +26,11 @@ import (
 	"github.com/versatile-sh/shinsoku/schema"
 )
 
-// Repo implements port.Repo with the git found on PATH; with Now set, a hash made by one call spares the next call
-// from re-reading files whose stat is unchanged and that were not modified within 2 seconds of that call.
+// Repo implements port.Repo; with Now and Environ set it reads a plain repository in process and runs the git on PATH for
+// anything else, and a hash made by one call spares the next from re-reading files unchanged for 2 seconds.
 type Repo struct {
-	Now port.Clock
+	Now     port.Clock
+	Environ []string
 }
 
 var ignoreState = []string{":(exclude).shinsoku", ":(exclude).vtc"}
@@ -37,9 +38,12 @@ var ignoreState = []string{":(exclude).shinsoku", ":(exclude).vtc"}
 // Head returns the short head commit ("" before the first commit), whether the tree has changes (.shinsoku and .vtc never count)
 // and the content hash of the tree, outside symlink targets included ("" when it cannot be made); ok is false outside git.
 func (r Repo) Head(ctx context.Context, dir string) (schema.Git, bool) {
-	snap, ok := probe(ctx, dir)
-	if !ok {
-		return r.headSerially(ctx, dir)
+	snap, err := r.inProcess(dir)
+	if err != nil {
+		var ok bool
+		if snap, ok = probe(ctx, dir); !ok {
+			return r.headSerially(ctx, dir)
+		}
 	}
 	out := schema.Git{Head: snap.head}
 	st, err := snap.listing()
@@ -55,6 +59,13 @@ func (r Repo) Head(ctx context.Context, dir string) (schema.Git, bool) {
 	}
 	out.Tree = hash
 	return out, true
+}
+
+func (r Repo) inProcess(dir string) (snapshot, error) {
+	if r.Now == nil || r.Environ == nil {
+		return snapshot{}, fallback("no clock or environment")
+	}
+	return native(dir, r.Now(), r.Environ)
 }
 
 func (r Repo) headSerially(ctx context.Context, dir string) (schema.Git, bool) {
@@ -256,9 +267,12 @@ func walk(ctx context.Context, top, prefix string, f format, st listing, snap *s
 		paths    []string
 		gitlinks map[string]string
 	)
-	if snap != nil {
+	switch {
+	case snap != nil && snap.native != nil:
+		paths, gitlinks = snap.native.paths, map[string]string{}
+	case snap != nil:
 		paths, gitlinks, err = parseStaged(snap.staged.out, snap.staged.err)
-	} else {
+	default:
 		paths, gitlinks, err = listed(ctx, top)
 	}
 	if err != nil {
@@ -278,7 +292,7 @@ func walk(ctx context.Context, top, prefix string, f format, st listing, snap *s
 		case err != nil:
 			continue
 		case fi.Mode()&os.ModeSymlink != 0:
-			entries = append(entries, entry{mode: "120000", path: p, file: full, link: true})
+			entries = append(entries, entry{mode: "120000", path: p, file: full, link: true, sha: snap.knownSHA(p, f, fi)})
 			line, err := outsideLink(top, p)
 			if err != nil {
 				return nil, nil, nil, nil, err
@@ -306,7 +320,7 @@ func walk(ctx context.Context, top, prefix string, f format, st listing, snap *s
 			nested = append(nested, full)
 		case fi.Mode().IsRegular():
 			at, seen := stampOf(f.name, fi)
-			entries = append(entries, entry{mode: fileMode(fi), path: p, file: full, at: at, seen: seen})
+			entries = append(entries, entry{mode: fileMode(fi), path: p, file: full, at: at, seen: seen, sha: snap.knownSHA(p, f, fi)})
 		}
 	}
 	for _, p := range st.ignored {
@@ -374,7 +388,7 @@ func hashFiles(ctx context.Context, f format, entries []entry, since time.Time) 
 	var jobs []int
 	for i := range entries {
 		e := &entries[i]
-		if e.file == "" {
+		if e.file == "" || e.sha != nil {
 			continue
 		}
 		if e.seen {
@@ -597,6 +611,7 @@ type output struct {
 }
 
 type snapshot struct {
+	native *nativeState
 	head   string
 	lines  []string
 	sparse string
@@ -605,11 +620,31 @@ type snapshot struct {
 }
 
 func (s snapshot) layout() (top, prefix string, f format, err error) {
+	if s.native != nil {
+		return s.native.top, s.native.prefix, s.native.f, nil
+	}
 	return checkedLayout(s.lines, s.sparse)
 }
 
 func (s snapshot) listing() (listing, error) {
+	if s.native != nil {
+		return s.native.list, nil
+	}
 	return parseStatus(s.status.out, s.status.err)
+}
+
+func (s *snapshot) knownSHA(p string, f format, fi os.FileInfo) []byte {
+	if s == nil || s.native == nil {
+		return nil
+	}
+	k, ok := s.native.known[p]
+	if !ok {
+		return nil
+	}
+	if at, seen := stampOf(f.name, fi); !seen || at != k.at {
+		return nil
+	}
+	return k.sha
 }
 
 func probe(ctx context.Context, dir string) (snapshot, bool) {

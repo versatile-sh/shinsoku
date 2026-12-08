@@ -72,7 +72,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		env.Terminal = os.Stdin
 	}
 	env.Registry = DefaultRegistry(env.Environ)
-	env.Registry.Repo = gitrepo.Repo{Now: env.Now}
+	env.Registry.Repo = gitrepo.Repo{Now: env.Now, Environ: env.Environ}
 	return Run(ctx, env, args, stdout, stderr)
 }
 
