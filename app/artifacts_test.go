@@ -72,7 +72,11 @@ func TestAHitRestoresTheOutputsByteForByteAndReplaysTheLog(t *testing.T) {
 	if readFile(t, p.dir, "dist/a.js") != "built" || readFile(t, p.dir, "dist/sub/c.js") != "deep" {
 		t.Fatal("the outputs are not back")
 	}
-	if info, err := os.Stat(filepath.Join(p.dir, "dist", "a.js")); err != nil || info.Mode().Perm() != 0o755 {
+	executable := os.FileMode(0o755)
+	if runtime.GOOS == "windows" {
+		executable = 0o666
+	}
+	if info, err := os.Stat(filepath.Join(p.dir, "dist", "a.js")); err != nil || info.Mode().Perm() != executable {
 		t.Fatalf("mode: %v %v", info, err)
 	}
 	if _, err := os.Stat(filepath.Join(p.dir, "dist", "b.js")); !os.IsNotExist(err) {
