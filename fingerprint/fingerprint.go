@@ -159,10 +159,38 @@ func digestFile(abs, prefix string) (string, error) {
 	defer f.Close()
 	h := sha256.New()
 	_, _ = io.WriteString(h, prefix)
-	if _, err := io.Copy(h, f); err != nil {
-		return "", fmt.Errorf("%w: read %s: %w", ErrUnhashable, abs, err)
+	buf := takeBuffer()
+	defer giveBuffer(buf)
+	for {
+		n, err := f.Read(*buf)
+		_, _ = h.Write((*buf)[:n])
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", fmt.Errorf("%w: read %s: %w", ErrUnhashable, abs, err)
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+var spare = make(chan *[]byte, 8)
+
+func takeBuffer() *[]byte {
+	select {
+	case b := <-spare:
+		return b
+	default:
+		b := make([]byte, 32<<10)
+		return &b
+	}
+}
+
+func giveBuffer(b *[]byte) {
+	select {
+	case spare <- b:
+	default:
+	}
 }
 
 // Go returns the files that build pkgs and their tests, every testdata folder of theirs, and the module files from dir up to
