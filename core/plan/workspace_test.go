@@ -137,3 +137,24 @@ func TestPackageIDsAreCheckedAsPackageNames(t *testing.T) {
 		}
 	}
 }
+
+func TestWithArgsQuotesAndPutsDashDashOnlyBeforeAnNpmScript(t *testing.T) {
+	args := []string{"--watch", "a b", "x=1"}
+	cases := []struct {
+		step port.Step
+		want []string
+	}{
+		{port.Step{Package: "web", Run: []string{"npm run build"}}, []string{"npm run build -- --watch 'a b' 'x=1'"}},
+		{port.Step{Package: "web", Run: []string{"pnpm run build"}}, []string{"pnpm run build --watch 'a b' 'x=1'"}},
+		{port.Step{Run: []string{"npm run build", "go test ./..."}}, []string{"npm run build --watch 'a b' 'x=1'", "go test ./... --watch 'a b' 'x=1'"}},
+	}
+	for _, tc := range cases {
+		before := slices.Clone(tc.step.Run)
+		if got := plan.WithArgs(tc.step, args).Run; !slices.Equal(got, tc.want) {
+			t.Errorf("%v: got %q, want %q", tc.step.Run, got, tc.want)
+		}
+		if !slices.Equal(tc.step.Run, before) {
+			t.Errorf("WithArgs changed the commands of its argument: %q", tc.step.Run)
+		}
+	}
+}

@@ -32,8 +32,9 @@ var gateOption = option{[]string{"gate"}, "<name>", "the gate of shinsoku.yml to
 var runCommand = command{
 	name: "run", args: "[task...]",
 	summary: "Run the check: every task, or the tasks named and the tasks they depend on.",
-	about: "A task is a step id of the configuration. A run is kept under\n" +
-		".shinsoku/runs/<name>/ with report.json and one log per step. Output of the steps is never streamed:\n" +
+	about: "A task is a step id of the configuration; shinsoku <task...> is short for shinsoku run <task...>.\n" +
+		"Arguments after -- are appended to the command of each task named, not of the tasks they need, and change its key.\n" +
+		"A run is kept under .shinsoku/runs/<name>/ with report.json and one log per step. Output of the steps is never streamed:\n" +
 		"the live lines say when each starts and ends, and `shinsoku report` shows the logs of failures.",
 	options: []option{
 		{[]string{"dry", "dry-run"}, "[=json]", "print the plan (waves, and the cache when one is configured) instead of running it"},
@@ -79,6 +80,8 @@ var commands = []command{
 	runCommand,
 	{name: "ls", summary: "List the tasks: their needs, their command, and with --packages the Go packages.", options: []option{
 		{[]string{"packages"}, "", "also list the Go packages each task covers"},
+		filterOption,
+		affectedOption,
 		gateOption,
 		{[]string{"json"}, "", "print JSON"},
 		cwdOption,
@@ -129,7 +132,7 @@ func (c command) help() string {
 	for i, o := range c.options {
 		names := make([]string, len(o.names))
 		for j, n := range o.names {
-			names[j] = "--" + n
+			names[j] = flagName(n)
 		}
 		labels[i] = strings.Join(names, ", ")
 		if o.arg != "" {
@@ -152,6 +155,13 @@ func (c command) help() string {
 	return b.String()
 }
 
+func flagName(n string) string {
+	if len(n) == 1 {
+		return "-" + n
+	}
+	return "--" + n
+}
+
 func usageText() string {
 	var b strings.Builder
 	b.WriteString("shinsoku runs the tasks of a Go project in parallel and caches their results.\n\nusage: shinsoku <command> [flags]\n\ncommands:\n")
@@ -162,7 +172,7 @@ func usageText() string {
 	for _, c := range commands {
 		fmt.Fprintf(&b, "  %-*s %s\n", width, c.name, c.summary)
 	}
-	b.WriteString("\nshinsoku <command> --help prints the flags of a command; shinsoku --version prints the version.\n\n")
+	b.WriteString("\nshinsoku <task...> [flags] [-- args] is shinsoku run <task...>.\nshinsoku <command> --help prints the flags of a command; shinsoku --version prints the version.\n\n")
 	b.WriteString("exit status: 0 passed or all cached; 1 a task failed; 2 usage or configuration error")
 	return b.String()
 }
@@ -176,13 +186,22 @@ func flagSet(c command) *flag.FlagSet {
 
 func parseArgs(c command, fs *flag.FlagSet, args []string) ([]string, error) {
 	positional, err := parseFlags(fs, args)
+	return positional, flagError(c, err)
+}
+
+func parseArgsRest(c command, fs *flag.FlagSet, args []string) (positional, rest []string, err error) {
+	positional, rest, err = parseFlagsRest(fs, args)
+	return positional, rest, flagError(c, err)
+}
+
+func flagError(c command, err error) error {
 	switch {
 	case errors.Is(err, flag.ErrHelp):
-		return nil, helpError{c}
+		return helpError{c}
 	case err != nil:
-		return nil, badUsage(fmt.Sprintf("%v (see shinsoku %s --help)", err, c.name))
+		return badUsage(fmt.Sprintf("%v (see shinsoku %s --help)", err, c.name))
 	}
-	return positional, nil
+	return nil
 }
 
 type helpError struct{ c command }

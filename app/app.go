@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -123,7 +124,7 @@ func Run(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) 
 	case "help", "-h", "--help":
 		err = helpCmd(args[1:], stdout)
 	default:
-		err = badUsage(fmt.Sprintf("unknown command %q", args[0]))
+		err = shorthandCmd(ctx, env, args, stdout, stderr)
 	}
 	var h helpError
 	if errors.As(err, &h) {
@@ -147,11 +148,27 @@ func helpCmd(args []string, stdout io.Writer) error {
 
 var errFailed = errors.New("failed")
 
-type usageError struct{ msg string }
+type usageError struct {
+	msg  string
+	task string
+}
 
 func (e usageError) Error() string { return e.msg }
 
-func badUsage(msg string) error { return usageError{msg} }
+func badUsage(msg string) error { return usageError{msg: msg} }
+
+func shorthandCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) error {
+	err := runCmd(ctx, env, args, stdout, stderr)
+	var u usageError
+	if errors.As(err, &u) && u.task == args[0] {
+		names := make([]string, len(commands))
+		for i, c := range commands {
+			names[i] = c.name
+		}
+		return badUsage(fmt.Sprintf("%q is not a command (%s), and %s", u.task, strings.Join(names, ", "), u.msg))
+	}
+	return err
+}
 
 func exitCode(err error, stderr io.Writer) int {
 	var u usageError
@@ -168,6 +185,23 @@ func exitCode(err error, stderr io.Writer) int {
 	default:
 		fmt.Fprintln(stderr, "shinsoku:", err)
 		return ExitUsage
+	}
+}
+
+func parseFlagsRest(fs *flag.FlagSet, args []string) (positional, rest []string, err error) {
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, nil, err
+		}
+		left := fs.Args()
+		if n := len(args) - len(left); n > 0 && args[n-1] == "--" {
+			return positional, left, nil
+		}
+		if len(left) == 0 {
+			return positional, nil, nil
+		}
+		positional = append(positional, left[0])
+		args = left[1:]
 	}
 }
 

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -16,7 +17,7 @@ import (
 	"github.com/versatile-sh/shinsoku/port"
 )
 
-var filterOption = option{[]string{"filter"}, "<selector>", "select workspace packages: name or glob (web, @acme/*), ./dir/* or {./dir}, ...name (dependents),\nname... (dependencies), ^ to leave the package itself out, [from...to] or [ref] for changed packages, ! to exclude;\nrepeat the flag to union selectors"}
+var filterOption = option{[]string{"filter", "F"}, "<selector>", "select workspace packages: name or glob (web, @acme/*), ./dir/* or {./dir}, ...name (dependents),\nname... (dependencies), ^ to leave the package itself out, [from...to] or [ref] for changed packages, ! to exclude;\nrepeat the flag to union selectors"}
 
 const rootManifest = "package.json"
 
@@ -32,6 +33,11 @@ func (f filterValue) String() string {
 func (f filterValue) Set(v string) error {
 	*f.list = append(*f.list, v)
 	return nil
+}
+
+func filterFlag(fs *flag.FlagSet, list *[]string) {
+	fs.Var(filterValue{list: list}, "filter", "")
+	fs.Var(filterValue{list: list}, "F", "")
 }
 
 type changedFiles interface {

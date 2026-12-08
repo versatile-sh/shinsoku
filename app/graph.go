@@ -62,7 +62,7 @@ func graphCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	name := fs.String("gate", "", "")
 	cwd := fs.String("cwd", "", "")
 	var filters []string
-	fs.Var(filterValue{list: &filters}, "filter", "")
+	filterFlag(fs, &filters)
 	tasks, err := parseArgs(graphCommand, fs, args)
 	if err != nil {
 		return err
