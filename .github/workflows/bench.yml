@@ -6,6 +6,11 @@ on:
       runs:
         description: Interleaved measured runs per case
         default: "21"
+      suite:
+        description: perf (timings), scenarios (stale-pass parity) or all
+        type: choice
+        options: [perf, scenarios, all]
+        default: perf
   schedule:
     - cron: "17 5 * * 1"
   pull_request:
@@ -22,6 +27,7 @@ concurrency:
 
 jobs:
   bench:
+    if: inputs.suite != 'scenarios'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -57,3 +63,32 @@ jobs:
           path: |
             ${{ runner.temp }}/bench.json
             ${{ runner.temp }}/bench.tsv
+
+  scenarios:
+    if: inputs.suite == 'scenarios' || inputs.suite == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Build shinsoku
+        run: go build -o "$RUNNER_TEMP/bin/shinsoku" ./cmd/shinsoku
+      - name: Install turbo 2.11.14
+        run: |
+          npm install --prefix "$RUNNER_TEMP/turbo" --no-fund --no-audit turbo@2.11.14
+          echo "TURBO_BIN=$RUNNER_TEMP/turbo/node_modules/@turbo/linux-64/bin/turbo" >> "$GITHUB_ENV"
+      - name: Scenarios
+        run: |
+          python3 -I tools/bench/scenarios.py --shinsoku "$RUNNER_TEMP/bin/shinsoku" --turbo "$TURBO_BIN" --work "$RUNNER_TEMP/scenarios" --out "$RUNNER_TEMP/scenarios.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scenarios
+          path: ${{ runner.temp }}/scenarios.json
