@@ -56,7 +56,7 @@ func Uncacheable(g port.Gate, step port.Step, sourced bool, keyed map[string]Key
 	return ""
 }
 
-// Use is the decision for one keyed step or shard and why. A trusted hit of a step that declares no inputs is used only on
+// Use is the decision for one keyed step and why. A trusted hit of a step that declares no inputs is used only on
 // the tree its entry was stored from, since the step may read any file of it; on any other tree it runs and is checked.
 func Use(k Keyed, m Mode) (decision, why string) {
 	switch {

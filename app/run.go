@@ -182,9 +182,6 @@ func knownTask(g port.Gate, cfg port.Config, task string) error {
 	if slices.ContainsFunc(g.Steps, func(s port.Step) bool { return s.ID == task }) {
 		return nil
 	}
-	if base, _, ok := strings.Cut(task, "#"); ok {
-		return badUsage(fmt.Sprintf("%q is a shard of %s; name the task %s, its shards belong to it", task, base, base))
-	}
 	if slices.ContainsFunc(cfg.Gates, func(other port.Gate) bool { return other.Name == task }) {
 		return badUsage(fmt.Sprintf("%q is a gate, not a task of gate %s (fix: --gate %s)", task, g.Name, task))
 	}

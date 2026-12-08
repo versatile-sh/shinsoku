@@ -52,7 +52,7 @@ func TestTasksNamedRunWithTheirNeedsAndOnlyDropsThem(t *testing.T) {
 		t.Fatalf("only: %d %v", only.code, ids)
 	}
 	for args, want := range map[string]string{
-		"run unit#01": `"unit#01" is a shard of unit`,
+		"run unit#01": `no task "unit#01" in gate check`,
 		"run nope":    `no task "nope" in gate check`,
 		"run check":   `"check" is a gate, not a task`,
 	} {

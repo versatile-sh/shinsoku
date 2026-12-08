@@ -166,6 +166,8 @@ gates:
 
 `inputs` are globs of files the task reads, relative to the project. `outputs` are globs of files it writes; `outputs: []` says it writes none. `dir`, `env`, `timeout`, `locks` and `isolate: worktree` are per task. A gate may set `env`, `always` (globs that reach every task), `tools` (commands whose output is part of every key) and `cache`.
 
+The tree hash that keys the cache leaves out the `.vtc/` and `.shinsoku/` folders, so the records of a run never change a key.
+
 `shinsoku.json` uses `tasks`, `command` and `dependsOn` in the shape of `turbo.json`. `go` is `{packages, flags}` on a task.
 
 <a id="the-result-cache"></a>

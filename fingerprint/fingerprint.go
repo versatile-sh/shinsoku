@@ -284,7 +284,6 @@ var Volatile = []string{
 	"DBUS_SESSION_BUS_ADDRESS", "XDG_SESSION_*", "XDG_VTNR", "XDG_SEAT", "TMUX", "TMUX_PANE", "STY", "LS_COLORS", "LSCOLORS",
 	"HISTFILE", "HISTSIZE", "HISTFILESIZE", "HISTCONTROL", "PS1", "PS2", "PS4", "PROMPT_COMMAND", "MAIL", "VTE_VERSION",
 	"KITTY_*", "ALACRITTY_*", "ITERM_*", "WEZTERM_*", "KONSOLE_*", "GNOME_TERMINAL_*", "TERMINAL_EMULATOR",
-	"SHINSOKU_CACHE_*",
 }
 
 // Inherited returns the variables of environ that are not in env (the step sets those), Volatile or ignore, as KEY=VALUE.

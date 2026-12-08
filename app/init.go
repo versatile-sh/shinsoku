@@ -57,7 +57,7 @@ func initCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writ
 	if err := ignoreStateDir(env.Dir); err != nil {
 		return err
 	}
-	fmt.Fprintln(stdout, "next: shinsoku run --dry, then shinsoku run --serial --label reference, then shinsoku run, then shinsoku compare")
+	fmt.Fprintln(stdout, "next: shinsoku run --dry, then shinsoku run")
 	return nil
 }
 

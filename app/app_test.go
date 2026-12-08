@@ -201,3 +201,29 @@ func TestReportsAreKeptPerRun(t *testing.T) {
 		}
 	}
 }
+
+func TestInitHintNamesOnlyCommandsAndFlagsThatExist(t *testing.T) {
+	dir := t.TempDir()
+	env := newEnv(t, dir)
+	env.Registry.Sources["fake"] = fakeSource{}
+	r := cli(t, env, "init", "--from", "fake:ci")
+	_, hint, ok := strings.Cut(r.stdout, "next: ")
+	if !ok {
+		t.Fatalf("init printed no next: hint\n%s", r.stdout)
+	}
+	for _, step := range strings.Split(strings.TrimSpace(hint), ", then ") {
+		words := strings.Fields(step)
+		if len(words) < 2 || words[0] != "shinsoku" {
+			t.Fatalf("hint step %q does not start with shinsoku <command>", step)
+		}
+		help := cli(t, env, words[1], "--help")
+		if help.code != app.ExitOK {
+			t.Fatalf("hint names %q, which is not a command: %d %s", words[1], help.code, help.stderr)
+		}
+		for _, w := range words[2:] {
+			if strings.HasPrefix(w, "--") && !strings.Contains(help.stdout, w) {
+				t.Fatalf("hint names the flag %s, which %s does not have", w, words[1])
+			}
+		}
+	}
+}

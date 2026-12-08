@@ -243,7 +243,7 @@ func newHarness(t *testing.T, hook func(tui.Event)) *harness {
 	h := &harness{console: &fakeConsole{w: 80, h: 24}, out: &syncBuffer{}, keys: keys, tick: make(chan time.Time), cancels: make(chan struct{}, 4), done: make(chan error, 1), logDir: t.TempDir()}
 	h.p = New(Config{
 		In: in, Out: h.out, Console: h.console, Now: func() time.Time { return t0.Add(time.Duration(clock.Add(1)) * 100 * time.Millisecond) }, Tick: h.tick,
-		Cancel: func() { h.cancels <- struct{}{} }, Steps: []tui.Planned{{ID: "lint"}, {ID: "test", Split: true}},
+		Cancel: func() { h.cancels <- struct{}{} }, Steps: []tui.Planned{{ID: "lint"}, {ID: "test"}},
 		LogPath: func(id string) string { return filepath.Join(h.logDir, id+".log") },
 	})
 	h.p.hook = hook
