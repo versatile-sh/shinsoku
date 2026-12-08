@@ -489,7 +489,7 @@ func (rc *resultCache) printMiss(id string, pt *part, reason string, differ []st
 	_, _ = io.WriteString(rc.live, b.String())
 }
 
-func (rc *resultCache) commit(ctx context.Context, report *schema.Report) error {
+func (rc *resultCache) commit(report *schema.Report, end gitState) error {
 	if rc == nil {
 		return nil
 	}
@@ -499,7 +499,7 @@ func (rc *resultCache) commit(ctx context.Context, report *schema.Report) error 
 	if rc.spec.mode.Read {
 		report.Cache.Mode = schema.CacheReadWrite
 	}
-	now, ok := rc.env.Registry.Repo.Head(ctx, rc.env.Dir)
+	now, ok := end.git, end.ok
 	switch {
 	case rc.start == nil || rc.start.Tree == "" || !ok || now.Tree == "":
 		report.Cache.NotStored = "the run has no git tree hash, so nothing proves what it ran on"
