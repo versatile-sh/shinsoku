@@ -206,7 +206,7 @@ A task can be cached when it has `inputs:` or `go:`, and a workspace task with n
 
 `cache: {agreements: N}` means a hit is used only after N agreeing runs in a row. Until then the command still runs and the result is checked. `--force` writes a new result and does not read one. A failed command is not stored. The ledger is `.shinsoku/cache/ledger.jsonl`. Entries live in the user cache directory, one folder per project directory, so two worktrees never share unless they are asked to.
 
-`--cache=local:rw` is the default. `local` takes `rw`, `r` (reads a hit, stores nothing and deletes nothing, and runs no eviction), `w` (stores, never reads) or nothing; `--cache=` turns the cache off. `remote` is accepted and ignored with a note, since no remote cache exists. A value that is not of this form exits 2. A read-only run still adds its checks to the ledger, so a project can earn trust from a cache it only reads; an entry is only ever read under its own key. `--cache-dir <dir>` (or `cacheDir` in `shinsoku.json`, relative to the project) keeps the entries in `<dir>`: runs, here or in other worktrees, that name the same directory share its entries. `cache status` and `cache clear` take the same flag. In `shinsoku.json`, `cacheMaxAge` (`12h`, `7d`, `2w`) and `cacheMaxSize` (`512mb`, `10gb`) evict entries after a run that stored one: the entries older than the age go, then the oldest until the total fits in the size; the entries that run just stored always stay. They need `cache`.
+`--cache=local:rw` is the default. `local` takes `rw`, `r` (reads a hit, stores nothing and deletes nothing, and runs no eviction), `w` (stores, never reads) or nothing; `--cache=` turns the cache off. `remote` takes the same values and needs a remote cache (see "Remote cache"); without an address it is ignored with a warning. A value that is not of this form exits 2. A read-only run still adds its checks to the ledger, so a project can earn trust from a cache it only reads; an entry is only ever read under its own key. `--cache-dir <dir>` (or `cacheDir` in `shinsoku.json`, relative to the project) keeps the entries in `<dir>`: runs, here or in other worktrees, that name the same directory share its entries. `cache status` and `cache clear` take the same flag. In `shinsoku.json`, `cacheMaxAge` (`12h`, `7d`, `2w`) and `cacheMaxSize` (`512mb`, `10gb`) evict entries after a run that stored one: the entries older than the age go, then the oldest until the total fits in the size; the entries that run just stored always stay. They need `cache`.
 
 Every inherited variable that is not terminal or session noise goes into the key, so a changed variable misses the cache. In `shinsoku.json`, `env` is either a map of values a task gets or a list of names that declares variables, with `*` wildcards and `!` exclusions (`["NEXT_PUBLIC_*", "!NEXT_PUBLIC_DEBUG"]`); `globalEnv` does the same for every task. `passThroughEnv` and `globalPassThroughEnv` name variables a task sees but the key never hashes, so changing them still hits. `--env-mode strict` (or `"envMode": "strict"` in the file) gives a task only `PATH`, `SHELL`, `SYSTEMROOT`, the variables it sets and the declared and passed-through ones, and hashes only the declared ones: an undeclared variable cannot change the result, so it cannot miss. In strict mode a task whose directory has a `package.json` depending on a known framework also declares that framework's public prefixes (`NEXT_PUBLIC_*`, `VITE_*`, `NUXT_*`, `REACT_APP_*` and the like). The default `loose` mode keeps every variable visible and hashed, so a changed undeclared variable misses where a runner that hashes only declared variables serves the old pass. The price is a lower hit rate on machines whose environment differs from run to run; strict mode, or `cache.ignore-env`, is the opt-out. A task's `env` is a map or a list, not both.
 
@@ -250,6 +250,29 @@ A stored entry keeps the end of the log of the run that made it (up to 4 MiB) an
 `shinsoku.json` reads the task fields Turborepo uses (`command`, `dependsOn`, `inputs`, `outputs`, `env`, `cache`) and adds `go`.
 
 <a id="filter"></a>
+
+### Remote cache
+
+`--cache=local:rw,remote:rw` (or `remote:r`, `remote:w`) shares results through a server that speaks the Turborepo remote cache HTTP API: `GET`, `HEAD` and `PUT` on `/v8/artifacts/<hash>`, `teamId` or `slug` in the query, a Bearer token, `x-artifact-duration` and, with signing, `x-artifact-tag`.
+
+| Setting | Flag | Environment (first set wins) |
+|---|---|---|
+| Server address | `--api <url>` | `SHINSOKU_API`, `TURBO_API` |
+| Token | `--token <token>` | `SHINSOKU_TOKEN`, `TURBO_TOKEN` |
+| Team | `--team <id or slug>` (`team_...` is sent as `teamId`, anything else as `slug`) | `SHINSOKU_TEAM`, `TURBO_TEAM` |
+| Signing | `--signature`, key from the environment only | `SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY`, `TURBO_REMOTE_CACHE_SIGNATURE_KEY` |
+| Request bound | `--remote-timeout <duration>` (default 30s) | |
+
+- A local hit never waits for the network. Only a key the local cache lacks is asked of the server, and what comes back is kept locally, so the next run is a local hit. A result a run stores is uploaded with its output files and log.
+- A remote failure never fails a run: the first one prints a warning, the rest of the run uses the local cache, and the request that failed is a miss. Every request ends at the timeout. The token is never printed.
+- With `--signature` every upload is tagged with an HMAC-SHA256 of the artifact bound to its hash and team, and a download without a valid tag is a miss. Asking for signing without a key ignores the remote cache instead of running unsigned.
+- An artifact that does not unpack, whose entry is not the key asked for or whose files do not match their digests is a miss and leaves nothing in the local cache. A hit from the remote still has to earn trust like any other: it is used only after the configured agreements.
+- The remote name of a key also covers the operating system and architecture, so a Linux artifact is never served to another platform.
+- The local cache stages every remote artifact, so `local` access does not stop a remote hit or a remote-bound result from passing through it.
+
+`shinsoku cache serve --dir <path> [--addr 127.0.0.1:8080] [--token <token>]` serves the same API from a folder, for a team that wants no third-party service. It listens on `127.0.0.1` by default, and a non-loopback `--addr` is refused unless a token is set; there is no TLS, so put a proxy in front of it on a shared network; the team query is accepted and ignored, so one server is one cache.
+
+The archive is a tar inside a zstd frame, the form Turborepo reads, with the files at their project paths plus `.shinsoku/entry.json` and `.shinsoku/log`. The standard library has no zstd, so shinsoku writes stored (uncompressed) zstd blocks and reads stored blocks and gzip only. Checked against Turborepo 2.11.14 (`mise run turbo-diff`): the server takes what Turborepo writes with the real API, Turborepo restores an artifact shinsoku wrote (also signed), and shinsoku reads the artifact Turborepo wrote as a miss, since Turborepo compresses its blocks. The two tools use different task hashes, so they do not hit each other's results by themselves.
 
 ### Filtering packages
 

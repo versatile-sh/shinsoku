@@ -6,19 +6,19 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/versatile-sh/shinsoku/artifact"
+	"github.com/versatile-sh/shinsoku/cache/remote"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/schema"
 )
 
-const logBlob = "log"
+const logBlob = remote.LogBlob
 
 const logKeep = 4 << 20
 
-func blobName(i int) string { return "f" + strconv.Itoa(i) }
+func blobName(i int) string { return remote.BlobName(i) }
 
 func (rc *resultCache) artifacts() (port.Artifacts, bool) {
 	a, ok := rc.store.(port.Artifacts)
