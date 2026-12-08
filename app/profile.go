@@ -156,12 +156,9 @@ func ms(d time.Duration) string {
 
 func (p *profiler) write(dir, name string, r schema.Report, anon bool) (string, error) {
 	pr := p.collect(r, anon)
-	base := strings.TrimSuffix(name, ".json")
-	if base == "" {
-		base = filepath.Join(stateDir, "profiles", "profile-"+p.origin.UTC().Format("20060102T150405Z"))
-	}
+	base := cmp.Or(strings.TrimSuffix(name, ".json"), "profile-"+p.origin.UTC().Format("20060102T150405Z"))
 	if !filepath.IsAbs(base) {
-		base = filepath.Join(dir, base)
+		base = filepath.Join(dir, stateDir, "profiles", base)
 	}
 	if err := os.MkdirAll(filepath.Dir(base), 0o750); err != nil {
 		return "", err

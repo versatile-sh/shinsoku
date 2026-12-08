@@ -106,7 +106,7 @@ shinsoku <command> [flags]
 | `query packages\|tasks\|affected` | The workspace packages, the tasks, or what a change affects and why, as a table or stable JSON. See [Query](#query). |
 | `cache status` | How many entries each task has, and the agreement streak. |
 | `cache clear [--task id]` | Deletes cached results of one task, or of every task. |
-| `graph [--packages]` | The task graph as DOT, Mermaid or JSON. `--packages` adds Go packages and their imports. |
+| `graph [--packages]` | The task graph as DOT, Mermaid, JSON, SVG or a self-contained HTML page (`--format`). `--packages` adds Go packages and their imports. |
 | `boundaries [--filter s] [--json]` | Checks imports that leave their package, undeclared dependencies and tag rules. See [Boundaries](#boundaries). |
 | `watch [task...] [--by package\|inputs]` | Reruns the tasks a file change reaches, until Ctrl-C. |
 | `prune <package pattern...>`, `prune <workspace package...>` | A copy of the repository with only what those Go packages need, or a JS workspace cut down to those packages with a pruned lockfile: [Pruning a JS workspace](#prune-js). |
@@ -123,15 +123,17 @@ shinsoku <command> [flags]
 | `--affected` | Run the tasks of the packages with changes and of the packages that depend on them. See [Affected packages](#affected). |
 | `--filter <selector>`, `-F` | Run the tasks of the workspace packages the selector chooses. Repeat it to union selectors. See [Filtering packages](#filter). |
 | `--dry`, `--dry-run`, `--dry=json` | Print the waves and the cache plan. Nothing runs and nothing is written. |
-| `--graph[=file]` | Print the task graph instead of running. |
+| `--graph[=file]` | Print the task graph instead of running: DOT on stdout, or a file ending in `.dot`, `.mmd` or `.mermaid`, `.json`, `.svg` (drawn without Graphviz) or `.html` (one page that fetches nothing). |
 | `--force` | Run every task and write the cache. Do not read it. |
 | `--no-cache` | Neither read nor write the cache. |
 | `--concurrency`, `--jobs` | How many tasks run at once. A percentage is of the machine's CPUs (`50%`). |
 | `--continue`, `--fail-fast` | Keep going after a failure, or stop. `--continue` is the default. |
-| `--output-logs full\|errors-only\|none` | Which live lines to print. |
+| `--output-logs full\|hash-only\|new-only\|errors-only\|none` | What each task shows: its output (a hit replays the cached log) and its start and end lines; only its key; only tasks that ran; only failed tasks; nothing. |
+| `--log-order stream\|grouped\|auto` | Print each task output line as it comes, or a task's output together when it ends. `auto` (default) is `grouped` when `CI` is set, else `stream`; `TURBO_LOG_ORDER` sets it when the flag is absent. |
+| `--log-prefix task\|none\|auto` | Put `<package>:<task>: ` (or `<step>: `) before each output line, or not. `auto` is `task`. |
 | `--summarize` | Point at the run directory at the end. |
-| `--profile[=name]`, `--anon-profile[=name]` | Write `<name>.json`, a Chrome trace with one event per task and phase: hash, cache read, execute, cache write; and `<name>.md`, the same times as a table. Without a name they go to `.shinsoku/profiles/profile-<UTC time>`, which git ignores, so a profiled run leaves the tree clean and the next run hits the cache. Neither file holds paths, commands or variables; `--anon-profile` also replaces task names with `task-1`, `task-2`. Off, it costs nothing. |
-| `--ui tui\|stream` | An interactive view, or one line per start and end. |
+| `--profile[=name]`, `--anon-profile[=name]` | Write `<name>.json`, a Chrome trace with one event per task and phase: hash, cache read, execute, cache write; and `<name>.md`, the same times as a table. A relative name (default `profile-<UTC time>`) is kept under `.shinsoku/profiles/`, which git ignores and no input hashes, so a profiled run leaves the tree clean and the next run hits the cache; a name that climbs out of it is refused, an absolute path is used as given, and `--dry` writes nothing. Neither file holds paths, commands or variables; `--anon-profile` also replaces task names with `task-1`, `task-2`. Off, it costs nothing. |
+| `--ui tui\|stream` | An interactive view, or the task output with one line per start and end. |
 | `--gate name` | Which gate to run. The default is the first. |
 | `--label text` | A label stored on the run name. |
 | `--allow-dirty` | `isolate: worktree` may run while the tree has uncommitted changes. |
@@ -218,7 +220,7 @@ Every inherited variable that is not terminal or session noise goes into the key
 
 A stored entry keeps the end of the log of the run that made it (up to 4 MiB) and, for a task with `outputs`, a copy of every file those globs select. A hit replays that log into the task's log and puts the files back: it writes each one with its stored mode, checks its digest first, removes any file of the output set the stored set does not hold, and refuses a path outside the project or one that crosses a symlink. If a stored file is missing or does not match, nothing on disk changes and the task runs. An entry made before outputs were stored, or by a task that declares `outputs`, is never served without its files. `outputs` is a list of globs of the project (of the package folder in a workspace) and an output must be a regular file. A task is not stored when a file of its output set was there before the run and the run left it unchanged (a leftover no source produces; fix: rebuild it in the task or remove it first). Output files must be git-ignored, or the tree check refuses to store the run. A task with `isolate: worktree` and `outputs` is not cached. `outputs: []` means logs only.
 
-`--output-logs` takes `full`, `hash-only` (one `hash` line with the key per task), `new-only` (no start line for a task the cache serves), `errors-only` and `none`; a `shinsoku.json` task may set `outputLogs`, and the flag wins. The log files under `.shinsoku/runs/` always hold the replayed log.
+`--output-logs` takes `full` (the task output, a hit's replayed log, and the start and end lines), `hash-only` (one `hash` line with the key per task), `new-only` (no output and no start line for a task the cache serves), `errors-only` (the output and end line of failed tasks) and `none`; a `shinsoku.json` task may set `outputLogs`, and the flag wins. In the stream view the output reaches the terminal by following each task's log file, so a task still writes straight to its log file; `--json` and the TUI print no task output. The log files under `.shinsoku/runs/` always hold the replayed log.
 
 `shinsoku watch` reruns only the steps a change reaches, with the steps they need, in graph order. A step is reached when a changed path matches the gate `always` list (every step), its `inputs`, or a file in its Go package closure; then every step that needs a reached step is reached too. Watched tasks that share a step run as one, and every run takes a lock on the steps it runs, so a shared step never runs twice at once: a task with a persistent step runs its needs under the lock, then its persistent steps under their own lock for as long as they run. After a failed run, the next change reruns the whole task, so a red step is run and reported again until it passes. A listing error reruns every task.
 

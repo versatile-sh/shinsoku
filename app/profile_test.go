@@ -41,7 +41,7 @@ func TestProfileWritesATraceWithAnEventPerTaskAndPhase(t *testing.T) {
 	if r.code != app.ExitOK || !strings.Contains(r.stderr, "prof.json") {
 		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
 	}
-	tr := readTrace(t, filepath.Join(p.dir, "prof.json"))
+	tr := readTrace(t, filepath.Join(p.dir, ".shinsoku", "profiles", "prof.json"))
 	seen := map[string]bool{}
 	for _, e := range tr.TraceEvents {
 		if e.Ph == "X" {
@@ -56,7 +56,7 @@ func TestProfileWritesATraceWithAnEventPerTaskAndPhase(t *testing.T) {
 			t.Errorf("no %q event in %+v", phase, tr.TraceEvents)
 		}
 	}
-	md, err := os.ReadFile(filepath.Join(p.dir, "prof.md"))
+	md, err := os.ReadFile(filepath.Join(p.dir, ".shinsoku", "profiles", "prof.md"))
 	if err != nil || !strings.Contains(string(md), "| t | passed |") {
 		t.Fatalf("summary %v:\n%s", err, md)
 	}
@@ -68,7 +68,7 @@ func TestAnonProfileHoldsNoTaskNameOrPath(t *testing.T) {
 		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 	for _, name := range []string{"anon.json", "anon.md"} {
-		data, err := os.ReadFile(filepath.Join(p.dir, name))
+		data, err := os.ReadFile(filepath.Join(p.dir, ".shinsoku", "profiles", name))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -117,5 +117,34 @@ func TestADefaultProfileLeavesTheInputsAlone(t *testing.T) {
 	}
 	if planKeys(t, p.env)["t"].Key == before {
 		t.Fatal("a new root file left the key unchanged, so this test cannot see a profile written in the project")
+	}
+}
+
+func TestANamedProfileStaysOutOfTheProjectTree(t *testing.T) {
+	p := envProjectWith(t)
+	if r := cli(t, p.env, "run", "--profile=src/prof"); r.code != app.ExitOK {
+		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	if _, err := os.Stat(filepath.Join(p.dir, "src", "prof.json")); !os.IsNotExist(err) {
+		t.Fatalf("a relative name landed in the hashed tree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(p.dir, ".shinsoku", "profiles", "src", "prof.json")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"../out", "a/../../out"} {
+		if r := cli(t, p.env, "run", "--profile="+name); r.code != app.ExitUsage || !strings.Contains(r.stderr, "leaves the profile folder") {
+			t.Errorf("--profile=%s: %d %s", name, r.code, r.stderr)
+		}
+	}
+}
+
+func TestProfileWithDrySaysItWritesNothing(t *testing.T) {
+	p := envProjectWith(t)
+	r := cli(t, p.env, "run", "--profile", "--dry")
+	if r.code != app.ExitOK || !strings.Contains(r.stderr, "--profile writes nothing") {
+		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	if _, err := os.Stat(filepath.Join(p.dir, ".shinsoku", "profiles")); !os.IsNotExist(err) {
+		t.Fatalf("--dry wrote a profile: %v", err)
 	}
 }

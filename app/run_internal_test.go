@@ -11,7 +11,7 @@ import (
 
 func TestRunFlagsMapToOneSpec(t *testing.T) {
 	const cpus = 8
-	base := runOptions{jobs: 4, outputLogs: logsFull, executor: "local", cache: "local:rw", sources: cache.DefaultSources}
+	base := runOptions{jobs: 4, outputLogs: logsFull, executor: "local", cache: "local:rw", sources: cache.DefaultSources, logPrefix: prefixAuto}
 	with := func(edit func(*runOptions)) runOptions {
 		o := base
 		edit(&o)
@@ -49,6 +49,8 @@ func TestRunFlagsMapToOneSpec(t *testing.T) {
 		"profile":             {[]string{"--profile"}, with(func(o *runOptions) { o.profile = true })},
 		"profile name":        {[]string{"--profile=p"}, with(func(o *runOptions) { o.profile, o.profName = true, "p" })},
 		"anon-profile":        {[]string{"--anon-profile=a"}, with(func(o *runOptions) { o.profile, o.anon, o.profName = true, true, "a" })},
+		"log-order":           {[]string{"--log-order=grouped"}, with(func(o *runOptions) { o.logOrder = orderGrouped })},
+		"log-prefix":          {[]string{"--log-prefix", "none"}, with(func(o *runOptions) { o.logPrefix = prefixNone })},
 		"graph":               {[]string{"--graph"}, with(func(o *runOptions) { o.graph = true })},
 		"graph file":          {[]string{"--graph=out.mmd"}, with(func(o *runOptions) { o.graph, o.graphFile = true, "out.mmd" })},
 		"ui":                  {[]string{"--ui", "stream"}, with(func(o *runOptions) { o.ui = "stream" })},
@@ -87,6 +89,8 @@ func TestRunFlagsThatCannotGoTogetherAreUsageErrors(t *testing.T) {
 		"two profiles":       {[]string{"--profile", "--anon-profile"}, "give one of them"},
 		"graph and dry":      {[]string{"--graph", "--dry"}, "use one of them"},
 		"bad ui":             {[]string{"--ui", "web"}, `--ui "web"`},
+		"bad log-order":      {[]string{"--log-order", "random"}, `--log-order "random": use stream, grouped or auto`},
+		"bad log-prefix":     {[]string{"--log-prefix=pkg"}, `--log-prefix "pkg": use task, none or auto`},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -128,6 +128,16 @@ func (rc *resultCache) plannedServed(id string) bool {
 	return rc != nil && rc.pre.decisions[id].Decision == schema.CacheServed
 }
 
+func (rc *resultCache) servedNow(id string) bool {
+	if rc == nil {
+		return false
+	}
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	pt := rc.parts[id]
+	return pt != nil && pt.served
+}
+
 func (rc *resultCache) keyOf(id string) string {
 	if rc == nil {
 		return ""
