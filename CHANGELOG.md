@@ -31,6 +31,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Changed
 
+- A run reads each input file once while it computes the cache keys, instead of once for every step that lists it: a served run of 25 steps over the same 150 inputs no longer joins, stats and keys each file 25 times.
 - `prune --filter` in a JS workspace with no `go.mod` or `go.work` at the root prunes the chosen workspace packages instead of passing their directories to the Go prune.
 - A step names the Go packages its result depends on with `go: {packages, flags}`. `run` keeps `--dry`, `--force`, `--no-cache`, `--only` and the jobs limit, and no longer takes `--filter`, `--affected`, `--base`, `--since`, `--serial`, `--cpus` or `--mem`. `plan`, `verify`, `compare` and `shadow` are not commands. The result cache still stores a passing step and serves it after the configured agreements.
 
