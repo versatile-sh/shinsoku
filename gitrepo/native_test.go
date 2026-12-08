@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -114,6 +115,9 @@ func agree(t *testing.T, dir string, wantNative bool) {
 }
 
 func TestTheInProcessReadAgreesWithGitOnACleanTree(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the in-process read runs on Linux only")
+	}
 	dir := repo(t, map[string]string{
 		"a.go": "package a\n", "sub/b.go": "package sub\n", "sub/deep/c.txt": "c\n", "run.sh": "#!/bin/sh\n",
 		".gitignore":     "*.log\n/build/\nvendor\n!keep.log\nsub/**/gen_*.go\n*.[ab]\n[._]*.s[a-w][a-z]\n",
@@ -142,6 +146,9 @@ func TestTheInProcessReadAgreesWithGitOnACleanTree(t *testing.T) {
 }
 
 func TestTheInProcessReadAgreesWithGitOnAChangedTree(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the in-process read runs on Linux only")
+	}
 	base := map[string]string{"a.go": "package a\n", "b.go": "package b\n", "c/c.go": "package c\n", "d.txt": "d\n"}
 	for name, change := range map[string]func(t *testing.T, dir string){
 		"edit": func(t *testing.T, dir string) {
@@ -269,6 +276,9 @@ func TestTheInProcessReadFallsBackOnWhatItDoesNotRead(t *testing.T) {
 }
 
 func TestTheInProcessReadAgreesWithGitOnRepositoryLayouts(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the in-process read runs on Linux only")
+	}
 	t.Run("sha256", func(t *testing.T) {
 		agree(t, repo(t, map[string]string{"a.go": "package a\n"}, "--object-format=sha256"), true)
 	})
@@ -320,6 +330,9 @@ func TestTheInProcessReadAgreesWithGitOnRepositoryLayouts(t *testing.T) {
 }
 
 func TestTheInProcessReadAgreesWithGitOnRandomTreesAndIgnoreRules(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the in-process read runs on Linux only")
+	}
 	names := []string{"a", "b", "ab", "c.go", "x", "aa.go", ".h", "b c", "go.mod", "z_test.go", "]", "1_", "a ", "A"}
 	atoms := []string{"*", "?", "**", "a", "b", "ab", ".go", "[ab]", "[!a]", "[a-c]", "x", "c", "\\a", "*a*", "a*", "[[:alpha:]]", "[]a]", "[^b]", "[[:digit:]_]", "*.go ", "\\ "}
 	seed := uint64(time.Now().UnixNano())
@@ -421,13 +434,21 @@ func TestAnEditThatKeepsTheSizeAndTheModifiedTimeChangesTheTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, _ := Repo{Now: time.Now, Environ: os.Environ()}.Head(t.Context(), dir)
-	if after.Tree == before.Tree || !after.Dirty {
-		t.Fatalf("an edited input kept the tree %s (dirty %v): a stale result could be served", after.Tree, after.Dirty)
+	if after.Tree == "" || after.Tree == before.Tree {
+		t.Fatalf("an edited input kept the tree %q (error %q): a stale result could be served", after.Tree, after.TreeError)
 	}
-	agree(t, dir, true)
+	if !after.Dirty {
+		t.Fatal("git status missed an edit that kept the size and the modified time")
+	}
+	if runtime.GOOS == "linux" {
+		agree(t, dir, true)
+	}
 }
 
 func TestAnAgedTreeReusesTheIndexBlobIdsAndStillAgreesWithGit(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the in-process read runs on Linux only")
+	}
 	isolateGit(t)
 	dir := t.TempDir()
 	putFiles(t, dir, map[string]string{"a.go": "package a\n", "b.go": "package b\n", "c/c.go": "package c\n", "d.txt": "d\n", ".gitattributes": "* text=auto\n*.go text eol=lf\n"})
