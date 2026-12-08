@@ -7,6 +7,7 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -36,6 +37,27 @@ var ignoreState = []string{":(exclude).shinsoku", ":(exclude).vtc"}
 // Head returns the short head commit ("" before the first commit), whether the tree has changes (.shinsoku and .vtc never count)
 // and the content hash of the tree, outside symlink targets included ("" when it cannot be made); ok is false outside git.
 func (r Repo) Head(ctx context.Context, dir string) (schema.Git, bool) {
+	snap, ok := probe(ctx, dir)
+	if !ok {
+		return r.headSerially(ctx, dir)
+	}
+	out := schema.Git{Head: snap.head}
+	st, err := snap.listing()
+	out.Dirty = err != nil || st.dirty
+	if err != nil {
+		out.TreeError = err.Error()
+		return out, true
+	}
+	hash, err := tree(ctx, dir, 0, st, r.now(), &snap)
+	if err != nil {
+		out.TreeError = err.Error()
+		return out, true
+	}
+	out.Tree = hash
+	return out, true
+}
+
+func (r Repo) headSerially(ctx context.Context, dir string) (schema.Git, bool) {
 	if !r.IsRepo(ctx, dir) {
 		return schema.Git{}, false
 	}
@@ -49,7 +71,7 @@ func (r Repo) Head(ctx context.Context, dir string) (schema.Git, bool) {
 		out.TreeError = err.Error()
 		return out, true
 	}
-	hash, err := tree(ctx, dir, 0, st, r.now())
+	hash, err := tree(ctx, dir, 0, st, r.now(), nil)
 	if err != nil {
 		out.TreeError = err.Error()
 		return out, true
@@ -75,9 +97,16 @@ type listing struct {
 	ignored   []string
 }
 
-func status(ctx context.Context, dir string, exclude ...string) (listing, error) {
+func statusCmd(ctx context.Context, dir string, exclude ...string) *exec.Cmd {
 	args := append([]string{"status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=matching", "--no-renames", "--", ":/"}, exclude...)
-	out, err := neutralGit(ctx, dir, args...).Output()
+	return neutralGit(ctx, dir, args...)
+}
+
+func status(ctx context.Context, dir string, exclude ...string) (listing, error) {
+	return parseStatus(statusCmd(ctx, dir, exclude...).Output())
+}
+
+func parseStatus(out []byte, err error) (listing, error) {
 	if err != nil {
 		return listing{}, fmt.Errorf("git status: %w", err)
 	}
@@ -133,15 +162,24 @@ func (r Repo) now() time.Time {
 	return r.Now()
 }
 
-func tree(ctx context.Context, dir string, depth int, st listing, since time.Time) (string, error) {
+func tree(ctx context.Context, dir string, depth int, st listing, since time.Time, snap *snapshot) (string, error) {
 	if depth > nestedDepth {
 		return "", fmt.Errorf("repositories nested deeper than %d", nestedDepth)
 	}
-	top, prefix, f, err := layout(ctx, dir)
+	var (
+		top, prefix string
+		f           format
+		err         error
+	)
+	if snap != nil {
+		top, prefix, f, err = snap.layout()
+	} else {
+		top, prefix, f, err = layout(ctx, dir)
+	}
 	if err != nil {
 		return "", err
 	}
-	entries, ignored, nested, links, err := walk(ctx, top, prefix, f, st)
+	entries, ignored, nested, links, err := walk(ctx, top, prefix, f, st, snap)
 	if err != nil {
 		return "", err
 	}
@@ -182,8 +220,13 @@ func layout(ctx context.Context, dir string) (top, prefix string, f format, err 
 		return "", "", format{}, fmt.Errorf("git rev-parse: %w", err)
 	}
 	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+	sparse, _ := exec.CommandContext(ctx, "git", "-C", dir, "config", "--bool", "core.sparseCheckout").Output()
+	return checkedLayout(lines, string(sparse))
+}
+
+func checkedLayout(lines []string, sparse string) (top, prefix string, f format, err error) {
 	if len(lines) < 2 {
-		return "", "", format{}, fmt.Errorf("git rev-parse printed %q", out)
+		return "", "", format{}, fmt.Errorf("git rev-parse printed %q", strings.Join(lines, "\n"))
 	}
 	f, ok := formats[lines[1]]
 	if !ok {
@@ -192,8 +235,7 @@ func layout(ctx context.Context, dir string) (top, prefix string, f format, err 
 	if len(lines) > 2 {
 		prefix = lines[2]
 	}
-	sparse, _ := exec.CommandContext(ctx, "git", "-C", dir, "config", "--bool", "core.sparseCheckout").Output()
-	if strings.TrimSpace(string(sparse)) == "true" {
+	if strings.TrimSpace(sparse) == "true" {
 		return "", "", format{}, fmt.Errorf("%s is a sparse checkout, whose files outside the cone are not on disk, so its tree cannot be proved", lines[0])
 	}
 	return lines[0], prefix, f, nil
@@ -209,8 +251,16 @@ func skippedState(p, prefix string) bool {
 	return false
 }
 
-func walk(ctx context.Context, top, prefix string, f format, st listing) (entries, ignored []entry, nested, links []string, err error) {
-	paths, gitlinks, err := listed(ctx, top)
+func walk(ctx context.Context, top, prefix string, f format, st listing, snap *snapshot) (entries, ignored []entry, nested, links []string, err error) {
+	var (
+		paths    []string
+		gitlinks map[string]string
+	)
+	if snap != nil {
+		paths, gitlinks, err = parseStaged(snap.staged.out, snap.staged.err)
+	} else {
+		paths, gitlinks, err = listed(ctx, top)
+	}
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -293,8 +343,15 @@ func isTop(ctx context.Context, dir string) bool {
 	return err == nil && filepath.Clean(strings.TrimSpace(string(out))) == filepath.Clean(dir)
 }
 
+func stagedCmd(ctx context.Context, dir string) *exec.Cmd {
+	return neutralGit(ctx, dir, "ls-files", "-z", "--stage", "--full-name", "--", ":/")
+}
+
 func listed(ctx context.Context, top string) ([]string, map[string]string, error) {
-	staged, err := neutralGit(ctx, top, "ls-files", "-z", "--stage", "--full-name", "--", ":/").Output()
+	return parseStaged(stagedCmd(ctx, top).Output())
+}
+
+func parseStaged(staged []byte, err error) ([]string, map[string]string, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("git ls-files --stage: %w", err)
 	}
@@ -490,7 +547,7 @@ func nestedTree(ctx context.Context, p string, depth int, since time.Time) (stri
 	if err != nil {
 		return "", err
 	}
-	return tree(ctx, p, depth+1, st, since)
+	return tree(ctx, p, depth+1, st, since, nil)
 }
 
 // AddWorktree checks HEAD of the repository at dir out into a new detached worktree at path.
@@ -524,4 +581,61 @@ func (Repo) Prefix(ctx context.Context, dir string) (string, error) {
 		return "", fmt.Errorf("git rev-parse --show-prefix: %w", err)
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+type output struct {
+	out []byte
+	err error
+}
+
+type snapshot struct {
+	head   string
+	lines  []string
+	sparse string
+	status output
+	staged output
+}
+
+func (s snapshot) layout() (top, prefix string, f format, err error) {
+	return checkedLayout(s.lines, s.sparse)
+}
+
+func (s snapshot) listing() (listing, error) {
+	return parseStatus(s.status.out, s.status.err)
+}
+
+func probe(ctx context.Context, dir string) (snapshot, bool) {
+	var (
+		wg                sync.WaitGroup
+		snap              snapshot
+		layoutOut, sparse output
+	)
+	rev := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--is-inside-work-tree", "--path-format=absolute", "--show-toplevel", "--show-object-format", "--show-prefix", "--short", "HEAD")
+	cfg := exec.CommandContext(ctx, "git", "-C", dir, "config", "--bool", "core.sparseCheckout")
+	st, ls := statusCmd(ctx, dir, ignoreState...), stagedCmd(ctx, dir)
+	for _, job := range []struct {
+		cmd *exec.Cmd
+		dst *output
+	}{{rev, &layoutOut}, {cfg, &sparse}, {st, &snap.status}, {ls, &snap.staged}} {
+		wg.Go(func() {
+			out, err := job.cmd.Output()
+			*job.dst = output{out, err}
+		})
+	}
+	wg.Wait()
+	lines := strings.Split(string(layoutOut.out), "\n")
+	if len(lines) < 5 || lines[0] != "true" {
+		return snapshot{}, false
+	}
+	if layoutOut.err == nil {
+		if len(lines) != 6 || lines[5] != "" {
+			return snapshot{}, false
+		}
+		snap.head = lines[4]
+	} else if exit := new(exec.ExitError); !errors.As(layoutOut.err, &exit) || lines[4] != "" {
+		return snapshot{}, false
+	}
+	snap.lines = lines[1:4]
+	snap.sparse = string(sparse.out)
+	return snap, true
 }
