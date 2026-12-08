@@ -276,7 +276,26 @@ func splitRow(key, nameA, nameB string, pa, pb []schema.StepRun, ga, gb Group) p
 	}
 	row.Same = true
 	row.Detail = fmt.Sprintf("%s, %s vs %s, %s agree", sa, plural(len(pa), "part"), plural(len(pb), "part"), plural(len(ga.Tests), "test"))
+	for _, side := range []struct {
+		name string
+		g    Group
+	}{{nameA, ga}, {nameB, gb}} {
+		if c := cached(side.g.Packages); len(c) > 0 {
+			row.Detail += fmt.Sprintf("; %s replayed from go's test cache in %s (%s): for them this agreement is a replay of an earlier run, not a run, so prove with -count=1", plural(len(c), "package"), side.name, names(c))
+		}
+	}
 	return row
+}
+
+func cached(results []port.TestResult) []string {
+	var out []string
+	for _, r := range results {
+		if r.Cached && !slices.Contains(out, r.Name) {
+			out = append(out, r.Name)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func whole(parts []schema.StepRun) []string {

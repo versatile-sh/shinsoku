@@ -32,7 +32,8 @@ type Runner interface {
 
 // Go lists and plans Go tests through an injected Runner.
 type Go struct {
-	run Runner
+	run     Runner
+	overlay string
 }
 
 // New returns a Go that runs the go tool through r.
@@ -93,6 +94,11 @@ type Plan struct {
 type Listing struct {
 	Packages []string
 	Tests    map[string][]string
+}
+
+// WithOverlay returns a Go that reads test files through the go -overlay file at path, relative to the listing directory.
+func (g *Go) WithOverlay(path string) *Go {
+	return &Go{run: g.run, overlay: path}
 }
 
 // ListPackages returns the import paths that go list resolves for patterns, ./... when none are given.

@@ -232,19 +232,52 @@ func (s Splitter) runner(flags string, env map[string]string) gotest.Runner {
 // Validate refuses a split step whose effective GOFLAGS, as go env reports it in the project with the step's env and
 // split by go's quoting rules, holds a flag a split cannot honour; shinsoku runs it before anything runs, in both modes.
 func (s Splitter) Validate(ctx context.Context, req port.SplitRequest) error {
+	_, err := s.goflags(ctx, req)
+	return err
+}
+
+func (s Splitter) goflags(ctx context.Context, req port.SplitRequest) (string, error) {
 	o, err := parse(req.Step)
 	if err != nil {
-		return err
+		return "", err
 	}
 	r := s.runner(o.flags, req.Step.Env)
 	if r == nil {
-		return fmt.Errorf("gotest splitter: %w: nil runner", gotest.ErrInvalidInput)
+		return "", fmt.Errorf("gotest splitter: %w: nil runner", gotest.ErrInvalidInput)
 	}
 	out, err := r.Run(ctx, req.Root, "go", "env", "GOFLAGS")
 	if err != nil {
-		return fmt.Errorf("step %q: read GOFLAGS: %w", req.Step.ID, err)
+		return "", fmt.Errorf("step %q: read GOFLAGS: %w", req.Step.ID, err)
 	}
-	return checkGOFLAGS(req.Step.ID, "the effective GOFLAGS", strings.TrimRight(string(out), "\n"), o.cutTests)
+	goflags := strings.TrimRight(string(out), "\n")
+	return goflags, checkGOFLAGS(req.Step.ID, "the effective GOFLAGS", goflags, o.cutTests)
+}
+
+func overlay(flags, goflags string) string {
+	fields, _ := splitQuoted(goflags)
+	path := lastValue(fields, "overlay")
+	if p := lastValue(strings.Fields(flags), "overlay"); p != "" {
+		path = p
+	}
+	return path
+}
+
+func lastValue(fields []string, name string) string {
+	value := ""
+	for i, f := range fields {
+		if !isFlag(f) {
+			continue
+		}
+		n, v, hasValue := flagName(f)
+		switch {
+		case n != name:
+		case hasValue:
+			value = v
+		case i+1 < len(fields):
+			value = fields[i+1]
+		}
+	}
+	return value
 }
 
 func (s Splitter) gotest(flags string, env map[string]string) (*gotest.Go, error) {
@@ -260,7 +293,8 @@ func (s Splitter) plan(ctx context.Context, req port.SplitRequest) (*gotest.Go, 
 	if err != nil {
 		return nil, gotest.Plan{}, port.SplitPlan{}, err
 	}
-	if err := s.Validate(ctx, req); err != nil {
+	goflags, err := s.goflags(ctx, req)
+	if err != nil {
 		return nil, gotest.Plan{}, port.SplitPlan{}, err
 	}
 	if o.wrapper {
@@ -270,6 +304,7 @@ func (s Splitter) plan(ctx context.Context, req port.SplitRequest) (*gotest.Go, 
 	if err != nil {
 		return nil, gotest.Plan{}, port.SplitPlan{}, err
 	}
+	g = g.WithOverlay(overlay(o.flags, goflags))
 	opts := gotest.Options{CutTests: o.cutTests,
 		Dir: filepath.Join(req.Root, req.Step.Dir), Patterns: patterns(o, req), Times: unflatten(req.Times),
 		Target: req.Step.Split.Target, Count: req.Step.Split.Shards, Flags: strings.TrimSpace("-json " + o.flags),
@@ -283,7 +318,7 @@ func (s Splitter) plan(ctx context.Context, req port.SplitRequest) (*gotest.Go, 
 	balanced, unknown := covered(pkgs, opts.Times)
 	note := ""
 	if !balanced {
-		note = "no recorded times yet, so packages are spread evenly by count; the next shinsoku run records them"
+		note = "no recorded times yet, so packages are spread evenly by count; times are recorded only from packages that really run, never from a (cached) replay, so one run with -count=1 records them all"
 		if opts.Target > 0 {
 			opts.Target, opts.Count = 0, max(1, req.Fallback)
 		}
@@ -471,6 +506,7 @@ func (Splitter) Read(results io.Reader, log io.Writer) (port.ShardResults, error
 	text := bufio.NewWriter(log)
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 0, 64<<10), 64<<20)
+	cached := map[string]bool{}
 	for sc.Scan() {
 		line := sc.Bytes()
 		var e event
@@ -481,13 +517,16 @@ func (Splitter) Read(results io.Reader, log io.Writer) (port.ShardResults, error
 		switch e.Action {
 		case "output", "build-output":
 			_, _ = text.WriteString(e.Output)
+			if f := strings.Fields(e.Output); e.Test == "" && len(f) == 3 && (f[0] == "ok" || f[0] == "FAIL") && f[2] == "(cached)" {
+				cached[f[1]] = true
+			}
 		case "pass", "fail", "skip":
 			if e.Test != "" {
 				out.Tests = append(out.Tests, port.TestResult{Name: e.Package + "." + e.Test, Result: e.Action, Package: e.Package})
 				continue
 			}
 			if e.Package != "" {
-				out.Packages = append(out.Packages, port.TestResult{Name: e.Package, Result: packageResult(e), Package: e.Package})
+				out.Packages = append(out.Packages, port.TestResult{Name: e.Package, Result: packageResult(e), Package: e.Package, Cached: cached[e.Package]})
 			}
 		}
 	}

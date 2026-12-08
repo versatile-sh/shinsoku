@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -51,8 +52,8 @@ func TestAParallelRunOfCachedReplaysComparesSameAsTheSerialRun(t *testing.T) {
 		t.Fatalf("both shards must replay the serial run's results from go's cache:\n%s", logs)
 	}
 	cmp := cli(t, env, "compare", runReport(t, serial).Name, rep.Name)
-	if cmp.code != app.ExitOK || !strings.Contains(cmp.stdout, "5 tests agree") {
-		t.Fatalf("compare: %d, want SAME with every test of the replayed packages\n%s%s", cmp.code, cmp.stdout, cmp.stderr)
+	if cmp.code != app.ExitOK || !strings.Contains(cmp.stdout, "5 tests agree") || !strings.Contains(cmp.stdout, "2 packages replayed from go's test cache in "+rep.Name+" (example.com/m/a, example.com/m/b)") {
+		t.Fatalf("compare: %d, want SAME with every test of the replayed packages, naming the replay\n%s%s", cmp.code, cmp.stdout, cmp.stderr)
 	}
 }
 
@@ -72,6 +73,31 @@ func TestASplitThatCannotPayRunsAsOneGoTestAndComparesSame(t *testing.T) {
 	}
 	cmp := cli(t, env, "compare", runReport(t, serial).Name, rep.Name)
 	if cmp.code != app.ExitOK || !strings.Contains(cmp.stdout, "5 tests agree") {
+		t.Fatalf("compare: %d\n%s%s", cmp.code, cmp.stdout, cmp.stderr)
+	}
+}
+
+func TestACutPackageUnderAnOverlayIsListedAsTheOverlayGivesIt(t *testing.T) {
+	slow := "package p\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestSlowA(t *testing.T) { time.Sleep(300 * time.Millisecond) }\nfunc %s(t *testing.T) { time.Sleep(300 * time.Millisecond) }\n"
+	dir, _ := goModule(t, map[string]string{
+		"p/a_test.go":  fmt.Sprintf(slow, "TestSlowB"),
+		"a_test.go.ov": fmt.Sprintf(slow, "TestOverlay"),
+		"ov.json":      `{"Replace":{"p/a_test.go":"a_test.go.ov"}}`,
+		"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: test\n        run: go test -overlay=ov.json -count=1 ./...\n        split: {by: gotest, target: 200ms, tests: true, min: 0s, flags: \"-overlay=ov.json -count=1\"}\n",
+	})
+	commitAll(t, dir, ".shinsoku/\n")
+	env := newEnv(t, dir, "GOTOOLCHAIN=local", "GOFLAGS=", "GOWORK=off")
+	serial := cli(t, env, "run", "--serial", "--json")
+	parallel := cli(t, env, "run", "--jobs", "4", "--json")
+	if serial.code != app.ExitOK || parallel.code != app.ExitOK {
+		t.Fatalf("serial %d, parallel %d: the listing must hold TestOverlay, which the overlay gives go test, not TestSlowB on disk\n%s%s", serial.code, parallel.code, parallel.stdout, parallel.stderr)
+	}
+	rep := runReport(t, parallel)
+	if len(rep.Steps) < 2 {
+		t.Fatalf("steps %+v: the package over the target must be cut by test", rep.Steps)
+	}
+	cmp := cli(t, env, "compare", runReport(t, serial).Name, rep.Name)
+	if cmp.code != app.ExitOK {
 		t.Fatalf("compare: %d\n%s%s", cmp.code, cmp.stdout, cmp.stderr)
 	}
 }

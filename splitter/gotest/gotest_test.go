@@ -15,22 +15,42 @@ import (
 	"time"
 
 	"github.com/versatile-sh/shinsoku/port"
+	listing "github.com/versatile-sh/shinsoku/split/gotest"
 	"github.com/versatile-sh/shinsoku/splitter/gotest"
 )
 
 type fakeRunner map[string]string
 
+type calls struct {
+	mu   sync.Mutex
+	list []string
+}
+
 type recorder struct {
 	inner gotest.CLI
-	mu    sync.Mutex
-	calls []string
+	env   map[string]string
+	log   *calls
+}
+
+func newRecorder(inner gotest.CLI) *recorder {
+	return &recorder{inner: inner, log: &calls{}}
 }
 
 func (r *recorder) Run(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
-	r.mu.Lock()
-	r.calls = append(r.calls, name+" "+strings.Join(args, " "))
-	r.mu.Unlock()
-	return r.inner.Run(ctx, dir, name, args...)
+	r.log.mu.Lock()
+	r.log.list = append(r.log.list, name+" "+strings.Join(args, " "))
+	r.log.mu.Unlock()
+	return r.inner.WithEnv(r.env).Run(ctx, dir, name, args...)
+}
+
+func (r *recorder) WithEnv(env map[string]string) listing.Runner {
+	return &recorder{inner: r.inner, env: env, log: r.log}
+}
+
+func (r *recorder) calls() []string {
+	r.log.mu.Lock()
+	defer r.log.mu.Unlock()
+	return slices.Clone(r.log.list)
 }
 
 func (f fakeRunner) Run(_ context.Context, dir, name string, args ...string) ([]byte, error) {
@@ -291,7 +311,7 @@ func TestOnlyDeclaredTopLevelTestsAreListed(t *testing.T) {
 	environ := append(os.Environ(), "GOTOOLCHAIN=local", "GOFLAGS=", "GOWORK=off")
 	s := port.Step{ID: "test", Run: []string{"go test -count=1 ./..."}, Split: &port.Split{By: gotest.Name, Target: time.Millisecond, Options: map[string][]string{"flags": {"-count=1"}, "tests": {"true"}}}}
 	times := map[string]time.Duration{"example.com/g/cut": 3 * time.Second, "example.com/g/cut TestA": time.Second, "example.com/g/cut TestB": time.Second, "example.com/g/cut TestC": time.Second}
-	r := &recorder{inner: gotest.CLI{Environ: environ}}
+	r := newRecorder(gotest.CLI{Environ: environ})
 	p, err := gotest.Splitter{Runner: r}.Plan(t.Context(), port.SplitRequest{Step: s, Root: dir, Times: times})
 	if err != nil {
 		t.Fatal(err)
@@ -299,8 +319,8 @@ func TestOnlyDeclaredTopLevelTestsAreListed(t *testing.T) {
 	if got := p.Units.Parts["example.com/g/cut"]; !slices.Equal(got, []string{"TestA", "TestB", "TestC", "TestE", "FuzzD", "Example"}) {
 		t.Fatalf("listed %q, want the declared tests, fuzz targets and examples with output: words TestMain or init print are not tests", got)
 	}
-	if strings.Contains(p.Note, "go test -list") || slices.ContainsFunc(r.calls, func(c string) bool { return strings.HasPrefix(c, "go test") }) {
-		t.Fatalf("note %q, calls %q: the test files parse, so planning builds and runs no test binary", p.Note, r.calls)
+	if strings.Contains(p.Note, "go test -list") || slices.ContainsFunc(r.calls(), func(c string) bool { return strings.HasPrefix(c, "go test") }) {
+		t.Fatalf("note %q, calls %q: the test files parse, so planning builds and runs no test binary", p.Note, r.calls())
 	}
 }
 
@@ -868,5 +888,50 @@ func TestMinMustBeADuration(t *testing.T) {
 		if _, err := (gotest.Splitter{}).Whole(s); !errors.Is(err, port.ErrInvalid) || !strings.Contains(err.Error(), "min that is not a duration") {
 			t.Fatalf("min %q: err %v", v, err)
 		}
+	}
+}
+
+func TestTestFilesAreReadThroughTheOverlay(t *testing.T) {
+	files := map[string]string{
+		"go.mod":         "module example.com/o\n\ngo 1.21\n",
+		"p/a_test.go":    "package p\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {}\nfunc TestB(t *testing.T) {}\n",
+		"p/gone_test.go": "package p\n\nimport \"testing\"\n\nfunc TestGone(t *testing.T) {}\n",
+		"ov/a.txt":       "package p\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {}\nfunc TestOverlay(t *testing.T) {}\n",
+		"ov/new.txt":     "package p\n\nimport \"testing\"\n\nfunc TestAdded(t *testing.T) {}\n",
+		"ov.json":        `{"Replace":{"p/a_test.go":"ov/a.txt","p/gone_test.go":"","p/new_test.go":"ov/new.txt"}}`,
+	}
+	times := map[string]time.Duration{"example.com/o/p": 3 * time.Second, "example.com/o/p TestA": time.Second, "example.com/o/p TestB": time.Second, "example.com/o/p TestGone": time.Second}
+	for name, c := range map[string]struct{ flags, goflags string }{
+		"in flags":            {flags: "-count=1 -overlay=ov.json"},
+		"in the step GOFLAGS": {flags: "-count=1", goflags: "-overlay=ov.json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for f, content := range files {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, f)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, f), []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s := port.Step{ID: "test", Run: []string{"go test " + c.flags + " ./..."}, Split: &port.Split{By: gotest.Name, Target: time.Millisecond,
+				Options: map[string][]string{"flags": {c.flags}, "tests": {"true"}, "min": {"0s"}}}}
+			if c.goflags != "" {
+				s.Env = map[string]string{"GOFLAGS": c.goflags}
+			}
+			environ := append(os.Environ(), "GOTOOLCHAIN=local", "GOFLAGS=", "GOWORK=off")
+			r := newRecorder(gotest.CLI{Environ: environ})
+			p, err := gotest.Splitter{Runner: r}.Plan(t.Context(), port.SplitRequest{Step: s, Root: dir, Times: times})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := p.Units.Parts["example.com/o/p"]; !slices.Equal(got, []string{"TestA", "TestOverlay", "TestAdded"}) {
+				t.Fatalf("listed %q, want the tests of the files the overlay gives go test, not the files on disk (note %q)", got, p.Note)
+			}
+			if slices.ContainsFunc(r.calls(), func(c string) bool { return strings.HasPrefix(c, "go test") }) {
+				t.Fatalf("calls %q: the overlay is read, not run", r.calls())
+			}
+		})
 	}
 }

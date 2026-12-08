@@ -8,6 +8,7 @@ import (
 	"go/doc"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"strings"
 	"unicode"
@@ -29,10 +30,26 @@ func (g *Go) declared(ctx context.Context, dir, pkg string) ([]string, error) {
 	if err := json.Unmarshal(out, &files); err != nil {
 		return nil, fmt.Errorf("go list the test files of %s: %w", pkg, err)
 	}
+	replace, err := g.replaced(dir)
+	if err != nil {
+		return nil, err
+	}
 	var tests, fuzz, examples []string
 	fset := token.NewFileSet()
 	for _, name := range append(files.TestGoFiles, files.XTestGoFiles...) {
-		f, err := parser.ParseFile(fset, filepath.Join(files.Dir, name), nil, parser.ParseComments|parser.SkipObjectResolution)
+		path := filepath.Join(files.Dir, name)
+		var src any
+		if to, ok := replace[path]; ok {
+			if to == "" {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Clean(to))
+			if err != nil {
+				return nil, fmt.Errorf("read the overlay of %s: %w", name, err)
+			}
+			src = data
+		}
+		f, err := parser.ParseFile(fset, path, src, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
 			return nil, fmt.Errorf("parse %s: %w", name, err)
 		}
@@ -55,6 +72,39 @@ func (g *Go) declared(ctx context.Context, dir, pkg string) ([]string, error) {
 		}
 	}
 	return dedupe(tests, fuzz, examples), nil
+}
+
+type overlayFile struct {
+	Replace map[string]string
+}
+
+func (g *Go) replaced(dir string) (map[string]string, error) {
+	if g.overlay == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(within(dir, g.overlay))
+	if err != nil {
+		return nil, fmt.Errorf("read the -overlay file: %w", err)
+	}
+	var ov overlayFile
+	if err := json.Unmarshal(data, &ov); err != nil {
+		return nil, fmt.Errorf("parse the -overlay file %s: %w", g.overlay, err)
+	}
+	out := make(map[string]string, len(ov.Replace))
+	for from, to := range ov.Replace {
+		if to != "" {
+			to = within(dir, to)
+		}
+		out[within(dir, from)] = to
+	}
+	return out, nil
+}
+
+func within(dir, path string) string {
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path)
+	}
+	return filepath.Join(dir, path)
 }
 
 func dedupe(lists ...[]string) []string {

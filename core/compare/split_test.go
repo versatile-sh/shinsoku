@@ -303,3 +303,18 @@ func TestAnUnhashableEndTreeIsADiffEvenWithAllowDifferentTree(t *testing.T) {
 		t.Fatalf("rows %+v: an end tree that could not be hashed proves nothing", c.Rows)
 	}
 }
+
+func TestASameRowNamesThePackagesReplayedFromTheCache(t *testing.T) {
+	pkgs := func(cached ...bool) []port.TestResult {
+		return []port.TestResult{{Name: "a", Result: "pass", Package: "a", Cached: cached[0]}, {Name: "b", Result: "pass", Package: "b", Cached: cached[1]}}
+	}
+	a, b := unsplit(schema.StatusPassed), sharded(schema.StatusPassed, schema.StatusPassed)
+	ran := compare.Runs(a, b, compare.Tests{A: map[string]compare.Group{"test": {Tests: all, Packages: pkgs(false, false)}}, B: map[string]compare.Group{"test": {Tests: all, Packages: pkgs(false, true)}}})
+	if r := row(t, ran); !r.Same || !strings.Contains(r.Detail, "1 package replayed from go's test cache in parallel (b)") || !strings.Contains(r.Detail, "not a run, so prove with -count=1") {
+		t.Fatalf("row %+v: a replayed package agrees, and the row says the proof for it is a replay", r)
+	}
+	plain := compare.Runs(a, b, compare.Tests{A: map[string]compare.Group{"test": {Tests: all, Packages: pkgs(false, false)}}, B: map[string]compare.Group{"test": {Tests: all, Packages: pkgs(false, false)}}})
+	if r := row(t, plain); !r.Same || strings.Contains(r.Detail, "replayed") {
+		t.Fatalf("row %+v: nothing replayed, nothing said", r)
+	}
+}
