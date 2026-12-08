@@ -28,24 +28,31 @@ type GoTask struct {
 	Flags    string
 }
 
+// TurboDefault is the inputs entry that restores a package's default files where it stands in the list.
+const TurboDefault = "$TURBO_DEFAULT$"
+
+// TurboRoot is the inputs prefix that anchors the rest of the glob at the repository root.
+const TurboRoot = "$TURBO_ROOT$/"
+
 // Step is one unit of a gate, run through sh in Dir; Script marks a task of every workspace package and Package names the package of one.
-// Outputs (when OutputsSet) are the globs of the files it makes for others, NoCache keeps it out of the cache, and Go names a Go task.
+// Outputs (when OutputsSet) are files it makes for others, NoCache skips the cache, Go names a Go task, and DefaultInputs keys the package's default files.
 type Step struct {
-	ID         string
-	Script     bool
-	Package    string
-	Run        []string
-	Dir        string
-	Env        map[string]string
-	Needs      []string
-	Locks      []string
-	Timeout    time.Duration
-	Isolate    string
-	Inputs     []string
-	Outputs    []string
-	OutputsSet bool
-	NoCache    bool
-	Go         *GoTask
+	ID            string
+	Script        bool
+	Package       string
+	Run           []string
+	Dir           string
+	Env           map[string]string
+	Needs         []string
+	Locks         []string
+	Timeout       time.Duration
+	Isolate       string
+	Inputs        []string
+	Outputs       []string
+	OutputsSet    bool
+	NoCache       bool
+	DefaultInputs bool
+	Go            *GoTask
 }
 
 // SourceOptions names the nested tasks whose commands become steps, and those whose commands do not chain.

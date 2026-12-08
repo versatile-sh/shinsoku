@@ -141,6 +141,16 @@ func TestDefinitionChangesWithTheStepAndOnlyWithIt(t *testing.T) {
 	}
 }
 
+func TestDefaultInputsChangeTheDefinitionOnlyWhenSet(t *testing.T) {
+	base := port.Step{ID: "t", Run: []string{"echo"}}
+	off := base
+	on := base
+	on.DefaultInputs = true
+	if fingerprint.Definition(base) != fingerprint.Definition(off) || fingerprint.Definition(base) == "" || fingerprint.Definition(base) == fingerprint.Definition(on) {
+		t.Fatal("default inputs must stay out of the definition until the step uses them")
+	}
+}
+
 func TestAMemoReadsEachFileOnceForEveryStepOfARun(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, map[string]string{"src/a.go": "a", "src/b.go": "b"})

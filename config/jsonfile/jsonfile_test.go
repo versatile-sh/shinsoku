@@ -140,7 +140,7 @@ func TestParseRefusesWhatHasNoMeaningHere(t *testing.T) {
 		"both envs":             {`{"globalEnv": {}, "env": {}, "tasks": {"t": {"command": "y"}}}`, "both globalEnv and env are set"},
 		"unknown top key":       {`{"watch": "tui", "tasks": {"t": {"command": "y"}}}`, `unknown key "watch" in the file`},
 		"unknown task key":      {`{"tasks": {"t": {"command": "y", "persistent": true}}}`, `unknown key "persistent" in task "t"`},
-		"turbo default marker":  {`{"tasks": {"t": {"command": "y", "inputs": ["$TURBO_DEFAULT$"]}}}`, "$TURBO_ marker"},
+		"unknown turbo token":   {`{"tasks": {"t": {"command": "y", "inputs": ["$TURBO_NOPE$"]}}}`, "unknown $TURBO_ token"},
 		"no tasks":              {`{}`, "no tasks"},
 		"empty command":         {`{"tasks": {"t": {"command": []}}}`, "has nothing to run"},
 		"unknown go key":        {`{"tasks": {"t": {"command": "y", "go": {"shards": 2}}}}`, `unknown key "shards" in task "t" go`},
