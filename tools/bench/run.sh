@@ -4,13 +4,14 @@ set -uo pipefail
 D=$1 SHK=$2 TURBO=$3 N=$4 OUT=$5
 export GOMAXPROCS=4 TURBO_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1
 : > "$OUT"
+mkdir -p "$D/state"
 
 declare -A SHKTASKS=([echo]="" [cobra]="" [js]="build lint test")
 declare -A TURBOTASKS=([echo]="build vet test" [cobra]="build vet test" [js]="build lint test")
 ARGV=()
 
 argv() {
-  local fixture=$1 tool=$2 cache=$D/$1/.turbo-cache
+  local fixture=$1 tool=$2 cache=$D/state/$1/turbo
   case $tool in
     shinsoku-run) read -ra ARGV <<< "$SHK run ${SHKTASKS[$fixture]} --concurrency 4" ;;
     shinsoku-dry) read -ra ARGV <<< "$SHK run ${SHKTASKS[$fixture]} --dry=json" ;;
@@ -22,9 +23,9 @@ argv() {
 measure() {
   local fixture=$1 tool=$2 rep=$3 rc wall user sys rss
   argv "$fixture" "$tool"
-  (cd "$D/$fixture" && XDG_CACHE_HOME=$D/$fixture/.xdg /usr/bin/time -f '%e %U %S %M' -o "$D/time.out" "${ARGV[@]}" >/dev/null 2>&1)
+  (cd "$D/$fixture" && XDG_CACHE_HOME=$D/state/$fixture/xdg /usr/bin/time -f '%e %U %S %M' -o "$D/state/time.out" "${ARGV[@]}" >/dev/null 2>&1)
   rc=$?
-  read -r wall user sys rss < <(tail -n 1 "$D/time.out")
+  read -r wall user sys rss < <(tail -n 1 "$D/state/time.out")
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$fixture" "$tool" "$rep" "$wall" "$user" "$sys" "$rss" "$rc" >> "$OUT"
 }
 
@@ -33,7 +34,7 @@ for fixture in echo cobra js; do
   for _ in 1 2 3; do
     for tool in shinsoku-run turbo-run; do
       argv "$fixture" "$tool"
-      (cd "$D/$fixture" && XDG_CACHE_HOME=$D/$fixture/.xdg "${ARGV[@]}" >/dev/null 2>&1)
+      (cd "$D/$fixture" && XDG_CACHE_HOME=$D/state/$fixture/xdg "${ARGV[@]}" >/dev/null 2>&1)
     done
   done
 done

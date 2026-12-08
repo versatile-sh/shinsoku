@@ -47,6 +47,12 @@ jobs:
         env:
           RUNS: ${{ inputs.runs || '7' }}
         run: tools/bench/run.sh "$RUNNER_TEMP/fixtures" "$RUNNER_TEMP/bin/shinsoku" "$TURBO_BIN" "$RUNS" "$RUNNER_TEMP/results.tsv"
+      - name: Cache state after the runs
+        run: |
+          for f in echo cobra js; do
+            echo "== $f"
+            (cd "$RUNNER_TEMP/fixtures/$f" && XDG_CACHE_HOME=$RUNNER_TEMP/fixtures/state/$f/xdg "$RUNNER_TEMP/bin/shinsoku" run --dry 2>&1 | head -12)
+          done
       - name: Summary
         run: |
           python3 -I tools/bench/summarize.py "$RUNNER_TEMP/results.tsv" "$RUNNER_TEMP/bench.json" | tee -a "$GITHUB_STEP_SUMMARY"
