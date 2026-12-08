@@ -1,6 +1,7 @@
 package remote_test
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -193,5 +195,66 @@ func TestTheClientNeverSendsTheTokenOverPlainHTTPToAHostThatIsNotLoopback(t *tes
 	c.Token = ""
 	if _, _, err := c.Get(t.Context(), "h1"); err != nil || calls.Load() != 1 {
 		t.Fatalf("without a token plain http is allowed: %v after %d calls", err, calls.Load())
+	}
+}
+
+type gatedBody struct {
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+	done    bool
+}
+
+func (b *gatedBody) Read(p []byte) (int, error) {
+	b.once.Do(func() { close(b.started) })
+	<-b.release
+	if b.done || len(p) == 0 {
+		return 0, io.EOF
+	}
+	b.done = true
+	p[0] = 'x'
+	return 1, io.EOF
+}
+
+func putDirect(t *testing.T, h http.Handler, hash string, body io.Reader, size int64) int {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "http://127.0.0.1/v8/artifacts/"+hash, body)
+	req.ContentLength = size
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+func TestTwoSpellingsOfOneStoreFolderShareOneTotal(t *testing.T) {
+	dir := t.TempDir()
+	plain := remote.Server{Dir: dir, MaxStore: 12 << 10}
+	other := remote.Server{Dir: dir + string(filepath.Separator) + ".", MaxStore: 12 << 10}
+	if code := putDirect(t, other, "h0", bytes.NewReader(make([]byte, 16<<10)), 16<<10); code != http.StatusInsufficientStorage {
+		t.Fatalf("setup: %d", code)
+	}
+	if code := putDirect(t, plain, "h1", strings.NewReader("x"), 1); code != http.StatusAccepted {
+		t.Fatalf("first upload: %d", code)
+	}
+	if code := putDirect(t, other, "h2", strings.NewReader("x"), 1); code != http.StatusInsufficientStorage {
+		t.Fatalf("a second spelling of the folder kept its own total and let the store pass its bound: %d", code)
+	}
+}
+
+func TestConcurrentUploadsOfOneHashCreditTheOldArtifactOnce(t *testing.T) {
+	srv := remote.Server{Dir: t.TempDir(), MaxStore: 24<<10 - 1}
+	if code := putDirect(t, srv, "h", strings.NewReader("x"), 1); code != http.StatusAccepted {
+		t.Fatalf("setup: %d", code)
+	}
+	first := &gatedBody{started: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan int, 1)
+	go func() { done <- putDirect(t, srv, "h", first, 1) }()
+	<-first.started
+	second := putDirect(t, srv, "h", strings.NewReader("x"), 1)
+	close(first.release)
+	if code := <-done; code != http.StatusAccepted {
+		t.Fatalf("the first upload: %d", code)
+	}
+	if second != http.StatusInsufficientStorage {
+		t.Fatalf("both uploads of one hash were credited the old artifact, so the store passed its bound: %d", second)
 	}
 }

@@ -259,7 +259,7 @@ func (t *Tier) entry(key string, data []byte) (port.CacheEntry, error) {
 		}
 		seen[f.Path] = true
 	}
-	e.Version, e.Remote, e.Signed = port.CacheEntryVersion, true, len(t.Client.SignKey) > 0
+	e.Version, e.Remote, e.SignedBy = port.CacheEntryVersion, true, KeyID(t.Client.SignKey)
 	e.Run, e.RunDir, e.Commit, e.Tree, e.Time = remoteRun, "", "", "", time.Time{}
 	if t.Now != nil {
 		e.Time = t.Now().UTC()
@@ -281,7 +281,7 @@ func (t *Tier) Put(key string, e port.CacheEntry) error {
 }
 
 func (t *Tier) upload(key string, e port.CacheEntry) error {
-	e.Key, e.Remote, e.Signed = key, false, false
+	e.Key, e.Remote, e.SignedBy = key, false, ""
 	data, err := json.Marshal(e)
 	if err != nil {
 		return err
