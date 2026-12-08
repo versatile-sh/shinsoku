@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -228,6 +229,22 @@ type prepared struct {
 }
 
 func prepare(ctx context.Context, k *keyer, store port.Cache, run port.Gate, writeOnly bool, warn io.Writer) (prepared, error) {
+	p, err := prepareKeys(ctx, k, store, run, writeOnly, warn)
+	if err != nil {
+		return p, err
+	}
+	p.decide(run, k.spec.mode)
+	return p, nil
+}
+
+func (p *prepared) decide(run port.Gate, mode cache.Mode) {
+	p.order = cache.Decide(run, p.keyed, mode)
+	for _, d := range p.order {
+		p.decisions[d.ID] = d
+	}
+}
+
+func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate, writeOnly bool, warn io.Writer) (prepared, error) {
 	k.memo = fingerprint.NewMemo()
 	defer func() { k.memo = nil }()
 	p := prepared{keyed: map[string]cache.Keyed{}, ingr: map[string]cache.Ingredients{}, entries: map[string]port.CacheEntry{}, decisions: map[string]schema.CacheStep{}, defs: map[string]string{}}
@@ -267,10 +284,6 @@ func prepare(ctx context.Context, k *keyer, store port.Cache, run port.Gate, wri
 			}
 		}
 		p.keyed[s.ID] = kd
-	}
-	p.order = cache.Decide(run, p.keyed, k.spec.mode)
-	for _, d := range p.order {
-		p.decisions[d.ID] = d
 	}
 	return p, nil
 }
@@ -315,20 +328,44 @@ type resultCache struct {
 	checks []schema.CacheCheck
 }
 
-func openCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, report schema.Report, writeOnly bool, live io.Writer) (*resultCache, error) {
+type earlyPrepare struct {
+	store port.Cache
+	k     *keyer
+	pre   prepared
+	warn  bytes.Buffer
+	err   error
+	done  chan struct{}
+}
+
+func startPrepare(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, writeOnly, dirty bool) *earlyPrepare {
+	e := &earlyPrepare{done: make(chan struct{})}
+	go func() {
+		defer close(e.done)
+		if e.store, e.err = env.cacheStore(spec.cfg); e.err != nil {
+			return
+		}
+		e.k = &keyer{env: env, spec: spec, dirty: dirty, tools: map[string]cache.Tool{}, lists: map[string]golist.Closure{}}
+		e.pre, e.err = prepareKeys(ctx, e.k, e.store, run, writeOnly, &e.warn)
+	}()
+	return e
+}
+
+func openCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, report schema.Report, writeOnly bool, live io.Writer, early *earlyPrepare) (*resultCache, error) {
 	git := report.Git
-	store, err := env.cacheStore(spec.cfg)
-	if err != nil {
-		return nil, err
+	if early == nil {
+		early = startPrepare(ctx, env, spec, run, writeOnly, git != nil && git.Dirty)
 	}
+	<-early.done
+	if early.err != nil {
+		return nil, early.err
+	}
+	store, k, pre := early.store, early.k, early.pre
+	_, _ = live.Write(early.warn.Bytes())
 	if git != nil {
 		spec.mode.Tree = git.Tree
+		k.dirty = git.Dirty
 	}
-	k := &keyer{env: env, spec: spec, dirty: git != nil && git.Dirty, tools: map[string]cache.Tool{}, lists: map[string]golist.Closure{}}
-	pre, err := prepare(ctx, k, store, run, writeOnly, live)
-	if err != nil {
-		return nil, err
-	}
+	pre.decide(run, spec.mode)
 	rc := &resultCache{env: env, spec: spec, store: store, keyer: k, pre: pre, start: git, run: report.Name, live: live, units: map[string][]string{}, parts: map[string]*part{}, puts: map[string]port.CacheEntry{}}
 	mode := "write-only: passing results are stored, none is used (--force)"
 	if spec.mode.Read {
