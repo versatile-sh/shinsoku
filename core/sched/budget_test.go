@@ -181,3 +181,46 @@ func TestLargeStepIsNotStarvedByLightStream(t *testing.T) {
 		t.Fatalf("big started as number %d of %d: starved", at, len(l.order))
 	}
 }
+
+func startOrder(g port.Gate, opt sched.Options) []string {
+	rec := &recorder{}
+	sched.Scheduler{Now: clock(), Run: outcomes(nil), Observer: rec}.Execute(context.Background(), g, opt)
+	var out []string
+	for _, e := range rec.events {
+		if e.kind == "start" {
+			out = append(out, e.id)
+		}
+	}
+	return out
+}
+
+func TestNoBudgetKeepsGateOrderWhenAStepBecomesReadyLate(t *testing.T) {
+	g := port.Gate{Name: "check", Steps: []port.Step{step("x"), step("a", "x"), step("b"), step("c")}}
+	if got := startOrder(g, sched.Options{Jobs: 1}); !slices.Equal(got, []string{"x", "a", "b", "c"}) {
+		t.Fatalf("start order %v, want x a b c", got)
+	}
+}
+
+func TestNoBudgetKeepsGateOrderWithLocks(t *testing.T) {
+	lock := func(id string, needs ...string) port.Step {
+		s := step(id, needs...)
+		s.Locks = []string{"db"}
+		return s
+	}
+	g := port.Gate{Name: "check", Steps: []port.Step{lock("x"), step("a", "x"), lock("b"), step("c"), lock("d", "x")}}
+	if got := startOrder(g, sched.Options{Jobs: 1}); !slices.Equal(got, []string{"x", "a", "b", "c", "d"}) {
+		t.Fatalf("start order %v", got)
+	}
+}
+
+func TestStepAboveTheBudgetRunsAloneAndTheRunPasses(t *testing.T) {
+	l := &load{costs: map[string]resource.Estimate{"known": {CPUs: 3}}}
+	g := port.Gate{Name: "check", Steps: []port.Step{step("unknown"), step("known"), step("other")}}
+	res := sched.Scheduler{Now: clock(), Run: l.run}.Execute(t.Context(), g, sched.Options{Jobs: 3, Budget: l.budget(0.5, 0)})
+	if res.Status != schema.StatusPassed {
+		t.Fatalf("status %s", res.Status)
+	}
+	if l.maxRun != 1 {
+		t.Fatalf("%d ran together, want one at a time", l.maxRun)
+	}
+}

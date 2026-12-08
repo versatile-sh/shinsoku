@@ -132,8 +132,12 @@ func (s Scheduler) Execute(ctx context.Context, g port.Gate, opt Options) Result
 		}
 		s.settle(st, stopping)
 		s.checks(runCtx, st, done)
-		if !stopping {
-			s.admit(runCtx, st, opt.Budget, jobs, done)
+		if opt.Budget.active() {
+			if !stopping {
+				s.admit(runCtx, st, opt.Budget, jobs, done)
+			}
+		} else {
+			s.startInOrder(runCtx, st, jobs, stopping, done)
 		}
 		if st.running == 0 {
 			if st.pending() == 0 {
@@ -154,6 +158,26 @@ func (s Scheduler) Execute(ctx context.Context, g port.Gate, opt Options) Result
 		}
 	}
 	return s.result(st, ctx.Err() != nil)
+}
+
+func (s Scheduler) startInOrder(ctx context.Context, st *state, jobs int, stopping bool, done chan<- finished) {
+	for i := 0; i < len(st.order) && st.running < jobs && !stopping; i++ {
+		step := st.order[i]
+		if st.started[i] || st.records[i] != nil || !st.ready(step) || st.locked(step) {
+			continue
+		}
+		st.started[i] = true
+		st.hold(step, true)
+		st.running++
+		if step.Split != nil && s.Split != nil {
+			go s.expand(ctx, step, done)
+			continue
+		}
+		if s.Observer != nil {
+			s.Observer.Started(step)
+		}
+		go s.launch(ctx, step, done)
+	}
 }
 
 func (s Scheduler) admit(ctx context.Context, st *state, b Budget, jobs int, done chan<- finished) {
@@ -215,14 +239,14 @@ func (st *state) admission(step port.Step, b Budget, expands bool) (resource.Est
 	if !b.active() || expands {
 		return resource.Estimate{}, true
 	}
-	est, known := resource.Estimate{CPUs: 1}, false
+	est := resource.Estimate{CPUs: 1}
 	if b.Estimate != nil {
 		if e, ok := b.Estimate(step.ID); ok {
-			est, known = e, true
+			est = e
 		}
 	}
 	const slack = 1e-9
-	if known && ((b.CPUs > 0 && est.CPUs > b.CPUs+slack) || (b.MemKiB > 0 && est.MemKiB > b.MemKiB)) {
+	if (b.CPUs > 0 && est.CPUs > b.CPUs+slack) || (b.MemKiB > 0 && est.MemKiB > b.MemKiB) {
 		return est, st.running == 0
 	}
 	fitsCPU := b.CPUs <= 0 || st.used.CPUs+est.CPUs <= b.CPUs+slack
