@@ -4,8 +4,10 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/versatile-sh/shinsoku/gitrepo"
@@ -106,7 +108,16 @@ func TestFilesAtReadsACommitRelativeToTheDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, dir, map[string]string{"packages/b/y.txt": "worktree"})
-	fsys := repo.FilesAt(t.Context(), filepath.Join(dir, "packages"), base)
+	fsys, err := repo.FilesAt(t.Context(), filepath.Join(dir, "packages"), base, []string{"b/y.txt", "a/x.txt", "a", "new/missing.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.ReadFile(fsys, "a"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a folder read as a file: %v", err)
+	}
+	if _, err := fs.ReadFile(fsys, "c/z.txt"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a file not asked for: %v, want fs.ErrNotExist", err)
+	}
 	if data, err := fs.ReadFile(fsys, "b/y.txt"); err != nil || string(data) != "1" {
 		t.Errorf("b/y.txt at base: %q, %v", data, err)
 	}
@@ -115,5 +126,39 @@ func TestFilesAtReadsACommitRelativeToTheDirectory(t *testing.T) {
 	}
 	if _, err := fs.ReadFile(fsys, "new/missing.txt"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("missing file: %v, want fs.ErrNotExist", err)
+	}
+}
+
+func countingGit(t *testing.T) string {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "calls")
+	script := "#!/bin/sh\necho \"$*\" >> '" + log + "'\nexec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return log
+}
+
+func TestFilesAtReadsARevisionInOneGitProcess(t *testing.T) {
+	dir := changedRepo(t)
+	log := countingGit(t)
+	names := []string{"packages/a/x.txt", "packages/b/y.txt", "packages/c/z.txt", "packages/new/missing.txt"}
+	fsys, err := gitrepo.Repo{}.FilesAt(t.Context(), dir, "HEAD", names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range names[:3] {
+		if _, err := fs.ReadFile(fsys, n); err != nil {
+			t.Errorf("%s: %v", n, err)
+		}
+	}
+	data, _ := os.ReadFile(log)
+	if calls := strings.Count(string(data), "\n"); calls != 1 {
+		t.Errorf("%d git processes for %d files, want 1:\n%s", calls, len(names), data)
 	}
 }
