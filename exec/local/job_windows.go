@@ -2,6 +2,7 @@ package local
 
 import (
 	"fmt"
+	"math"
 	"syscall"
 	"time"
 	"unsafe"
@@ -73,11 +74,14 @@ func newJob() (*job, error) {
 }
 
 func (j *job) adopt(pid int) error {
+	if pid <= 0 || pid > math.MaxUint32 {
+		return fmt.Errorf("process id %d", pid)
+	}
 	p, err := syscall.OpenProcess(processSetQuota|syscall.PROCESS_TERMINATE|processSuspendResume|processQueryLimitedInfo, false, uint32(pid))
 	if err != nil {
 		return fmt.Errorf("OpenProcess: %w", err)
 	}
-	defer syscall.CloseHandle(p)
+	defer func() { _ = syscall.CloseHandle(p) }()
 	if ok, _, err := procAssignJob.Call(uintptr(j.handle), uintptr(p)); ok == 0 {
 		return fmt.Errorf("AssignProcessToJobObject: %w", err)
 	}
@@ -102,7 +106,9 @@ func (j *job) usage() rusage {
 	}
 	var limit extendedLimit
 	if ok, _, _ := procQueryJobInfo.Call(uintptr(j.handle), jobExtendedLimit, uintptr(unsafe.Pointer(&limit)), unsafe.Sizeof(limit), 0); ok != 0 {
-		u.rssKiB = int64(limit.peakProcessMemory / 1024)
+		if kib := limit.peakProcessMemory / 1024; kib <= math.MaxInt64 {
+			u.rssKiB = int64(kib)
+		}
 	}
 	return u
 }

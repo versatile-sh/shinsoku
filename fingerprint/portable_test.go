@@ -3,6 +3,7 @@ package fingerprint_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -49,7 +50,10 @@ func TestASymlinkGivesTheSameKeyOnEveryOperatingSystem(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, portableFiles)
 	if err := os.Symlink("deep/b.go", filepath.Join(root, "src", "link")); err != nil {
-		t.Skipf("this system cannot make a symlink: %v", err)
+		if runtime.GOOS == "windows" {
+			t.Skipf("this Windows account cannot make a symlink: %v", err)
+		}
+		t.Fatal(err)
 	}
 	if key, files := portableKeyOf(t, root); key != portableLinkKey {
 		t.Fatalf("key %s, want %s on every operating system: %v", key, portableLinkKey, files)

@@ -128,6 +128,18 @@ func TestCommandsRunInOrderWithEnvAndTempFolders(t *testing.T) {
 	}
 }
 
+func TestAStepAppendsToTheLogItFinds(t *testing.T) {
+	needSh(t)
+	inv := invocation(t, port.Step{ID: "a", Run: []string{"echo second"}})
+	if err := os.WriteFile(inv.Log, []byte("first\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := local.Executor{Environ: os.Environ()}.Execute(t.Context(), inv)
+	if log := readLog(t, inv); out.Status != schema.StatusPassed || log != "first\n$ echo second\nsecond\n" {
+		t.Fatalf("outcome %+v\n%q", out, log)
+	}
+}
+
 func TestFirstFailureStopsTheStep(t *testing.T) {
 	needSh(t)
 	inv := invocation(t, port.Step{ID: "a", Run: []string{"echo one", "exit 3", "echo never"}})

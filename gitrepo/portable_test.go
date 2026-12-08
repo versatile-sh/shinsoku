@@ -3,6 +3,7 @@ package gitrepo_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -32,7 +33,10 @@ func TestASymlinkCheckedOutAsAPlainFileIsRefused(t *testing.T) {
 	dir := committed(t, map[string]string{"target.txt": "t\n"})
 	link := filepath.Join(dir, "link")
 	if err := os.Symlink("target.txt", link); err != nil {
-		t.Skipf("this system cannot make a symlink: %v", err)
+		if runtime.GOOS == "windows" {
+			t.Skipf("this Windows account cannot make a symlink: %v", err)
+		}
+		t.Fatal(err)
 	}
 	git(t, dir, "-c", "core.symlinks=true", "add", "link")
 	git(t, dir, "commit", "-q", "-m", "link")
@@ -62,7 +66,10 @@ func TestPathsThatDifferOnlyByCaseOnTwoFilesAreHashed(t *testing.T) {
 	dir := committed(t, map[string]string{"a.txt": "lower\n"})
 	write(t, dir, map[string]string{"A.txt": "upper\n"})
 	if data, err := os.ReadFile(filepath.Join(dir, "a.txt")); err != nil || string(data) != "lower\n" {
-		t.Skip("this file system folds case")
+		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+			t.Skip("this file system folds case")
+		}
+		t.Fatalf("a.txt reads %q, %v after A.txt was written", data, err)
 	}
 	git(t, dir, "add", "A.txt")
 	git(t, dir, "commit", "-q", "-m", "upper")

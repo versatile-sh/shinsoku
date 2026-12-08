@@ -370,8 +370,12 @@ func (t Tree) file(rel string) (cache.File, error) {
 }
 
 func (t Tree) inside(p string) bool {
-	rel, err := filepath.Rel(t.Memo.real(t.Root), p)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	for _, root := range []string{t.Memo.real(t.Root), t.Root} {
+		if rel, err := filepath.Rel(root, p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func digestFile(abs, prefix string) (string, error) {

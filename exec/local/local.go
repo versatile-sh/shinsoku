@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -30,7 +32,7 @@ type Executor struct {
 // cancellation, it kills the command's whole process tree, so no background process outlives its step.
 func (e Executor) Execute(ctx context.Context, inv port.Invocation) port.Outcome {
 	out := port.Outcome{Status: schema.StatusPassed, ExitCode: 0}
-	log, err := os.OpenFile(inv.Log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	log, err := openLog(inv.Log)
 	if err != nil {
 		return failure(fmt.Sprintf("open log: %v", err))
 	}
@@ -75,6 +77,21 @@ func (e Executor) Execute(ctx context.Context, inv port.Invocation) port.Outcome
 		fmt.Fprintf(log, "shinsoku: remove TMPDIR: %v\n", err)
 	}
 	return out
+}
+
+func openLog(path string) (*os.File, error) {
+	if runtime.GOOS != "windows" {
+		return os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 var errTimeout = errors.New("timeout")
