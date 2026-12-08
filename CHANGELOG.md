@@ -4,6 +4,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- JS workspaces (npm, pnpm, yarn, yarn 2 and later, bun): a `shinsoku.json` task without `command` runs the package script of that name in each workspace package as `<package>#<task>`, with same-package `dependsOn`; `shinsoku ls --packages [--json]` lists the packages, their paths, scripts and dependencies; the dependency edges follow how each manager links a workspace package; duplicate names and dependency cycles stop the load.
+
 ### Changed
 
 - A step names the Go packages its result depends on with `go: {packages, flags}`. `run` keeps `--dry`, `--force`, `--no-cache`, `--only` and the jobs limit, and no longer takes `--filter`, `--affected`, `--base`, `--since`, `--serial`, `--cpus` or `--mem`. `plan`, `verify`, `compare` and `shadow` are not commands. The result cache still stores a passing step and serves it after the configured agreements.

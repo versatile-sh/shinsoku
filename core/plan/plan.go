@@ -24,6 +24,25 @@ func validID(id string) bool {
 	return id != ""
 }
 
+func validStepID(s port.Step) bool {
+	if s.Package == "" {
+		return validID(s.ID) && !strings.Contains(s.ID, "..")
+	}
+	task, ok := strings.CutPrefix(s.ID, s.Package+"#")
+	return ok && validPackage(s.Package) && validID(task) && !strings.Contains(task, "..")
+}
+
+func validPackage(name string) bool {
+	for _, seg := range strings.Split(strings.TrimPrefix(name, "@"), "/") {
+		if seg == "" || seg[0] == '.' || strings.ContainsFunc(seg, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._~-", r))
+		}) {
+			return false
+		}
+	}
+	return strings.Count(name, "/") <= 1
+}
+
 // ValidateFile is Validate for a gate as a configuration file writes it: no id holds a '#'.
 func ValidateFile(g port.Gate) error {
 	for _, s := range g.Steps {
@@ -79,10 +98,10 @@ func Validate(g port.Gate) error {
 }
 
 func validateStep(gate string, s port.Step) error {
-	if !validID(s.ID) || strings.Contains(s.ID, "..") {
+	if !validStepID(s) {
 		return invalid(gate, s.ID, "has an invalid id", "use letters, digits, '.', '_', ':' and '-', starting with a letter or digit")
 	}
-	if len(s.Run) == 0 {
+	if len(s.Run) == 0 && !s.Script {
 		return invalid(gate, s.ID, "has nothing to run", "set run: to a command or a list of commands")
 	}
 	for _, c := range s.Run {

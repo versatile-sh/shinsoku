@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/versatile-sh/shinsoku/port"
@@ -36,7 +37,11 @@ func newStepRunner(env Env, executor port.Executor, dir port.RunDir) *stepRunner
 }
 
 func (r *stepRunner) log(id string) string {
-	return filepath.Join(r.dir.Path, "steps", id+".log")
+	return filepath.Join(r.dir.Path, "steps", fileID(id)+".log")
+}
+
+func fileID(id string) string {
+	return strings.ReplaceAll(id, "/", "%2F")
 }
 
 func projectKey(dir string) string {
@@ -49,7 +54,7 @@ func projectKey(dir string) string {
 }
 
 func (r *stepRunner) scratch(root, kind, id string) string {
-	return filepath.Join(root, "shinsoku", kind, projectKey(r.env.Dir), r.dir.Name, id)
+	return filepath.Join(root, "shinsoku", kind, projectKey(r.env.Dir), r.dir.Name, fileID(id))
 }
 
 func (r *stepRunner) tmpDir(id string) string {
@@ -162,7 +167,7 @@ func (r *stepRunner) finish(steps []schema.StepRun) {
 	for i := range steps {
 		id := steps[i].ID
 		if _, err := os.Stat(r.log(id)); err == nil {
-			steps[i].Log = filepath.ToSlash(filepath.Join("steps", id+".log"))
+			steps[i].Log = filepath.ToSlash(filepath.Join("steps", fileID(id)+".log"))
 		}
 		if tree, ok := r.worktrees[id]; ok {
 			steps[i].Worktree = tree

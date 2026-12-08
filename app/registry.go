@@ -17,6 +17,7 @@ import (
 	textreport "github.com/versatile-sh/shinsoku/report/text"
 	"github.com/versatile-sh/shinsoku/source/mise"
 	"github.com/versatile-sh/shinsoku/store/fs"
+	"github.com/versatile-sh/shinsoku/workspace"
 )
 
 // Registry holds the adapters by name.
@@ -29,6 +30,7 @@ type Registry struct {
 	Formats   []port.ConfigFormat
 	Caches    map[string]func(root string) port.Cache
 	Commands  golist.Runner
+	Workspace port.WorkspaceReader
 }
 
 // DefaultRegistry wires the adapters this build ships; environ is what every step inherits.
@@ -41,6 +43,7 @@ func DefaultRegistry(environ []string) Registry {
 		Formats:   []port.ConfigFormat{yamlfile.Format{}, jsonfile.Format{}},
 		Caches:    map[string]func(root string) port.Cache{cachefs.Name: func(root string) port.Cache { return cachefs.Cache{Root: root} }},
 		Commands:  golist.CLI{Environ: environ},
+		Workspace: workspace.Reader{},
 	}
 }
 

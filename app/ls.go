@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/workspace"
 )
 
 type taskJSON struct {
@@ -54,11 +57,22 @@ func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer
 		}
 		tasks = append(tasks, t)
 	}
+	var ws *workspaceJSON
+	if *withPackages {
+		if ws, err = listWorkspace(env); err != nil {
+			return err
+		}
+	}
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(map[string]any{"gate": g.Name, "tasks": tasks})
+		doc := map[string]any{"gate": g.Name, "tasks": tasks}
+		if ws != nil {
+			doc["workspace"] = ws
+		}
+		return enc.Encode(doc)
 	}
+	defer printWorkspace(stdout, ws)
 	width := 0
 	for _, t := range tasks {
 		width = max(width, len(t.ID))
@@ -96,4 +110,58 @@ func goOf(g port.Gate, id string) *port.GoTask {
 		}
 	}
 	return nil
+}
+
+type packageJSON struct {
+	Name         string   `json:"name"`
+	Path         string   `json:"path"`
+	Scripts      []string `json:"scripts"`
+	Needs        []string `json:"needs"`
+	Dependencies []string `json:"dependencies"`
+	Dependents   []string `json:"dependents"`
+}
+
+type workspaceJSON struct {
+	Manager  string        `json:"packageManager"`
+	Packages []packageJSON `json:"packages"`
+}
+
+func listWorkspace(env Env) (*workspaceJSON, error) {
+	w, ok, err := env.Registry.Workspace.Workspace(env.Dir)
+	if err != nil || !ok {
+		return nil, err
+	}
+	out := &workspaceJSON{Manager: w.Manager, Packages: []packageJSON{}}
+	for _, p := range w.Packages {
+		out.Packages = append(out.Packages, packageJSON{
+			Name: p.Name, Path: p.Dir, Scripts: orEmpty(slices.Sorted(maps.Keys(p.Scripts))), Needs: orEmpty(p.Deps),
+			Dependencies: orEmpty(workspace.Closure(w, p.Name)), Dependents: orEmpty(workspace.Dependents(w, p.Name)),
+		})
+	}
+	return out, nil
+}
+
+func orEmpty(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+func printWorkspace(w io.Writer, ws *workspaceJSON) {
+	if ws == nil {
+		return
+	}
+	fmt.Fprintf(w, "workspace: %s, %s\n", ws.Manager, plural(len(ws.Packages), "package"))
+	width, dirs := 0, 0
+	for _, p := range ws.Packages {
+		width, dirs = max(width, len(p.Name)), max(dirs, len(p.Path))
+	}
+	for _, p := range ws.Packages {
+		line := fmt.Sprintf("  %-*s  %-*s", width, p.Name, dirs, p.Path)
+		if len(p.Needs) > 0 {
+			line += "  needs " + strings.Join(p.Needs, ",")
+		}
+		fmt.Fprintln(w, strings.TrimRight(line, " "))
+	}
 }

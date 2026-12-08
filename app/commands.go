@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/versatile-sh/shinsoku/core/plan"
 	"github.com/versatile-sh/shinsoku/core/sched"
 	"github.com/versatile-sh/shinsoku/port"
 	textreport "github.com/versatile-sh/shinsoku/report/text"
@@ -45,7 +46,36 @@ func loadConfig(env Env) (port.Config, error) {
 	if err != nil {
 		return port.Config{}, err
 	}
-	return found[0].Parse(found[0].File(), data)
+	cfg, err := found[0].Parse(found[0].File(), data)
+	if err != nil {
+		return port.Config{}, err
+	}
+	return expandWorkspace(env, cfg, found[0].File())
+}
+
+func expandWorkspace(env Env, cfg port.Config, file string) (port.Config, error) {
+	var script string
+	for _, g := range cfg.Gates {
+		if i := slices.IndexFunc(g.Steps, func(s port.Step) bool { return s.Script }); i >= 0 && script == "" {
+			script = g.Steps[i].ID
+		}
+	}
+	if script == "" {
+		return cfg, nil
+	}
+	w, ok, err := env.Registry.Workspace.Workspace(env.Dir)
+	if err != nil {
+		return port.Config{}, err
+	}
+	if !ok {
+		return port.Config{}, fmt.Errorf("%s: task %q has no command, so it runs the package.json script %q of each workspace package, and %s holds no JS workspace (fix: give the task a command)", file, script, script, env.Dir)
+	}
+	for i, g := range cfg.Gates {
+		if cfg.Gates[i], err = plan.Expand(g, w); err != nil {
+			return port.Config{}, fmt.Errorf("%s: %w", file, err)
+		}
+	}
+	return cfg, nil
 }
 
 func formatFiles(env Env) []string {
