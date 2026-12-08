@@ -68,7 +68,7 @@ func (env Env) specStore(ctx context.Context, spec *cacheSpec) (port.Cache, erro
 	if !ok {
 		return store, nil
 	}
-	return &remote.Tier{Context: func() context.Context { return ctx }, Local: local, Client: spec.remote, LocalRead: spec.access.Local.Read, Read: spec.access.Remote.Read, Write: spec.access.Remote.Write}, nil
+	return &remote.Tier{Context: func() context.Context { return ctx }, Now: env.Now, Local: local, Client: spec.remote, LocalRead: spec.access.Local.Read, Read: spec.access.Remote.Read, Write: spec.access.Remote.Write}, nil
 }
 
 func drainRemote(store port.Cache, w io.Writer) {

@@ -108,7 +108,7 @@ func tagOf(key []byte, hash, team string, size int64, body io.Reader) ([]byte, e
 	field([]byte(signContext))
 	field([]byte(hash))
 	field([]byte(team))
-	_ = binary.Write(m, binary.LittleEndian, uint64(size))
+	_ = binary.Write(m, binary.LittleEndian, size)
 	if n, err := io.Copy(m, body); err != nil || n != size {
 		return nil, errors.Join(err, errors.New("the artifact changed while it was verified"))
 	}

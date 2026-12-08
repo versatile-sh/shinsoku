@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -45,11 +44,11 @@ func Hash(key string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Tier is a cache that asks the remote for a key Local lacks and uploads what it stores; remote artifacts pass through Local.
-// Context supplies the context of each request; the first failure is kept for Drain and ends remote use for the run. Limit
-// bounds the decoded tar of a remote artifact, MaxArtifact when zero.
+// Tier asks the remote for a key Local lacks and uploads what it stores; remote artifacts pass through Local, their tar decoded
+// within Limit bytes (MaxArtifact when zero) and dated by Now. Context supplies each request's context; the first failure, kept for Drain, ends remote use.
 type Tier struct {
 	Context   func() context.Context
+	Now       func() time.Time
 	Local     Local
 	Client    *Client
 	LocalRead bool
@@ -114,7 +113,7 @@ func (t *Tier) fetch(key string) (port.CacheEntry, bool, error) {
 		return port.CacheEntry{}, false, nil
 	}
 	defer os.RemoveAll(dir)
-	body, err := os.OpenFile(filepath.Join(dir, "artifact"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	body, err := os.CreateTemp(dir, "artifact-*")
 	if err != nil {
 		t.fail("read", err, false)
 		return port.CacheEntry{}, false, nil
@@ -177,9 +176,9 @@ func (t *Tier) install(key string, body io.ReadSeeker, dir string) (port.CacheEn
 		if paths[name] != "" {
 			return fmt.Errorf("the archive holds %s twice", name)
 		}
-		p := filepath.Join(dir, "m"+strconv.Itoa(len(paths)))
+		p, err := writeFile(dir, data)
 		paths[name] = p
-		return writeFile(p, data)
+		return err
 	})
 	if err == nil && want == nil {
 		err = errors.New("the archive does not start with a shinsoku entry")
@@ -229,13 +228,13 @@ func (t *Tier) install(key string, body io.ReadSeeker, dir string) (port.CacheEn
 	return e, nil
 }
 
-func writeFile(p string, data io.Reader) error {
-	out, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+func writeFile(dir string, data io.Reader) (string, error) {
+	out, err := os.CreateTemp(dir, "member-*")
 	if err != nil {
-		return err
+		return "", err
 	}
 	_, cerr := io.Copy(out, data)
-	return errors.Join(cerr, out.Close())
+	return out.Name(), errors.Join(cerr, out.Close())
 }
 
 func (t *Tier) entry(key string, data []byte) (port.CacheEntry, error) {
@@ -254,7 +253,10 @@ func (t *Tier) entry(key string, data []byte) (port.CacheEntry, error) {
 		seen[f.Path] = true
 	}
 	e.Remote, e.Signed = true, len(t.Client.SignKey) > 0
-	e.Run, e.RunDir, e.Commit, e.Tree, e.Time = remoteRun, "", "", "", time.Now().UTC()
+	e.Run, e.RunDir, e.Commit, e.Tree, e.Time = remoteRun, "", "", "", time.Time{}
+	if t.Now != nil {
+		e.Time = t.Now().UTC()
+	}
 	return e, nil
 }
 

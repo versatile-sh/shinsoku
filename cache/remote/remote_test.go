@@ -415,13 +415,15 @@ func TestARemoteEntryIsKeptLocallyWithItsOriginAndWithoutTheRemoteTree(t *testin
 	putEntry(t, c, map[string]any{"key": key, "step": "build", "status": "passed", "tree": "forged", "commit": "forged", "run": "forged", "run_dir": "/forged", "signed": true,
 		"files": []map[string]any{{"path": "dist/a.js", "digest": hex.EncodeToString(sum[:]), "mode": 0o644}}})
 	f := newTier(t, c, true, false)
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	f.tier.Now = func() time.Time { return now }
 	got, hit, err := f.tier.Get(key)
 	if err != nil || !hit {
 		t.Fatalf("hit %v err %v %s", hit, err, f.tier.Drain())
 	}
 	kept, _, _ := f.local.Get(key)
 	for _, e := range []port.CacheEntry{got, kept} {
-		if !e.Remote || e.Signed || e.Tree != "" || e.Commit != "" || e.RunDir != "" || e.Run == "forged" {
+		if !e.Remote || e.Signed || e.Tree != "" || e.Commit != "" || e.RunDir != "" || e.Run == "forged" || !e.Time.Equal(now) {
 			t.Fatalf("the remote entry kept fields it may not set: %+v", e)
 		}
 	}
