@@ -90,15 +90,38 @@ func (s Store) Latest() (schema.Report, port.RunDir, error) {
 
 // LatestWhere reads the run that started last among those keep accepts; a nil keep accepts every run.
 func (s Store) LatestWhere(keep func(schema.Report) bool) (schema.Report, port.RunDir, error) {
+	runs, err := s.runs(keep)
+	if err != nil {
+		return schema.Report{}, port.RunDir{}, err
+	}
+	if len(runs) == 0 {
+		return schema.Report{}, port.RunDir{}, fmt.Errorf("no run in %s: %w (fix: shinsoku run)", s.Root, port.ErrNotFound)
+	}
+	last := runs[len(runs)-1]
+	return last.report, last.dir, nil
+}
+
+// Reports reads every run keep accepts, oldest first; a nil keep accepts every run and no run is not an error.
+func (s Store) Reports(keep func(schema.Report) bool) ([]schema.Report, error) {
+	runs, err := s.runs(keep)
+	out := make([]schema.Report, len(runs))
+	for i, r := range runs {
+		out[i] = r.report
+	}
+	return out, err
+}
+
+type stored struct {
+	report schema.Report
+	dir    port.RunDir
+}
+
+func (s Store) runs(keep func(schema.Report) bool) ([]stored, error) {
 	entries, err := os.ReadDir(s.Root)
 	if err != nil && !errors.Is(err, iofs.ErrNotExist) {
-		return schema.Report{}, port.RunDir{}, fmt.Errorf("list runs: %w", err)
+		return nil, fmt.Errorf("list runs: %w", err)
 	}
-	type run struct {
-		report schema.Report
-		dir    port.RunDir
-	}
-	var runs []run
+	var runs []stored
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -107,10 +130,7 @@ func (s Store) LatestWhere(keep func(schema.Report) bool) (schema.Report, port.R
 		if err != nil || (keep != nil && !keep(r)) {
 			continue
 		}
-		runs = append(runs, run{r, d})
-	}
-	if len(runs) == 0 {
-		return schema.Report{}, port.RunDir{}, fmt.Errorf("no run in %s: %w (fix: shinsoku run)", s.Root, port.ErrNotFound)
+		runs = append(runs, stored{r, d})
 	}
 	sort.Slice(runs, func(i, j int) bool {
 		if !runs[i].report.Start.Equal(runs[j].report.Start) {
@@ -118,8 +138,7 @@ func (s Store) LatestWhere(keep func(schema.Report) bool) (schema.Report, port.R
 		}
 		return runs[i].dir.Name < runs[j].dir.Name
 	})
-	last := runs[len(runs)-1]
-	return last.report, last.dir, nil
+	return runs, nil
 }
 
 const tailBytes = 64 << 10

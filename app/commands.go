@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/versatile-sh/shinsoku/core/compare"
+	"github.com/versatile-sh/shinsoku/core/resource"
 	"github.com/versatile-sh/shinsoku/core/sched"
 	"github.com/versatile-sh/shinsoku/core/shard"
 	"github.com/versatile-sh/shinsoku/port"
@@ -97,6 +98,8 @@ type runSpec struct {
 	selection  *schema.Selection
 	serial     bool
 	jobs       int
+	cpus       float64
+	memKiB     int64
 	failFast   bool
 	keepTmp    bool
 	label      string
@@ -168,7 +171,7 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 			Run:      runner.run,
 			Split:    runner,
 		}
-		opts := sched.Options{Jobs: jobs, Serial: spec.serial, FailFast: spec.failFast}
+		opts := sched.Options{Jobs: jobs, Serial: spec.serial, FailFast: spec.failFast, Budget: budget(env, g.Name, spec)}
 		var res sched.Result
 		if spec.ui == term.UITUI {
 			res = runInTerminal(ctx, env, s, g, opts, live, liveOut(spec.asJSON, stdout, stderr), term.Config{Color: useColor(env), RunPath: shown(dir.Path), LogPath: runner.log, Shown: shown})
@@ -373,4 +376,16 @@ func splitList(s string) []string {
 		}
 	}
 	return out
+}
+
+func budget(env Env, gate string, spec runSpec) sched.Budget {
+	if spec.serial || (spec.cpus <= 0 && spec.memKiB <= 0) {
+		return sched.Budget{}
+	}
+	runs, _ := env.store().Reports(func(r schema.Report) bool { return r.Gate == gate })
+	known := resource.Estimates(runs)
+	return sched.Budget{CPUs: spec.cpus, MemKiB: spec.memKiB, Estimate: func(id string) (resource.Estimate, bool) {
+		e, ok := known[id]
+		return e, ok
+	}}
 }
