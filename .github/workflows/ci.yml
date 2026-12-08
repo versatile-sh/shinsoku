@@ -79,3 +79,34 @@ jobs:
               go test -v -count=1 -timeout 40m -run "^($names)\$" ./app
               ;;
           esac
+
+  check-macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      MISE_DISABLE_TOOLS: go
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          cache: true
+      - run: git fetch --no-tags origin main:refs/remotes/origin/main
+      - run: pipx install semgrep
+      - run: mise run test
+      - run: mise run semgrep

@@ -1,6 +1,7 @@
 package fingerprint_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,8 +12,8 @@ import (
 )
 
 func TestAMemoIsUnchangedOnlyWhileNothingItReadIsNewerThanTheRacyMargin(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
-		t.Skip("change times are read on Linux and Windows only; elsewhere a memo is never trusted")
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		t.Skip("change times are read on Linux, macOS and Windows only; elsewhere a memo is never trusted")
 	}
 	files := map[string]string{"src/a.go": "a", "src/deep/b.go": "b", "other/c.go": "c"}
 	changes := map[string]map[string]string{
@@ -54,8 +55,8 @@ func TestAMemoOfFilesChangedWithinTheRacyMarginIsNeverTrusted(t *testing.T) {
 }
 
 func TestAMemoTrustsAFolderChangedWithinTheRacyMarginWhileItListsTheSameEntries(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
-		t.Skip("change times are read on Linux and Windows only; elsewhere a memo is never trusted")
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		t.Skip("change times are read on Linux, macOS and Windows only; elsewhere a memo is never trusted")
 	}
 	root, spare := t.TempDir(), t.TempDir()
 	write(t, root, map[string]string{"src/a.go": "a", "src/gen": "not an input", "mise.local.toml": "m"})
@@ -108,5 +109,22 @@ func TestAMemoTrustsAFolderChangedWithinTheRacyMarginWhileItListsTheSameEntries(
 	}
 	if memo.Unchanged() {
 		t.Fatal("a folder swapped for another with the same entries was not seen")
+	}
+}
+
+func TestASecondReadOfTheSameFilesInOneRunAllocatesAtMostTwicePerFile(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{}
+	for i := range 150 {
+		files[fmt.Sprintf("src/d%d/f%d.txt", i%10, i)] = "x"
+	}
+	write(t, root, files)
+	tree := fingerprint.Tree{Root: root, Memo: fingerprint.NewMemo(time.Now(), nil)}
+	globs := []string{"src/**"}
+	if got, err := tree.Files(globs); err != nil || len(got) != len(files) {
+		t.Fatalf("%d files, %v", len(got), err)
+	}
+	if allocs := testing.AllocsPerRun(5, func() { _, _ = tree.Files(globs) }); allocs > float64(2*len(files)) {
+		t.Fatalf("a second read of %d files allocated %.0f times", len(files), allocs)
 	}
 }

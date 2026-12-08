@@ -47,8 +47,8 @@ func (t Tree) head(rel string) (cache.File, bool) {
 	return cache.File{Path: rel, Digest: cache.Digest([]byte("head:" + id))}, true
 }
 
-// Memo remembers the file lists and digests one run has already read, and every file and folder they came from; it is
-// valid for one run only, and takes from disk, then gives back to it, the digests of files whose stat is unchanged.
+// Memo remembers the file lists, files and digests one run has already read, with no new stat, and every path they came from;
+// it is valid for one run only, and takes from disk, then gives back to it, the digests of files whose stat is unchanged.
 type Memo struct {
 	mu      sync.Mutex
 	start   time.Time
@@ -61,11 +61,17 @@ type Memo struct {
 	lists   map[string]map[string]iofs.FileMode
 	folders map[string]iofs.FileInfo
 	reals   map[string]string
+	files   map[fileKey]cache.File
+}
+
+type fileKey struct {
+	root, rel string
+	isolated  bool
 }
 
 // NewMemo returns an empty Memo whose reads all start at start, backed by the digests of earlier runs in disk (nil for none).
 func NewMemo(start time.Time, disk *Digests) *Memo {
-	return &Memo{start: start, disk: disk, walks: map[string][]string{}, digests: map[string]string{}, read: map[string]bool{}, absent: map[string]bool{}, lists: map[string]map[string]iofs.FileMode{}, folders: map[string]iofs.FileInfo{}, reals: map[string]string{}}
+	return &Memo{start: start, disk: disk, walks: map[string][]string{}, digests: map[string]string{}, read: map[string]bool{}, absent: map[string]bool{}, lists: map[string]map[string]iofs.FileMode{}, folders: map[string]iofs.FileInfo{}, reals: map[string]string{}, files: map[fileKey]cache.File{}}
 }
 
 func (m *Memo) note(abs string) {
@@ -401,6 +407,25 @@ func (t Tree) walk(rel string, visit func(rel string) error) error {
 }
 
 func (t Tree) file(rel string) (cache.File, error) {
+	key := fileKey{t.Root, rel, t.Tracked != nil}
+	if m := t.Memo; m != nil {
+		m.mu.Lock()
+		f, ok := m.files[key]
+		m.mu.Unlock()
+		if ok {
+			return f, nil
+		}
+	}
+	f, err := t.readFile(rel)
+	if err == nil && t.Memo != nil {
+		t.Memo.mu.Lock()
+		t.Memo.files[key] = f
+		t.Memo.mu.Unlock()
+	}
+	return f, err
+}
+
+func (t Tree) readFile(rel string) (cache.File, error) {
 	abs := filepath.Join(t.Root, filepath.FromSlash(rel))
 	t.Memo.note(abs)
 	info, err := os.Lstat(abs)
