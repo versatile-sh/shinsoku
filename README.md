@@ -106,7 +106,7 @@ shinsoku <command> [flags]
 | `query packages\|tasks\|affected` | The workspace packages, the tasks, or what a change affects and why, as a table or stable JSON. See [Query](#query). |
 | `cache status` | How many entries each task has, and the agreement streak. |
 | `cache clear [--task id]` | Deletes cached results of one task, or of every task. |
-| `graph [--packages]` | The task graph as DOT, Mermaid or JSON. `--packages` adds Go packages and their imports. |
+| `graph [--packages]` | The task graph as DOT, Mermaid, JSON, SVG or a self-contained HTML page (`--format`). `--packages` adds Go packages and their imports. |
 | `boundaries [--filter s] [--json]` | Checks imports that leave their package, undeclared dependencies and tag rules. See [Boundaries](#boundaries). |
 | `watch [task...] [--by package\|inputs]` | Reruns the tasks a file change reaches, until Ctrl-C. |
 | `prune <package pattern...>`, `prune <workspace package...>` | A copy of the repository with only what those Go packages need, or a JS workspace cut down to those packages with a pruned lockfile: [Pruning a JS workspace](#prune-js). |
@@ -123,7 +123,7 @@ shinsoku <command> [flags]
 | `--affected` | Run the tasks of the packages with changes and of the packages that depend on them. See [Affected packages](#affected). |
 | `--filter <selector>`, `-F` | Run the tasks of the workspace packages the selector chooses. Repeat it to union selectors. See [Filtering packages](#filter). |
 | `--dry`, `--dry-run`, `--dry=json` | Print the waves and the cache plan. Nothing runs and nothing is written. |
-| `--graph[=file]` | Print the task graph instead of running. |
+| `--graph[=file]` | Print the task graph instead of running: DOT on stdout, or a file ending in `.dot`, `.mmd` or `.mermaid`, `.json`, `.svg` (drawn without Graphviz) or `.html` (one page that fetches nothing). |
 | `--force` | Run every task and write the cache. Do not read it. |
 | `--no-cache` | Neither read nor write the cache. |
 | `--concurrency`, `--jobs` | How many tasks run at once. A percentage is of the machine's CPUs (`50%`). |

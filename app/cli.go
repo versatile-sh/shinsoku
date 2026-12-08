@@ -38,7 +38,7 @@ var runCommand = command{
 		"the live lines say when each starts and ends, and `shinsoku report` shows the logs of failures.",
 	options: []option{
 		{[]string{"dry", "dry-run"}, "[=json]", "print the plan (waves, and the cache when one is configured) instead of running it"},
-		{[]string{"graph"}, "[=file]", "print the task graph of the named tasks instead of running: DOT on stdout, or written to a file\nending in .dot, .mmd or .json"},
+		{[]string{"graph"}, "[=file]", "print the task graph of the named tasks instead of running: DOT on stdout, or written to a file\nending in .dot, .mmd (or .mermaid), .json, .svg or .html (a self-contained page)"},
 		{[]string{"force"}, "", "read no cached result: every task runs; passing results are still stored"},
 		{[]string{"no-cache"}, "", "neither read nor store cached results"},
 		{[]string{"env-mode"}, "<loose|strict>", "loose (default) gives a task every variable and hashes all but those it passes through;\nstrict gives it only PATH, SHELL, SYSTEMROOT and the env and passThroughEnv it declares, and hashes the declared ones"},

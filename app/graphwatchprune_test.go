@@ -111,9 +111,12 @@ func TestRunGraphPrintsOrWritesTheGraphInsteadOfRunning(t *testing.T) {
 		t.Fatalf("graph file: %v\n%s", err, data)
 	}
 
-	html := cli(t, env, "run", "--graph=tasks.html")
-	if html.code != app.ExitUsage || !strings.Contains(html.stderr, "html is not supported") {
-		t.Fatalf("html: %d\n%s", html.code, html.stderr)
+	for _, name := range []string{"tasks.html", "tasks.svg", "tasks.mermaid"} {
+		r := cli(t, env, "run", "--graph="+name)
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if r.code != app.ExitOK || err != nil || !strings.Contains(string(data), "test") {
+			t.Fatalf("run --graph=%s: %d %v\n%s%s", name, r.code, err, r.stderr, data)
+		}
 	}
 	both := cli(t, env, "run", "--graph", "--dry")
 	if both.code != app.ExitUsage {
