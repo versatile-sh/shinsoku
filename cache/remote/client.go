@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -94,6 +95,11 @@ func status(resp *http.Response) error {
 
 // Tag is the base64 HMAC-SHA256 of an artifact under key, bound to its hash and team.
 func Tag(key []byte, hash, team string, body []byte) string {
+	sum, _ := tagOf(key, hash, team, int64(len(body)), bytes.NewReader(body))
+	return base64.StdEncoding.EncodeToString(sum)
+}
+
+func tagOf(key []byte, hash, team string, size int64, body io.Reader) ([]byte, error) {
 	m := hmac.New(sha256.New, key)
 	field := func(b []byte) {
 		_ = binary.Write(m, binary.LittleEndian, uint64(len(b)))
@@ -102,52 +108,79 @@ func Tag(key []byte, hash, team string, body []byte) string {
 	field([]byte(signContext))
 	field([]byte(hash))
 	field([]byte(team))
-	_ = binary.Write(m, binary.LittleEndian, uint64(len(body)))
-	m.Write(body)
-	return base64.StdEncoding.EncodeToString(m.Sum(nil))
+	_ = binary.Write(m, binary.LittleEndian, size)
+	if n, err := io.Copy(m, body); err != nil || n != size {
+		return nil, errors.Join(err, errors.New("the artifact changed while it was verified"))
+	}
+	return m.Sum(nil), nil
 }
 
-func (c *Client) verify(hash string, body []byte, tag string) error {
+func (c *Client) verify(hash string, size int64, body io.Reader, tag string) error {
 	if len(c.SignKey) == 0 {
 		return nil
 	}
 	got, err := base64.StdEncoding.DecodeString(tag)
-	want, _ := base64.StdEncoding.DecodeString(Tag(c.SignKey, hash, c.Team, body))
-	if err != nil || !hmac.Equal(got, want) {
+	want, werr := tagOf(c.SignKey, hash, c.Team, size, body)
+	if err != nil || werr != nil || !hmac.Equal(got, want) {
 		return ErrSignature
 	}
 	return nil
 }
 
-// Get reads the artifact of hash: false for a missing one, ErrSignature for one that fails verification.
-func (c *Client) Get(ctx context.Context, hash string) ([]byte, bool, error) {
+func (c *Client) fetch(ctx context.Context, hash string, dst io.Writer) (int64, string, bool, error) {
 	req, cancel, err := c.request(ctx, http.MethodGet, hash, nil)
 	if err != nil {
-		return nil, false, err
+		return 0, "", false, err
 	}
 	defer cancel()
 	resp, err := c.http().Do(req)
 	if err != nil {
-		return nil, false, err
+		return 0, "", false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, false, nil
+		return 0, "", false, nil
 	}
 	if err := status(resp); err != nil {
-		return nil, false, err
+		return 0, "", false, err
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxArtifact+1))
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, MaxArtifact+1))
 	if err != nil {
+		return 0, "", false, err
+	}
+	if n > MaxArtifact {
+		return 0, "", false, fmt.Errorf("the remote artifact is over %d bytes", MaxArtifact)
+	}
+	return n, resp.Header.Get(headerTag), true, nil
+}
+
+// Get reads the artifact of hash: false for a missing one, ErrSignature for one that fails verification.
+func (c *Client) Get(ctx context.Context, hash string) ([]byte, bool, error) {
+	var body bytes.Buffer
+	n, tag, found, err := c.fetch(ctx, hash, &body)
+	if err != nil || !found {
 		return nil, false, err
 	}
-	if len(body) > MaxArtifact {
-		return nil, false, fmt.Errorf("the remote artifact is over %d bytes", MaxArtifact)
-	}
-	if err := c.verify(hash, body, resp.Header.Get(headerTag)); err != nil {
+	if err := c.verify(hash, n, bytes.NewReader(body.Bytes()), tag); err != nil {
 		return nil, false, err
 	}
-	return body, true, nil
+	return body.Bytes(), true, nil
+}
+
+// Fetch writes the artifact of hash to dst, then verifies it from the start of dst: false for a missing one, ErrSignature for
+// one that fails verification. dst is read back from offset zero, so it starts empty.
+func (c *Client) Fetch(ctx context.Context, hash string, dst *os.File) (bool, error) {
+	n, tag, found, err := c.fetch(ctx, hash, dst)
+	if err != nil || !found {
+		return false, err
+	}
+	if _, err := dst.Seek(0, io.SeekStart); err != nil {
+		return false, err
+	}
+	if err := c.verify(hash, n, dst, tag); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Exists reports whether the remote cache holds hash.

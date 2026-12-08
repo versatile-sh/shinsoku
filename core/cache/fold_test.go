@@ -59,3 +59,13 @@ func TestAFoldResumedFromItsSavedFormEqualsOneFoldOfTheWholeLedger(t *testing.T)
 		}
 	}
 }
+
+func TestAnAgreementWithAnUnverifiedRemoteEntryNeverExtendsTheStreak(t *testing.T) {
+	agree := func(tree string, unverified bool) schema.CacheCheck {
+		return schema.CacheCheck{Gate: "g", Step: "build", Def: "d", Tree: tree, Verdict: schema.VerdictAgree, Unverified: unverified}
+	}
+	got := cache.Standings([]schema.CacheCheck{agree("t1", true), agree("t2", true), agree("t3", false)}, "g")
+	if len(got) != 1 || got[0].Streak != 1 || got[0].Agreements != 3 {
+		t.Fatalf("%+v", got)
+	}
+}

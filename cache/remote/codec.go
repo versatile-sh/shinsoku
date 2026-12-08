@@ -4,6 +4,7 @@ package remote
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"encoding/binary"
@@ -49,92 +50,132 @@ func encodeZstd(data []byte) []byte {
 	return out.Bytes()
 }
 
-func decodeZstd(data []byte) ([]byte, error) {
-	var out []byte
-	for len(data) > 0 {
-		if len(data) < 6 || binary.LittleEndian.Uint32(data) != zstdMagic {
-			return nil, fmt.Errorf("zstd frame: %w", ErrUnsupported)
-		}
-		fhd := data[4]
-		data = data[5:]
-		if fhd&0x08 != 0 || fhd&0x03 != 0 {
-			return nil, fmt.Errorf("zstd dictionary or reserved bit: %w", ErrUnsupported)
-		}
-		single := fhd&0x20 != 0
-		skip := 0
-		if !single {
-			skip = 1
-		}
-		switch fhd >> 6 {
-		case 0:
-			if single {
-				skip++
-			}
-		case 1:
-			skip += 2
-		case 2:
-			skip += 4
-		case 3:
-			skip += 8
-		}
-		if len(data) < skip {
-			return nil, fmt.Errorf("zstd header: %w", ErrUnsupported)
-		}
-		data = data[skip:]
-		for last := false; !last; {
-			if len(data) < 3 {
-				return nil, fmt.Errorf("zstd block header: %w", ErrUnsupported)
-			}
-			head := uint32(data[0]) | uint32(data[1])<<8 | uint32(data[2])<<16
-			data = data[3:]
-			last = head&1 == 1
-			size := int(head >> 3)
-			switch (head >> 1) & 3 {
-			case 0:
-				if len(data) < size {
-					return nil, fmt.Errorf("zstd raw block: %w", ErrUnsupported)
-				}
-				out = append(out, data[:size]...)
-				data = data[size:]
-			case 1:
-				if len(data) < 1 || len(out)+size > MaxArtifact {
-					return nil, fmt.Errorf("zstd rle block: %w", ErrUnsupported)
-				}
-				out = append(out, bytes.Repeat(data[:1], size)...)
-				data = data[1:]
-			default:
-				return nil, fmt.Errorf("zstd compressed block (this build reads only stored blocks): %w", ErrUnsupported)
-			}
-			if len(out) > MaxArtifact {
-				return nil, fmt.Errorf("archive over %d bytes: %w", MaxArtifact, ErrUnsupported)
-			}
-		}
-		if fhd&0x04 != 0 {
-			if len(data) < 4 {
-				return nil, fmt.Errorf("zstd checksum: %w", ErrUnsupported)
-			}
-			data = data[4:]
-		}
-	}
-	return out, nil
+func unsupported(what string) error { return fmt.Errorf("%s: %w", what, ErrUnsupported) }
+
+type zstdReader struct {
+	r     *bufio.Reader
+	store []byte
+	buf   []byte
+	open  bool
+	sum   bool
+	err   error
 }
 
-func decompress(body []byte) ([]byte, error) {
-	switch {
-	case len(body) >= 4 && binary.LittleEndian.Uint32(body) == zstdMagic:
-		return decodeZstd(body)
-	case len(body) >= 2 && body[0] == 0x1f && body[1] == 0x8b:
-		zr, err := gzip.NewReader(bytes.NewReader(body))
-		if err != nil {
-			return nil, err
+func (z *zstdReader) Read(p []byte) (int, error) {
+	for len(z.buf) == 0 {
+		if z.err != nil {
+			return 0, z.err
 		}
-		out, err := io.ReadAll(io.LimitReader(zr, MaxArtifact+1))
-		if err == nil && len(out) > MaxArtifact {
-			err = fmt.Errorf("archive over %d bytes: %w", MaxArtifact, ErrUnsupported)
-		}
-		return out, err
+		z.err = z.next()
 	}
-	return nil, fmt.Errorf("neither zstd nor gzip: %w", ErrUnsupported)
+	n := copy(p, z.buf)
+	z.buf = z.buf[n:]
+	return n, nil
+}
+
+func (z *zstdReader) frame() error {
+	var head [5]byte
+	if _, err := io.ReadFull(z.r, head[:]); err != nil || binary.LittleEndian.Uint32(head[:]) != zstdMagic {
+		return unsupported("zstd frame")
+	}
+	fhd := head[4]
+	if fhd&0x08 != 0 || fhd&0x03 != 0 {
+		return unsupported("zstd dictionary or reserved bit")
+	}
+	single := fhd&0x20 != 0
+	skip := 0
+	if !single {
+		skip = 1
+	}
+	switch fhd >> 6 {
+	case 0:
+		if single {
+			skip++
+		}
+	case 1:
+		skip += 2
+	case 2:
+		skip += 4
+	case 3:
+		skip += 8
+	}
+	if _, err := z.r.Discard(skip); err != nil {
+		return unsupported("zstd header")
+	}
+	z.open, z.sum = true, fhd&0x04 != 0
+	return nil
+}
+
+func (z *zstdReader) next() error {
+	if !z.open {
+		if _, err := z.r.Peek(1); errors.Is(err, io.EOF) {
+			return io.EOF
+		}
+		if err := z.frame(); err != nil {
+			return err
+		}
+	}
+	var h [3]byte
+	if _, err := io.ReadFull(z.r, h[:]); err != nil {
+		return unsupported("zstd block header")
+	}
+	head := uint32(h[0]) | uint32(h[1])<<8 | uint32(h[2])<<16
+	size := int(head >> 3)
+	if size > zstdBlock {
+		return unsupported("zstd block over 128 KiB")
+	}
+	if z.store == nil {
+		z.store = make([]byte, zstdBlock)
+	}
+	switch (head >> 1) & 3 {
+	case 0:
+		if _, err := io.ReadFull(z.r, z.store[:size]); err != nil {
+			return unsupported("zstd raw block")
+		}
+	case 1:
+		b, err := z.r.ReadByte()
+		if err != nil {
+			return unsupported("zstd rle block")
+		}
+		for i := range size {
+			z.store[i] = b
+		}
+	default:
+		return unsupported("zstd compressed block (this build reads only stored blocks)")
+	}
+	z.buf = z.store[:size]
+	if head&1 == 1 {
+		z.open = false
+		if !z.sum {
+			return nil
+		}
+		if _, err := z.r.Discard(4); err != nil {
+			return unsupported("zstd checksum")
+		}
+	}
+	return nil
+}
+
+type capped struct {
+	r    io.Reader
+	left int64
+}
+
+func (c *capped) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		var probe [1]byte
+		n, err := c.r.Read(probe[:])
+		if n > 0 || err == nil {
+			return 0, unsupported("archive over the size limit")
+		}
+		return 0, err
+	}
+	if int64(len(p)) > c.left {
+		p = p[:c.left]
+	}
+	n, err := c.r.Read(p)
+	c.left -= int64(n)
+	return n, err
 }
 
 // Member is one file of an archive: its name, mode and content.
@@ -162,33 +203,56 @@ func Pack(members []Member) ([]byte, error) {
 	return encodeZstd(raw.Bytes()), nil
 }
 
-// Unpack reads the regular files of a zstd or gzip tar in archive order; any other kind of member is an error.
-func Unpack(body []byte) ([]Member, error) {
-	raw, err := decompress(body)
-	if err != nil {
-		return nil, err
+// Each calls fn with every regular file of a zstd or gzip tar read from r, in archive order, while the decoded tar stays
+// within limit bytes; a larger tar or any other kind of member is an error.
+func Each(r io.Reader, limit int64, fn func(name string, mode int64, data io.Reader) error) error {
+	br := bufio.NewReader(r)
+	head, _ := br.Peek(4)
+	var dec io.Reader
+	switch {
+	case len(head) >= 4 && binary.LittleEndian.Uint32(head) == zstdMagic:
+		dec = &zstdReader{r: br}
+	case len(head) >= 2 && head[0] == 0x1f && head[1] == 0x8b:
+		zr, err := gzip.NewReader(br)
+		if err != nil {
+			return err
+		}
+		dec = zr
+	default:
+		return unsupported("neither zstd nor gzip")
 	}
-	tr := tar.NewReader(bytes.NewReader(raw))
-	var out []Member
+	tr := tar.NewReader(&capped{r: dec, left: limit})
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return out, nil
+			return nil
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		switch h.Typeflag {
 		case tar.TypeDir:
 			continue
 		case tar.TypeReg:
 		default:
-			return nil, fmt.Errorf("member %q is not a regular file: %w", h.Name, ErrUnsupported)
+			return fmt.Errorf("member %q is not a regular file: %w", h.Name, ErrUnsupported)
 		}
-		data, err := io.ReadAll(tr)
-		if err != nil {
-			return nil, err
+		if err := fn(h.Name, h.Mode, tr); err != nil {
+			return err
 		}
-		out = append(out, Member{Name: h.Name, Mode: h.Mode, Data: data})
 	}
+}
+
+// Unpack reads the regular files of a zstd or gzip tar in archive order; any other kind of member is an error.
+func Unpack(body []byte) ([]Member, error) {
+	var out []Member
+	err := Each(bytes.NewReader(body), MaxArtifact, func(name string, mode int64, data io.Reader) error {
+		b, err := io.ReadAll(data)
+		out = append(out, Member{Name: name, Mode: mode, Data: b})
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
