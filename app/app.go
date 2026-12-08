@@ -108,6 +108,8 @@ func Run(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) 
 		err = pruneCmd(ctx, env, args[1:], stdout, stderr)
 	case "cache":
 		err = cacheCmd(ctx, env, args[1:], stdout, stderr)
+	case "microfrontends":
+		err = microfrontendsCmd(env, args[1:], stdout, stderr)
 	case "daemon":
 		err = daemonCmd(ctx, env, args[1:], stdout, stderr)
 	case "report":
