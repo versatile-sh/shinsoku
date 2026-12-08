@@ -304,3 +304,35 @@ func TestAffectedLockfileThatCannotBeComparedReachesEveryPackage(t *testing.T) {
 		t.Errorf("d affected %q", why)
 	}
 }
+
+func pnpmLock(leftPad string) string {
+	return "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n\n  apps/web: {}\n\n  packages/a: {}\n\n  packages/b: {}\n\n" +
+		"  packages/c:\n    dependencies:\n      left-pad:\n        specifier: ^1.0.0\n        version: " + leftPad + "\n\n" +
+		"  packages/d:\n    dependencies:\n      is-odd:\n        specifier: ^1.0.0\n        version: 1.0.0\n\n" +
+		"packages:\n\n  is-odd@1.0.0:\n    resolution: {integrity: sha512-odd}\n\n" +
+		"  left-pad@" + leftPad + ":\n    resolution: {integrity: sha512-" + leftPad + "}\n\n" +
+		"snapshots:\n\n  is-odd@1.0.0: {}\n\n  left-pad@" + leftPad + ": {}\n"
+}
+
+func TestAffectedPnpmLockfileReachesThePackageWhoseClosureChanged(t *testing.T) {
+	dir, extra := lockProject(t)
+	bin := strings.SplitN(strings.TrimPrefix(extra[0], "PATH="), ":", 2)[0]
+	writeFile(t, bin, "pnpm", fakeNPM)
+	if err := os.Chmod(filepath.Join(bin, "pnpm"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, dir, "rm", "-q", "package-lock.json")
+	writeFile(t, dir, "package.json", `{"name":"root","private":true,"packageManager":"pnpm@9.12.0"}`)
+	writeFile(t, dir, "pnpm-workspace.yaml", "packages:\n  - \"packages/*\"\n  - \"apps/*\"\n")
+	writeFile(t, dir, "pnpm-lock.yaml", pnpmLock("1.0.0"))
+	commitChanges(t, dir, "pnpm")
+	writeFile(t, dir, "pnpm-lock.yaml", pnpmLock("1.0.1"))
+	commitChanges(t, dir, "bump left-pad")
+	steps := stepsOf(t, affectedRun(t, dir, append(extra, "SHINSOKU_SCM_BASE=HEAD~1")))
+	if got := idsOf(steps); !slices.Equal(got, []string{"c#build"}) {
+		t.Fatalf("ran %v, want c alone: pnpm links no workspace package without workspace: or linkWorkspacePackages", got)
+	}
+	if why := steps["c#build"].Affected; why != "dependencies changed in pnpm-lock.yaml" {
+		t.Errorf("c affected %q", why)
+	}
+}

@@ -14,7 +14,7 @@ import (
 
 type revisions interface {
 	MergeBase(ctx context.Context, dir, from, to string) (string, error)
-	FilesAt(ctx context.Context, dir, rev string) iofs.FS
+	FilesAt(ctx context.Context, dir, rev string, names []string) (iofs.FS, error)
 }
 
 func lockedPackages(ctx context.Context, env Env, w port.Workspace) filter.Locked {
@@ -26,6 +26,9 @@ func lockedPackages(ctx context.Context, env Env, w port.Workspace) filter.Locke
 		name := files[i]
 		out := map[string]string{}
 		changed, err := closureChanges(ctx, env, w, r)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		if err != nil {
 			for _, p := range w.Packages {
 				out[p.Name] = name + " changed and the dependency closures cannot be compared: " + err.Error()
@@ -52,7 +55,7 @@ func closureChanges(ctx context.Context, env Env, w port.Workspace, r filter.Ran
 	if err != nil {
 		return nil, err
 	}
-	before, err := closuresAt(repo.FilesAt(ctx, env.Dir, base), w)
+	before, err := closuresAt(ctx, repo, env.Dir, base, w)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +63,7 @@ func closureChanges(ctx context.Context, env Env, w port.Workspace, r filter.Ran
 	if r.To == "" {
 		after, err = lockfile.Closures(env.Dir, w.Manager, w)
 	} else {
-		after, err = closuresAt(repo.FilesAt(ctx, env.Dir, r.To), w)
+		after, err = closuresAt(ctx, repo, env.Dir, r.To, w)
 	}
 	if err != nil {
 		return nil, err
@@ -76,7 +79,15 @@ func closureChanges(ctx context.Context, env Env, w port.Workspace, r filter.Ran
 	return out, nil
 }
 
-func closuresAt(fsys iofs.FS, w port.Workspace) (map[string]string, error) {
+func closuresAt(ctx context.Context, repo revisions, dir, rev string, w port.Workspace) (map[string]string, error) {
+	names := slices.Clone(lockfile.Files)
+	for _, p := range w.Packages {
+		names = append(names, path.Join(p.Dir, "package.json"))
+	}
+	fsys, err := repo.FilesAt(ctx, dir, rev, names)
+	if err != nil {
+		return nil, err
+	}
 	present := w
 	present.Packages = slices.DeleteFunc(slices.Clone(w.Packages), func(p port.Package) bool {
 		_, err := iofs.Stat(fsys, path.Join(p.Dir, "package.json"))
