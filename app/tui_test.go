@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 package app_test
 
 import (
@@ -52,25 +54,11 @@ func (s *screen) waitFor(t *testing.T, want string) {
 
 func openPTY(t *testing.T) (*os.File, *os.File, *screen) {
 	t.Helper()
-	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
-	if err != nil {
-		t.Fatalf("open a pseudo-terminal: %v", err)
-	}
-	ioctl := func(req uintptr, arg unsafe.Pointer) {
-		if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, master.Fd(), req, uintptr(arg)); e != 0 {
-			t.Fatal(e)
-		}
-	}
-	var unlock int32
-	ioctl(syscall.TIOCSPTLCK, unsafe.Pointer(&unlock))
-	var n uint32
-	ioctl(syscall.TIOCGPTN, unsafe.Pointer(&n))
-	slave, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|syscall.O_NOCTTY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	master, slave := openPTYPair(t)
 	size := [4]uint16{30, 100}
-	ioctl(syscall.TIOCSWINSZ, unsafe.Pointer(&size))
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, master.Fd(), syscall.TIOCSWINSZ, uintptr(unsafe.Pointer(&size))); e != 0 {
+		t.Fatal(e)
+	}
 	scr := &screen{changed: make(chan struct{}, 1)}
 	go func() {
 		buf := make([]byte, 4096)
