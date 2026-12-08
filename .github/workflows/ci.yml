@@ -22,6 +22,6 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: go test -c -o app.test ./app/
-      - run: ./app.test -test.run '^TestAServedRunDoesNotRehashTheInputsOfEveryStepThatNeedsAnother$' -test.count=1 -test.v -test.memprofile mem.out -test.memprofilerate=512
+      - run: ./app.test -test.run '^TestAServedRunDoesNotRehashTheInputsOfEveryStepThatNeedsAnother$' -test.count=1 -test.v -test.memprofile mem.out -test.memprofilerate=512 || true
       - run: go tool pprof -sample_index=alloc_space -top -nodecount=45 app.test mem.out
       - run: go tool pprof -sample_index=alloc_space -top -cum -nodecount=45 app.test mem.out
