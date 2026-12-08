@@ -87,3 +87,21 @@ func coverDir(dir string) string {
 	}
 	return strings.TrimSuffix(dir, "/") + "/**"
 }
+
+func packageDeferred(dir string, in []port.DeferredInput) ([]port.DeferredInput, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	out := make([]port.DeferredInput, 0, len(in))
+	for _, d := range in {
+		globs, defaults, err := packageInputs(dir, d.Globs)
+		if err != nil {
+			return nil, err
+		}
+		if defaults {
+			return nil, fmt.Errorf("%q is not a file glob", port.TurboDefault)
+		}
+		out = append(out, port.DeferredInput{Mode: d.Mode, Globs: globs})
+	}
+	return out, nil
+}

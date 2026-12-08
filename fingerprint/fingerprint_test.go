@@ -297,3 +297,17 @@ func TestHashingManyFilesAllocatesNoBufferPerFile(t *testing.T) {
 		t.Fatalf("hashing 200 small files allocated %d bytes: a read buffer per file is back", used)
 	}
 }
+
+func TestADefinitionWithoutDeferredInputsKeepsItsDigest(t *testing.T) {
+	s := port.Step{ID: "t", Run: []string{"echo"}, Inputs: []string{"src/**"}}
+	empty := s
+	empty.Deferred = []port.DeferredInput{}
+	jit := s
+	jit.Deferred = []port.DeferredInput{{Mode: port.DeferJIT, Globs: []string{"gen/**"}}}
+	if fingerprint.Definition(s) != fingerprint.Definition(empty) {
+		t.Fatal("an empty deferred list changed the definition digest, so every key would move")
+	}
+	if fingerprint.Definition(s) == fingerprint.Definition(jit) {
+		t.Fatal("a jit input did not change the definition digest")
+	}
+}
