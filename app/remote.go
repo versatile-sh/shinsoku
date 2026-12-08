@@ -62,18 +62,31 @@ func cacheServeCmd(ctx context.Context, env Env, args []string, stdout io.Writer
 	c := command{name: "cache serve", summary: "Serve a remote cache over the Turborepo HTTP API.", options: []option{
 		{[]string{"dir"}, "<path>", "where the artifacts are kept (required)"},
 		{[]string{"addr"}, "<host:port>", "address to listen on (default 127.0.0.1:8080); a non-loopback address needs a token"},
-		{[]string{"token"}, "<token>", "require this Bearer token (or SHINSOKU_TOKEN, TURBO_TOKEN); without one the server is open"},
+		{[]string{"token"}, "<token>", "require this Bearer token (or SHINSOKU_TOKEN, TURBO_TOKEN); without one the server is open to loopback hosts only"},
+		{[]string{"max-upload"}, "<size>", "refuse an artifact larger than this (default 1gb)"},
+		{[]string{"max-store"}, "<size>", "refuse an upload that would take the stored artifacts past this (default: no bound)"},
 	}}
 	fs := flagSet(c)
 	dir := fs.String("dir", "", "")
 	addr := fs.String("addr", "127.0.0.1:8080", "")
 	token := fs.String("token", "", "")
+	maxUpload := fs.String("max-upload", "", "")
+	maxStore := fs.String("max-store", "", "")
 	positional, err := parseArgs(c, fs, args)
 	if err != nil {
 		return err
 	}
 	if len(positional) > 0 || *dir == "" {
 		return badUsage("cache serve needs --dir <path> and takes no arguments (see shinsoku cache serve --help)")
+	}
+	var limits [2]int64
+	for i, v := range []string{*maxUpload, *maxStore} {
+		if v == "" {
+			continue
+		}
+		if limits[i], err = cache.ParseSize(v); err != nil || limits[i] <= 0 {
+			return badUsage(fmt.Sprintf("cache serve --max-upload and --max-store take a size such as 512mb or 10gb, not %q", v))
+		}
 	}
 	if *token == "" {
 		*token = env.first("SHINSOKU_TOKEN", "TURBO_TOKEN")
@@ -92,7 +105,7 @@ func cacheServeCmd(ctx context.Context, env Env, args []string, stdout io.Writer
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: remote.Server{Dir: root, Token: *token}, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: remote.Server{Dir: root, Token: *token, MaxUpload: limits[0], MaxStore: limits[1]}, ReadHeaderTimeout: 10 * time.Second}
 	fmt.Fprintf(stdout, "shinsoku: serving the remote cache of %s on http://%s\n", root, ln.Addr())
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
@@ -114,9 +127,5 @@ func loopback(addr string) bool {
 	if err != nil {
 		return false
 	}
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return remote.LoopbackHost(host)
 }

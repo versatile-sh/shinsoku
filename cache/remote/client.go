@@ -54,6 +54,9 @@ func (c *Client) request(ctx context.Context, method, hash string, body []byte) 
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, nil, fmt.Errorf("the remote cache address %q is not an http or https URL", c.API)
 	}
+	if c.Token != "" && u.Scheme == "http" && !LoopbackHost(u.Hostname()) {
+		return nil, nil, fmt.Errorf("the remote cache address %q is plain http to a host that is not loopback, so the token is not sent (fix: use https)", c.API)
+	}
 	q := u.Query()
 	switch {
 	case strings.HasPrefix(c.Team, "team_"):
