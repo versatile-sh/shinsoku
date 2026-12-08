@@ -53,6 +53,9 @@ func (*Session) Replay(io.Writer) (int, bool) { return 0, false }
 // Root is empty here.
 func (*Session) Root() string { return "" }
 
+// Quiet is false here.
+func (*Session) Quiet() bool { return false }
+
 // Keep keeps nothing here.
 func (*Session) Keep(Record) bool { return false }
 
