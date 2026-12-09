@@ -17,12 +17,41 @@ import (
 
 func ignoredFunc(ctx context.Context, env Env) func([]string) ([]string, error) {
 	ig, ok := env.Registry.Repo.(interface {
-		Ignored(ctx context.Context, dir string, paths []string) ([]string, error)
+		IgnoredTree(ctx context.Context, dir string) ([]string, error)
 	})
 	if !ok {
 		return nil
 	}
-	return func(rels []string) ([]string, error) { return ig.Ignored(ctx, env.Dir, rels) }
+	return func(rels []string) ([]string, error) {
+		tree, err := ig.IgnoredTree(ctx, env.Dir)
+		if err != nil {
+			return nil, err
+		}
+		return ignoredBy(tree, rels), nil
+	}
+}
+
+func ignoredBy(tree, rels []string) []string {
+	set := make(map[string]bool, len(tree))
+	for _, t := range tree {
+		set[t] = true
+	}
+	var out []string
+	for _, rel := range rels {
+		if set[rel] || ignoredDir(set, rel) {
+			out = append(out, rel)
+		}
+	}
+	return out
+}
+
+func ignoredDir(set map[string]bool, rel string) bool {
+	for i := range len(rel) {
+		if rel[i] == '/' && set[rel[:i+1]] {
+			return true
+		}
+	}
+	return false
 }
 
 func jsTargets(ctx context.Context, env Env, gate func() (port.Gate, error), patterns, filters []string, stderr io.Writer) (bool, []string, error) {
