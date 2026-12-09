@@ -109,7 +109,7 @@ gates:
 func TestOnlyPassingStepsAreStoredAndACachedStepIsNeverCountedAsPassed(t *testing.T) {
 	p := newCacheProject(t, passFail, map[string]string{"src/a.txt": "a"})
 	first, one := p.run(t)
-	if first.code != app.ExitFail || one.Cache.Stored != 1 || byID(one)["ok"].Cache.Decision != schema.CacheAbsent {
+	if first.code != 3 || one.Cache.Stored != 1 || byID(one)["ok"].Cache.Decision != schema.CacheAbsent {
 		t.Fatalf("first: %d %+v\n%s", first.code, one.Cache, first.stderr)
 	}
 	if _, n, _, _ := p.status(t, "bad"); n != 0 {
@@ -123,7 +123,7 @@ func TestOnlyPassingStepsAreStoredAndACachedStepIsNeverCountedAsPassed(t *testin
 	p.commit(3)
 	third, three := p.runText(t)
 	ok := byID(three)["ok"]
-	if third.code != app.ExitFail || three.Status != schema.StatusFailed || ok.Status != schema.StatusCached || ok.Cache.From != two.Name || !strings.Contains(third.stdout, "FAILED in") || !strings.Contains(third.stdout, "(1 ran, 1 cached, 0 unaffected)") {
+	if third.code != 3 || three.Status != schema.StatusFailed || ok.Status != schema.StatusCached || ok.Cache.From != two.Name || !strings.Contains(third.stdout, "FAILED in") || !strings.Contains(third.stdout, "(1 ran, 1 cached, 0 unaffected)") {
 		t.Fatalf("third: %d %s %+v %+v\n%s", third.code, three.Status, ok, ok.Cache, third.stdout)
 	}
 	if !strings.Contains(third.stdout, "cached   ok  from run "+two.Name) || strings.Contains(third.stdout, "ok       ok") {

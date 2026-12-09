@@ -104,6 +104,7 @@ shinsoku <command> [flags]
 | `ls [package...] [--packages] [--output=pretty\|json]` | Lists the tasks and, in a JS workspace, the package manager and every package with its directory. `ls <package...>` prints each named package: directory, the workspace packages it depends on, its dependents and its tasks. With `--packages`, lists the Go packages of each `go:` task. `--output=json` is `--json`. |
 | `report [run]` | Prints a run. The default is the latest. |
 | `query packages\|tasks\|affected` | The workspace packages, the tasks, or what a change affects and why, as a table or stable JSON. See [Query](#query). |
+| `query '<graphql>'\|file.gql [--variables v]`, `query --schema` | A GraphQL query over the same data, printed as `{"data": ...}`; `--schema` prints the schema. See [GraphQL](#graphql). |
 | `cache status` | How many entries each task has, and the agreement streak. |
 | `cache clear [--task id]` | Deletes cached results of one task, or of every task. |
 | `graph [--packages]` | The task graph as DOT, Mermaid, JSON, SVG or a self-contained HTML page (`--format`). `--packages` adds Go packages and their imports. |
@@ -136,7 +137,7 @@ shinsoku <command> [flags]
 | `--parallel` | Deprecated. Run the selected tasks at once, without the tasks they need and ignoring `--concurrency`. |
 | `--remote-only` | Deprecated. Same as `--cache=local:,remote:rw`. |
 | `--daemon`, `--no-daemon` | Deprecated and ignored. |
-| `--continue`, `--fail-fast` | Keep going after a failure, or stop. `--continue` is the default. |
+| `--continue[=true\|false\|always]`, `--fail-fast` | Keep going after a failure, skipping the tasks that need it (default; also `dependencies-successful`), or stop (`false`, `never`, `--fail-fast`). `always` also runs the tasks whose needs failed or timed out; a stopped run still starts nothing new. |
 | `--output-logs full\|hash-only\|new-only\|errors-only\|none` | What each task shows: its output (a hit replays the cached log) and its start and end lines; only its key; only tasks that ran; only failed tasks; nothing. |
 | `--log-order stream\|grouped\|auto` | Print each task output line as it comes, or a task's output together when it ends. `auto` (default) is `grouped` when `CI` is set, else `stream`; `TURBO_LOG_ORDER` sets it when the flag is absent. |
 | `--log-prefix task\|none\|auto` | Put `<package>:<task>: ` (or `<step>: `) before each output line, or not. `auto` is `task`. |
@@ -152,7 +153,7 @@ shinsoku <command> [flags]
 | `--executor name` | Which executor runs the commands. `local` is the default. |
 | `--cwd dir` | Read the configuration and `.shinsoku/` from `dir`. |
 
-Exit 0 when every task passed or was cached. Exit 1 when a task failed. Exit 2 for a usage or configuration error.
+Exit 0 when every task passed or was cached. When a task failed, `run` exits with the highest exit code of the failed tasks, as Turborepo does (1 when none exited with a code above 1, such as a timeout). Exit 2 for a usage or configuration error, which a task exiting 2 shares.
 
 Environment variables set the same options as Turborepo's. A flag wins over its variable, and a variable wins over the configuration file. An empty variable is unset; a bad value exits 2 and names the variable. A switch takes `true`, `1`, `false` or `0`.
 
@@ -295,6 +296,7 @@ A change never counts when git ignores it, when it is in `.shinsoku/`, `.git/` o
 | `turbo run build` with a `build` task in `turbo.json` | a `shinsoku.json` task `build` without `command` |
 | `turbo query affected [--tasks] [--exit-code]` | `shinsoku query affected [--tasks] [--exit-code]`: [Query](#query) |
 | `turbo query ls` | `shinsoku query packages` (`query ls` works too) |
+| `turbo query "<graphql>" [--variables file]`, `turbo query --schema` | `shinsoku query "<graphql>" [--variables file\|json]`, `shinsoku query --schema`: [GraphQL](#graphql); the playground only with `query --playground` |
 | `turbo boundaries` | `shinsoku boundaries`: [Boundaries](#boundaries) |
 | `turbo run --graph` | `shinsoku graph` and `shinsoku run --graph` |
 | `turbo watch` | `shinsoku watch` |
@@ -516,6 +518,30 @@ With a persistent `dev` task, `shinsoku run dev` starts `web#dev` and `docs#dev`
 ```
 
 Here `web` depends on `a`, which depends on `b`, so its `dependencies` (every package it depends on, directly or not) are `a` and `b`. `head` is present only when one is set; `affected` only for `query affected` and `--affected`; `packages` (for `query packages` and `query affected`) or `tasks` (for `query tasks` and `query affected --tasks`) is always present and always an array, `[]` when nothing matches. A task carries the reasons of its package. The affected set and the reason of each package agree with `turbo query affected` (checked against Turborepo 2.11.14 with `mise run turbo-diff`); where Turborepo gives one reason, shinsoku lists every one.
+
+<a id="graphql"></a>
+
+#### GraphQL
+
+`shinsoku query '<query>'`, or a `.gql` or `.graphql` file, runs a GraphQL query over the packages, tasks, affected packages and tasks, and the global environment, and prints `{"data": ...}`. `shinsoku query --schema` prints the schema in SDL. `--variables` takes a JSON object, or a file that holds one; `--gate` and `--cwd` apply as above, and the flags of `query packages|tasks|affected` are refused with a query.
+
+```sh
+shinsoku query 'query { packages { items { name path } } }'
+shinsoku query '{ affectedPackages(base: "origin/main") { items { name reason { __typename ... on FileChanged { filePath } } } } }'
+shinsoku query 'query($tasks: [String!]) { affectedTasks(tasks: $tasks) { items { fullName } withDependencies { length items { fullName } } } globalEnvironment { env passThroughEnv } }' --variables '{"tasks": ["build"]}'
+```
+
+| Root field | Returns |
+|---|---|
+| `packages` | Every workspace package. |
+| `package(name)` | One package, or `null`. |
+| `affectedPackages(base, head)` | The affected packages, each with its first `reason`. |
+| `affectedTasks(base, head, tasks)` | The tasks of the affected packages, or only the tasks named. |
+| `globalEnvironment` | `env` (the `globalEnv` names and the names of the values every task gets) and `passThroughEnv` of the root `shinsoku.json` or `turbo.json`; empty for `shinsoku.yml`. |
+
+A collection has `items`, `length` and `count`, and a task collection `withDependencies` (its tasks and every task they need). A package has `name`, `path`, `tasks`, `directDependencies`, `allDependencies`, `directDependents`, `allDependents` and `reason`; a task has `name`, `fullName`, `package`, `script`, `command`, `directDependencies`, `allDependencies`, `withDependencies`, `environment`, `tags`, `inputs`, `outputs`, `cache`, `persistent` and `reason`. A `reason` is one of `FileChanged { filePath }`, `GlobalDepsChanged { filePath }`, `LockfileChanged { detail }`, `DependencyChanged { dependencyName path }` and `ScmError { message }`; select `__typename` and the fields with `... on Type { }`.
+
+The subset is one `query` operation with an optional name and variables (with defaults), fields, aliases, arguments, inline fragments and `__typename`. Named fragments, directives, block strings, mutations and subscriptions are refused, as are an unknown field or argument, a missing required argument, an undeclared variable and a value in `--variables` the query does not declare. A query is at most 256 KiB, nests at most 64 levels (selections, list and object values, and types), and holds at most 2000 fields and 100 aliases. Each refusal prints `{"data": null, "errors": [{"message", "locations": [{"line", "column"}]}]}` and exits 2. Turborepo's `packages(filter)`, `taskFilter`, package `tags`, `hash` and `logFile` are not implemented. `shinsoku query --playground [--addr host:port]` serves a small page to run queries in a browser, until Ctrl-C; it is served only on request, never by `shinsoku query` alone (which exits 2 with the usage). It listens on a loopback address only (default `127.0.0.1` on a free port, printed): a name in `--addr` must resolve to loopback addresses only, and the address it bound is checked again. It answers only requests whose `Host` is a loopback name with the port it listens on, so another site cannot reach it through DNS rebinding, takes queries only as `application/json` `POST /graphql` (a cross-site form cannot send one), and sends the page with a content security policy; a body is at most 1 MiB, and a request must arrive within 30 seconds. Each query reads the workspace again, so edits show without a restart.
 
 <a id="boundaries"></a>
 

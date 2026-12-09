@@ -126,7 +126,7 @@ func TestFailedNeedIsSkippedAndExitIsOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := cli(t, newEnv(t, dir), "run")
-	if r.code != app.ExitFail || !strings.Contains(r.stdout, "FAIL     a") || !strings.Contains(r.stdout, "skipped  b  needs a, which failed") {
+	if r.code != 4 || !strings.Contains(r.stdout, "FAIL     a") || !strings.Contains(r.stdout, "skipped  b  needs a, which failed") {
 		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 }

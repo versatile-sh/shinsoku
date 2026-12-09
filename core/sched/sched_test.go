@@ -142,6 +142,35 @@ func TestKeepGoingRunsEveryIndependentStep(t *testing.T) {
 	}
 }
 
+func TestAlwaysRunsTheDependentsOfAFailedStep(t *testing.T) {
+	g := port.Gate{Name: "check", Steps: []port.Step{step("tools"), step("lint", "tools"), step("report", "lint"), step("docs")}}
+	s := sched.Scheduler{Now: clock(), Run: outcomes(map[string]port.Outcome{"tools": failed(2), "lint": {Status: schema.StatusTimedOut, ExitCode: schema.NoExit}})}
+	res := s.Execute(t.Context(), g, sched.Options{Jobs: 1, Always: true})
+	want := map[string]schema.Status{"tools": schema.StatusFailed, "lint": schema.StatusTimedOut, "report": schema.StatusPassed, "docs": schema.StatusPassed}
+	got := statuses(res)
+	for id, st := range want {
+		if got[id] != st {
+			t.Errorf("%s: %s, want %s", id, got[id], st)
+		}
+	}
+	if res.Status != schema.StatusFailed {
+		t.Errorf("run status %s", res.Status)
+	}
+}
+
+func TestAlwaysStillSkipsWhatAStoppedRunNeverStarted(t *testing.T) {
+	g := port.Gate{Name: "check", Steps: []port.Step{step("a"), step("b", "a")}}
+	ctx, cancel := context.WithCancel(t.Context())
+	run := func(context.Context, port.Step) port.Outcome {
+		cancel()
+		return port.Outcome{Status: schema.StatusCancelled, ExitCode: schema.NoExit}
+	}
+	got := statuses(sched.Scheduler{Now: clock(), Run: run}.Execute(ctx, g, sched.Options{Jobs: 1, Always: true}))
+	if got["a"] != schema.StatusCancelled || got["b"] != schema.StatusSkipped {
+		t.Fatalf("statuses %v", got)
+	}
+}
+
 func TestLocksNeverOverlap(t *testing.T) {
 	var steps []port.Step
 	for i := range 6 {
