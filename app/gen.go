@@ -32,7 +32,7 @@ var genCommand = command{
 		{[]string{"type"}, "<package|app>", "gen workspace: the folder kind it goes in (default package)"},
 		{[]string{"copy"}, "<package>", "gen workspace: copy the tracked files of this workspace package and rename it; a URL is refused,\nshinsoku fetches no code from the network"},
 		{[]string{"empty"}, "", "gen workspace: an empty package (the default without --copy)"},
-		{[]string{"args"}, "<answer...>", "gen <generator>: answers to its prompts, in the order generator.json lists them"},
+		{[]string{"args"}, "<answer...>", "gen <generator>: answers to its prompts, in the order generator.json lists them;\n--args -- <answer...> takes every argument after -- as an answer, also one starting with -"},
 		{[]string{"root"}, "<dir>", "the root of the repository (the same as --cwd)"},
 		{[]string{"destination"}, "<dir>", "the folder to write in, relative to the project (default: from the workspace, or the generator's destination)"},
 		{[]string{"dry-run"}, "", "print the files that would be written and write nothing"},
@@ -118,6 +118,7 @@ func loadGenerator(env Env, name string) (generate.Generator, func(), error) {
 
 type genOptions struct {
 	cwd, destination, name, kind, copy string
+	manifest                           string
 	dry, force, empty                  bool
 	answers                            []string
 	values                             map[string]string
@@ -159,6 +160,10 @@ func parseGenFlags(args []string, prompts []generate.Prompt) (genOptions, error)
 			for i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 				i++
 				o.answers = append(o.answers, args[i])
+			}
+			if i+1 < len(args) && args[i+1] == "--" {
+				o.answers = append(o.answers, args[i+2:]...)
+				i = len(args)
 			}
 			if len(o.answers) == 0 {
 				return genOptions{}, badUsage("--args needs at least one answer")
@@ -307,6 +312,7 @@ func genWorkspace(ctx context.Context, env Env, args []string, stdout io.Writer)
 		if files, err = copyPackage(ctx, env, o.copy, o.name, dest); err != nil {
 			return err
 		}
+		o.manifest = path.Join(dest, "package.json")
 	}
 	return writePlan(env, files, o, stdout)
 }
@@ -339,7 +345,7 @@ func emptyManifest(name string) []byte {
 type newPackage struct{ name, dir string }
 
 func writePlan(env Env, files []generate.File, o genOptions, stdout io.Writer) error {
-	pkgs, err := placePackages(env, files)
+	pkgs, err := placePackages(env, files, o.manifest)
 	if err != nil {
 		return err
 	}
@@ -381,10 +387,10 @@ func writePlan(env Env, files []generate.File, o genOptions, stdout io.Writer) e
 	return nil
 }
 
-func placePackages(env Env, files []generate.File) ([]newPackage, error) {
+func placePackages(env Env, files []generate.File, only string) ([]newPackage, error) {
 	var manifests []generate.File
 	for _, f := range files {
-		if path.Base(f.Path) == "package.json" && path.Dir(f.Path) != "." {
+		if path.Base(f.Path) == "package.json" && path.Dir(f.Path) != "." && (only == "" || f.Path == only) {
 			manifests = append(manifests, f)
 		}
 	}

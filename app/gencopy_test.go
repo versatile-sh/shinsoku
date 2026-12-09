@@ -25,6 +25,9 @@ func copyProject(t *testing.T) (string, app.Env) {
 	files["packages/ui/package.json"] = copiedManifest
 	files["packages/ui/src/index.ts"] = "export const ui = 1\n"
 	files["packages/ui/run.sh"] = "#!/bin/sh\n"
+	files["packages/ui/src/package.json"] = `{"type":"module"}`
+	files["packages/ui/.env"] = "TOKEN=tracked\n"
+	files["packages/ui/gone.txt"] = "deleted after the commit\n"
 	dir, extra := jsProject(t, files)
 	if err := os.Chmod(filepath.Join(dir, "packages/ui/run.sh"), 0o755); err != nil {
 		t.Fatal(err)
@@ -33,6 +36,9 @@ func copyProject(t *testing.T) (string, app.Env) {
 	gitIn(t, dir, "add", ".")
 	gitIn(t, dir, "commit", "-q", "-m", "init")
 	writeFiles(t, dir, map[string]string{"packages/ui/untracked.txt": "not copied", "packages/ui/node_modules/x/index.js": "ignored"})
+	if err := os.Remove(filepath.Join(dir, "packages/ui/gone.txt")); err != nil {
+		t.Fatal(err)
+	}
 	return dir, newEnv(t, dir, extra...)
 }
 
@@ -46,10 +52,12 @@ func TestGenWorkspaceCopyCopiesTheTrackedFilesAndRenamesThePackage(t *testing.T)
 	if got := readFile(t, dir, "packages/ui2/package.json"); got != want {
 		t.Fatalf("package.json\n%s\nwant\n%s", got, want)
 	}
-	if got := readFile(t, dir, "packages/ui2/src/index.ts"); got != "export const ui = 1\n" {
-		t.Fatalf("src/index.ts %q", got)
+	for file, want := range map[string]string{"src/index.ts": "export const ui = 1\n", "src/package.json": `{"type":"module"}`, ".env": "TOKEN=tracked\n"} {
+		if got := readFile(t, dir, "packages/ui2/"+file); got != want {
+			t.Fatalf("%s %q, want %q", file, got, want)
+		}
 	}
-	for _, gone := range []string{"packages/ui2/untracked.txt", "packages/ui2/node_modules", "packages/ui2/README.md"} {
+	for _, gone := range []string{"packages/ui2/untracked.txt", "packages/ui2/node_modules", "packages/ui2/README.md", "packages/ui2/gone.txt"} {
 		if _, err := os.Stat(filepath.Join(dir, gone)); !os.IsNotExist(err) {
 			t.Fatalf("%s was copied: %v", gone, err)
 		}
@@ -96,6 +104,25 @@ func TestGenWorkspaceCopyRefusesWhatItCannotCopy(t *testing.T) {
 	}
 }
 
+func TestGenWorkspaceCopyRefusesATrackedSymlink(t *testing.T) {
+	dir, env := copyProject(t)
+	if err := os.Symlink("src/index.ts", filepath.Join(dir, "packages/ui/link.ts")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symbolic links need developer mode on Windows: %v", err)
+		}
+		t.Fatal(err)
+	}
+	gitIn(t, dir, "add", "packages/ui/link.ts")
+	gitIn(t, dir, "commit", "-q", "-m", "link")
+	r := cli(t, env, "gen", "workspace", "--copy", "ui", "--name", "fresh")
+	if r.code != app.ExitUsage || !strings.Contains(r.stderr, "packages/ui/link.ts is not one") {
+		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "packages/fresh")); !os.IsNotExist(err) {
+		t.Fatalf("a refused copy wrote files: %v", err)
+	}
+}
+
 func TestGenWorkspaceCopyNeedsGit(t *testing.T) {
 	dir, extra := jsProject(t, genFixture())
 	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))
@@ -120,6 +147,9 @@ func TestGenArgsAnswerThePromptsInOrderAndRootIsTheProject(t *testing.T) {
 		t.Fatalf("package.json %s", got)
 	}
 	env.Dir = dir
+	if r := cli(t, env, "gen", "lib", "--force", "--args", "Dash Lib", "--", "-x"); r.code != app.ExitOK || !strings.Contains(readFile(t, dir, "packages/dash-lib/package.json"), `"license":"-x"`) {
+		t.Fatalf("--args --: %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
 	for args, want := range map[string]string{
 		"--args a b c":            "3 answers",
 		"--name x --args y":       "answer the same prompt",
