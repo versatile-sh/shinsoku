@@ -136,7 +136,7 @@ shinsoku <command> [flags]
 | `--parallel` | Deprecated. Run the selected tasks at once, without the tasks they need and ignoring `--concurrency`. |
 | `--remote-only` | Deprecated. Same as `--cache=local:,remote:rw`. |
 | `--daemon`, `--no-daemon` | Deprecated and ignored. |
-| `--continue`, `--fail-fast` | Keep going after a failure, or stop. `--continue` is the default. |
+| `--continue[=true\|false\|always]`, `--fail-fast` | Keep going after a failure, skipping the tasks that need it (default; also `dependencies-successful`), or stop (`false`, `never`, `--fail-fast`). `always` also runs the tasks whose needs failed or timed out; a stopped run still starts nothing new. |
 | `--output-logs full\|hash-only\|new-only\|errors-only\|none` | What each task shows: its output (a hit replays the cached log) and its start and end lines; only its key; only tasks that ran; only failed tasks; nothing. |
 | `--log-order stream\|grouped\|auto` | Print each task output line as it comes, or a task's output together when it ends. `auto` (default) is `grouped` when `CI` is set, else `stream`; `TURBO_LOG_ORDER` sets it when the flag is absent. |
 | `--log-prefix task\|none\|auto` | Put `<package>:<task>: ` (or `<step>: `) before each output line, or not. `auto` is `task`. |
@@ -152,7 +152,7 @@ shinsoku <command> [flags]
 | `--executor name` | Which executor runs the commands. `local` is the default. |
 | `--cwd dir` | Read the configuration and `.shinsoku/` from `dir`. |
 
-Exit 0 when every task passed or was cached. Exit 1 when a task failed. Exit 2 for a usage or configuration error.
+Exit 0 when every task passed or was cached. When a task failed, `run` exits with the highest exit code of the failed tasks, as Turborepo does (1 when none exited with a code above 1, such as a timeout). Exit 2 for a usage or configuration error, which a task exiting 2 shares.
 
 Environment variables set the same options as Turborepo's. A flag wins over its variable, and a variable wins over the configuration file. An empty variable is unset; a bad value exits 2 and names the variable. A switch takes `true`, `1`, `false` or `0`.
 

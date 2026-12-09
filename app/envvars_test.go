@@ -105,7 +105,7 @@ func TestTheLogFileVariableWritesTheRecordsAlsoWhenTheRunFails(t *testing.T) {
 	file := map[string]string{"shinsoku.json": `{"tasks": {"bad": {"command": "echo broke && exit 3"}}}`}
 	env := flagsEnv(t, file)
 	env.Environ = append(env.Environ, "TURBO_LOG_FILE=logs/run.json")
-	if r := cli(t, env, "run"); r.code != app.ExitFail || !strings.Contains(r.stdout, "bad: broke") {
+	if r := cli(t, env, "run"); r.code != 3 || !strings.Contains(r.stdout, "bad: broke") {
 		t.Fatalf("%d %s %s", r.code, r.stdout, r.stderr)
 	}
 	data, err := os.ReadFile(filepath.Join(env.Dir, "logs", "run.json"))
@@ -157,7 +157,7 @@ func TestTheRootTurboJSONVariableReadsTheFileItNames(t *testing.T) {
 func TestTheCacheDirVariableIsWhereRunWritesAndCacheStatusReads(t *testing.T) {
 	p := newCacheProject(t, passFail, map[string]string{"src/a.txt": "a"})
 	p.setEnviron(append(slices.Clone(os.Environ()), "TURBO_CACHE_DIR=from-env"))
-	if r, _ := p.run(t); r.code != app.ExitFail {
+	if r, _ := p.run(t); r.code != 3 {
 		t.Fatalf("%d %s", r.code, r.stderr)
 	}
 	if entries, err := os.ReadDir(filepath.Join(p.dir, "from-env")); err != nil || len(entries) == 0 {

@@ -12,6 +12,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Added
 
+- `--continue=always` runs a task even when a task it needs failed or timed out, as Turborepo does; `--continue` alone keeps its meaning (skip only the dependents of a failure).
 - `gen workspace --copy <package>` copies the files git tracks in a workspace package (named or by folder) to a new package and rewrites only the `name` of its `package.json`; a URL source is refused, as shinsoku fetches no code from the network. `--empty` is accepted (the default), `gen <generator> --args <answer...>` answers the prompts in order, (`--args -- -x` for an answer starting with `-`), and `--root <dir>` is `--cwd`. Only the copy's top-level `package.json` is a package; a nested one (`src/package.json`) is copied as a plain file.
 - `run --json` prints NDJSON records on stdout, one per line, `{"timestamp","source","level","text"}`, for shinsoku's own lines (`source` `turbo`, `level` `info`, `warn` or `error`) and each task's output (`source` the task, `level` `stdout`), with escape sequences (CSI, OSC, DCS, SOS, PM, APC, single-character escapes, their 8-bit C1 forms) and control characters other than tab removed; `--log-file[=path]` (or `TURBO_LOG_FILE=<path>`) writes the same records to a file under the project, a JSON array valid after every record, mode `0600`, default `.shinsoku/logs/<UTC time>.json`; a path outside the project, also through a symbolic link, exits 2.
 - `shinsoku login [--api] [--token] [--manual]` and `logout [--api]`: store or drop a remote cache token in `auth.json` of the user config folder; the token comes from the flag, `SHINSOKU_TOKEN` or `TURBO_TOKEN`, or one line of stdin (without echo at a terminal), and is checked against the server first. `shinsoku link [--api] [--scope] [--yes]` and `unlink` write and remove `.shinsoku/remote.json`; a linked repository uses the remote cache by default. Browser and SSO login are not available, as shinsoku has no login service.
@@ -48,6 +49,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Changed
 
+- `run` exits with the highest exit code of its failed tasks, as Turborepo does, instead of 1; a run whose failed tasks exited 1 or never exited (a timeout) still exits 1.
 - **Breaking**: a generator prompt may no longer be named `args` or `root`, which `gen` now reads itself; such a `generator.json` fails to load with the reason.
 - **Breaking**: `run --json` prints NDJSON records instead of the run report at the end; read the report with `shinsoku report --json` after the run. `TURBO_LOG_FILE=<path>` writes the records instead of a copy of `report.json`. `--dry --json` is unchanged.
 - In loose env mode, `TURBO_API`, `TURBO_TOKEN`, `TURBO_TEAM`, `TURBO_REMOTE_CACHE_SIGNATURE_KEY`, `TURBO_SCM_BASE`, `TURBO_SCM_HEAD` and their `SHINSOKU_` forms no longer reach a key, so a token or key rotation keeps the cache. On a machine that exports any of them, every loose-mode key moves once.

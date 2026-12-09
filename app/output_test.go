@@ -38,7 +38,7 @@ func printedBefore(t *testing.T, out, first, second string) {
 func TestEveryOrderPrintsTheTaskOutputPrefixedBeforeItsEndLine(t *testing.T) {
 	for _, order := range []string{"stream", "grouped", "auto"} {
 		r := cli(t, outputEnv(t), "run", "--concurrency=1", "--log-order="+order)
-		if r.code != app.ExitFail {
+		if r.code != 3 {
 			t.Fatalf("%s: exit %d\n%s%s", order, r.code, r.stdout, r.stderr)
 		}
 		for _, line := range []string{"a: one\n", "a: two\n", "b: bee\n", "bad: broke\n"} {
