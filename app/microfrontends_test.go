@@ -83,7 +83,7 @@ func mfeProject(t *testing.T) (string, []string, string, string) {
 			}
 		}
 	})
-	extra := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "MFE_HELPER=" + exe, "SHINSOKU_MFE_HELPER=1", "MFE_PIDS=" + pids}
+	extra := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "MFE_HELPER=" + exe, "SHINSOKU_MFE_HELPER=1", "MFE_PIDS=" + pids, "TURBO_ENV_MODE=loose"}
 	return dir, extra, proxy, pids
 }
 
@@ -209,7 +209,7 @@ func brokenMFEProject(t *testing.T) (string, []string) {
 	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte("#!/bin/sh\ntouch \"$RAN/$(basename \"$PWD\")-$2\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return dir, []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "RAN=" + ran}
+	return dir, []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "RAN=" + ran, "TURBO_ENV_MODE=loose"}
 }
 
 func TestABrokenMicrofrontendsFileOnlyStopsTheRunsItConcerns(t *testing.T) {

@@ -41,7 +41,7 @@ func jsProject(t *testing.T, files map[string]string) (string, []string) {
 		t.Fatal(err)
 	}
 	order := filepath.Join(t.TempDir(), "order.log")
-	return dir, []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "ORDER_LOG=" + order}
+	return dir, []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "ORDER_LOG=" + order, "TURBO_ENV_MODE=loose"}
 }
 
 func orderLog(t *testing.T, extra []string) []string {
