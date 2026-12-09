@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -17,7 +18,6 @@ import (
 	"github.com/versatile-sh/shinsoku/core/cache"
 	"github.com/versatile-sh/shinsoku/core/plan"
 	"github.com/versatile-sh/shinsoku/port"
-	fsstore "github.com/versatile-sh/shinsoku/store/fs"
 	"github.com/versatile-sh/shinsoku/tui/term"
 )
 
@@ -68,8 +68,17 @@ type runOptions struct {
 	logPrefix  string
 	single     bool
 	preflight  bool
+	logOn      bool
+	logFile    string
 	uiFromEnv  bool
+	given      remoteGiven
 	env        envRest
+}
+
+type remoteGiven struct {
+	cache     bool
+	preflight bool
+	signature bool
 }
 
 const (
@@ -141,6 +150,7 @@ func parseRunEnv(args []string, cpus int, lookup lookupFunc) (runOptions, error)
 	fs.StringVar(&o.logPrefix, "log-prefix", prefixAuto, "")
 	fs.BoolVar(&o.single, "single-package", false, "")
 	fs.BoolVar(&o.preflight, "preflight", false, "")
+	fs.Var(graphValue{on: &o.logOn, file: &o.logFile}, "log-file", "")
 	tasks, rest, err := parseArgsRest(runCommand, fs, args)
 	cli := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { cli[f.Name] = true })
@@ -157,6 +167,7 @@ func parseRunEnv(args []string, cpus int, lookup lookupFunc) (runOptions, error)
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	o.uiFromEnv, o.summarize = fromEnv["ui"], o.summarize || o.env.summarize
+	o.given = remoteGiven{cache: set["cache"] || set["remote-only"], preflight: set["preflight"], signature: set["signature"]}
 	o.tasks, o.passArgs = tasks, rest
 	o.logsFlag, o.jobsFlag, o.noInfer = set["output-logs"], set["concurrency"] || set["jobs"], !infer
 	if o.profile && o.anon {
@@ -182,6 +193,9 @@ func parseRunEnv(args []string, cpus int, lookup lookupFunc) (runOptions, error)
 	}
 	if o.dry != "" && o.asJSON {
 		o.dry = "json"
+	}
+	if !set["log-file"] && o.env.logFile != "" {
+		o.logOn, o.logFile = true, o.env.logFile
 	}
 	return o, o.check()
 }
@@ -273,7 +287,7 @@ func (env Env) at(cwd string) (Env, error) {
 	return env, nil
 }
 
-func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) error {
+func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) (err error) {
 	o, err := parseRunEnv(args, env.CPUs, env.lookup)
 	if err != nil {
 		return err
@@ -281,6 +295,52 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	if env, err = env.at(o.cwd); err != nil {
 		return err
 	}
+	if o.dry == "" && !o.graph {
+		var records *recordLog
+		if records, stdout, stderr, err = o.openRecords(env, stdout, stderr); err != nil {
+			return err
+		}
+		if records != nil {
+			defer func() {
+				flushRecords(stdout, stderr)
+				if err != nil && !errors.Is(err, errFailed) {
+					records.add(recordSource, levelError, err.Error())
+				}
+				err = errors.Join(err, records.close())
+			}()
+			return runRecorded(ctx, env, o, records, stdout, stderr)
+		}
+	}
+	return runRecorded(ctx, env, o, nil, stdout, stderr)
+}
+
+func (o runOptions) openRecords(env Env, stdout, stderr io.Writer) (*recordLog, io.Writer, io.Writer, error) {
+	if !o.asJSON && !o.logOn {
+		return nil, stdout, stderr, nil
+	}
+	var ndjson io.Writer
+	if o.asJSON {
+		ndjson = &lockedWriter{w: stdout}
+	}
+	records, err := openRecordLog(env, ndjson, o.logFile, o.logOn)
+	if err != nil {
+		return nil, stdout, stderr, err
+	}
+	if o.asJSON {
+		return records, &recordWriter{log: records, level: levelInfo}, &recordWriter{log: records, level: levelWarn}, nil
+	}
+	return records, &recordWriter{log: records, level: levelInfo, echo: stdout}, &recordWriter{log: records, level: levelWarn, echo: stderr}, nil
+}
+
+func flushRecords(writers ...io.Writer) {
+	for _, w := range writers {
+		if r, ok := w.(*recordWriter); ok {
+			r.flush()
+		}
+	}
+}
+
+func runRecorded(ctx context.Context, env Env, o runOptions, records *recordLog, stdout, stderr io.Writer) error {
 	env.SinglePackage = o.single
 	order, err := env.logOrder(o.logOrder)
 	if err != nil {
@@ -291,7 +351,6 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	for _, n := range o.notices {
 		fmt.Fprintf(stderr, "shinsoku: %s\n", n)
 	}
-	o = o.withRemote(env, stderr)
 	cfg, err := loadConfig(env)
 	if err != nil {
 		return err
@@ -299,6 +358,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	for _, n := range cfg.Notices {
 		fmt.Fprintf(stderr, "shinsoku: %s\n", n)
 	}
+	o = o.withRemote(env, cfg.Remote, stderr)
 	g, err := pickGate(cfg, o.gate)
 	if err != nil {
 		return err
@@ -348,16 +408,14 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	}
 	defer stopProxy()
 	spec := runSpec{
-		gate: scoped, jobs: o.jobs, failFast: o.failFast, keepTmp: o.keepTmp, label: o.label, asJSON: o.asJSON,
+		gate: scoped, jobs: o.jobs, failFast: o.failFast, keepTmp: o.keepTmp, label: o.label, asJSON: o.asJSON && records == nil,
 		allowDirty: o.allowDirty, executor: executor, logs: o.explicitLogs(), summarize: o.summarize, cache: cached, affected: why,
+		records: records,
 	}
 	spec.ui = chooseUI(env, o, cfg, stderr)
 	spec.logOrder, spec.logPrefix = order, o.logPrefix != prefixNone
 	report, dir, err := execute(ctx, env, spec, stdout, stderr)
 	if err != nil {
-		return err
-	}
-	if err := copyLogFile(env, o.env.logFile, dir); err != nil {
 		return err
 	}
 	if prof != nil {
@@ -474,27 +532,4 @@ func dryRun(ctx context.Context, env Env, g port.Gate, cached *cacheSpec, o runO
 		}
 	}
 	return env.Registry.reporter(asJSON).Plan(stdout, view)
-}
-
-func copyLogFile(env Env, target string, dir port.RunDir) error {
-	if target == "" {
-		return nil
-	}
-	target = filepath.Clean(env.file(target))
-	data, err := os.ReadFile(filepath.Join(dir.Path, fsstore.ReportFile))
-	if err != nil {
-		return fmt.Errorf("TURBO_LOG_FILE: %w", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
-		return fmt.Errorf("TURBO_LOG_FILE: %w", err)
-	}
-	root, err := os.OpenRoot(filepath.Dir(target))
-	if err != nil {
-		return fmt.Errorf("TURBO_LOG_FILE: %w", err)
-	}
-	defer root.Close()
-	if err := root.WriteFile(filepath.Base(target), data, 0o600); err != nil {
-		return fmt.Errorf("TURBO_LOG_FILE: %w", err)
-	}
-	return nil
 }

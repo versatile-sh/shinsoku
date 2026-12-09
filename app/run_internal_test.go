@@ -39,7 +39,7 @@ func TestRunFlagsMapToOneSpec(t *testing.T) {
 		"cache-workers":       {[]string{"--cache-workers", "4"}, with(func(o *runOptions) { o.workers = 4 })},
 		"remote timeout":      {[]string{"--remote-cache-timeout=60"}, with(func(o *runOptions) { o.remoteWait = time.Minute })},
 		"remote-only": {[]string{"--remote-only"}, with(func(o *runOptions) {
-			o.cache, o.sources = "local:,remote:rw", cache.Sources{Remote: cache.Access{Read: true, Write: true}}
+			o.cache, o.sources, o.given.cache = "local:,remote:rw", cache.Sources{Remote: cache.Access{Read: true, Write: true}}, true
 			o.notices = []string{"--remote-only is deprecated and will be removed: use --cache=local:,remote:rw"}
 		})},
 		"parallel": {[]string{"--parallel"}, with(func(o *runOptions) {
@@ -49,15 +49,17 @@ func TestRunFlagsMapToOneSpec(t *testing.T) {
 		"daemon flags": {[]string{"--daemon", "--no-daemon"}, with(func(o *runOptions) {
 			o.notices = []string{"--daemon is deprecated and ignored: run uses no daemon", "--no-daemon is deprecated and ignored: run uses no daemon"}
 		})},
-		"continue":         {[]string{"--continue"}, base},
-		"continue=true":    {[]string{"--continue=true"}, base},
-		"continue=deps":    {[]string{"--continue=dependencies-successful"}, base},
-		"continue=false":   {[]string{"--continue=false"}, with(func(o *runOptions) { o.failFast = true })},
-		"continue=never":   {[]string{"--continue=never"}, with(func(o *runOptions) { o.failFast = true })},
-		"fail-fast alias":  {[]string{"--fail-fast"}, with(func(o *runOptions) { o.failFast = true })},
-		"only":             {[]string{"--only", "test"}, with(func(o *runOptions) { o.only, o.tasks = true, []string{"test"} })},
-		"cache read-only":  {[]string{"--cache=local:r"}, with(func(o *runOptions) { o.cache, o.sources = "local:r", cache.Sources{Local: cache.Access{Read: true}} })},
-		"cache off":        {[]string{"--cache="}, with(func(o *runOptions) { o.cache, o.sources = "", cache.Sources{} })},
+		"continue":        {[]string{"--continue"}, base},
+		"continue=true":   {[]string{"--continue=true"}, base},
+		"continue=deps":   {[]string{"--continue=dependencies-successful"}, base},
+		"continue=false":  {[]string{"--continue=false"}, with(func(o *runOptions) { o.failFast = true })},
+		"continue=never":  {[]string{"--continue=never"}, with(func(o *runOptions) { o.failFast = true })},
+		"fail-fast alias": {[]string{"--fail-fast"}, with(func(o *runOptions) { o.failFast = true })},
+		"only":            {[]string{"--only", "test"}, with(func(o *runOptions) { o.only, o.tasks = true, []string{"test"} })},
+		"cache read-only": {[]string{"--cache=local:r"}, with(func(o *runOptions) {
+			o.cache, o.sources, o.given.cache = "local:r", cache.Sources{Local: cache.Access{Read: true}}, true
+		})},
+		"cache off":        {[]string{"--cache="}, with(func(o *runOptions) { o.cache, o.sources, o.given.cache = "", cache.Sources{}, true })},
 		"cache dir":        {[]string{"--cache-dir", "c"}, with(func(o *runOptions) { o.cacheDir = "c" })},
 		"output-logs":      {[]string{"--output-logs=errors-only"}, with(func(o *runOptions) { o.outputLogs, o.logsFlag = logsErrorsOnly, true })},
 		"output-logs none": {[]string{"--output-logs", "none"}, with(func(o *runOptions) { o.outputLogs, o.logsFlag = logsNone, true })},

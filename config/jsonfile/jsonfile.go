@@ -39,20 +39,20 @@ func (Format) Encode(cfg port.Config) ([]byte, error) { return Encode(cfg) }
 // Starter implements port.ConfigFormat.
 func (Format) Starter() []byte { return Starter() }
 
-var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "globalPassThroughEnv", "envMode", "concurrency", "cache", "cacheDir", "cacheMaxAge", "cacheMaxSize", "tools", "ui", "boundaries"}
+var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "globalPassThroughEnv", "envMode", "concurrency", "cache", "cacheDir", "cacheMaxAge", "cacheMaxSize", "tools", "ui", "boundaries", "remoteCache"}
 
 var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "outputLogs", "env", "passThroughEnv", "dir", "locks", "isolate", "timeout", "go", "persistent", "interactive", "interruptible", "with", "tags"}
 
 // Parse reads shinsoku.json content, comments and trailing commas allowed; path is only used in messages. Any broken rule fails the whole file.
 func Parse(path string, data []byte) (port.Config, error) {
-	g, ui, notices, err := parse(data)
+	d, err := parse(data)
 	if err != nil {
 		return port.Config{}, fmt.Errorf("%s: %w", path, invalidError{err})
 	}
-	for i, n := range notices {
-		notices[i] = path + ": " + n
+	for i, n := range d.notices {
+		d.notices[i] = path + ": " + n
 	}
-	return port.Config{Gates: []port.Gate{g}, UI: ui, Notices: notices}, nil
+	return port.Config{Gates: []port.Gate{d.gate}, UI: d.ui, Remote: d.remote, Notices: d.notices}, nil
 }
 
 type document struct {
@@ -64,24 +64,25 @@ type document struct {
 	tasks    map[string]json.RawMessage
 	order    []string
 	notices  []string
+	remote   *port.RemoteCache
 }
 
-func parse(data []byte) (port.Gate, string, []string, error) {
+func parse(data []byte) (document, error) {
 	d, err := read(data)
 	if err != nil {
-		return port.Gate{}, "", nil, err
+		return document{}, err
 	}
 	for _, id := range d.order {
 		s, err := d.step(id, d.tasks[id])
 		if err != nil {
-			return port.Gate{}, "", nil, err
+			return document{}, err
 		}
 		d.gate.Steps = append(d.gate.Steps, s)
 	}
 	if err := plan.ValidateFile(d.gate); err != nil {
-		return port.Gate{}, "", nil, err
+		return document{}, err
 	}
-	return d.gate, d.ui, d.notices, nil
+	return d, nil
 }
 
 func read(data []byte) (document, error) {
@@ -100,6 +101,11 @@ func read(data []byte) (document, error) {
 	if _, err := boundariesOf(top["boundaries"]); err != nil {
 		return document{}, err
 	}
+	var notes []string
+	if d.remote, notes, err = remoteCacheOf(top["remoteCache"]); err != nil {
+		return document{}, err
+	}
+	d.notices = append(d.notices, notes...)
 	if err := decode(top["ui"], &d.ui, "ui", "stream or tui"); err != nil {
 		return document{}, err
 	}
@@ -490,6 +496,9 @@ func Encode(cfg port.Config) ([]byte, error) {
 	}
 	if len(g.Tools) > 0 {
 		doc = append(doc, pair{"tools", g.Tools})
+	}
+	if cfg.Remote != nil {
+		doc = append(doc, pair{"remoteCache", remoteCacheDoc(*cfg.Remote)})
 	}
 	tasks := ordered{}
 	for _, s := range g.Steps {

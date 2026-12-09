@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/versatile-sh/shinsoku/cache/remote"
 	"github.com/versatile-sh/shinsoku/core/cache"
+	"github.com/versatile-sh/shinsoku/port"
 )
 
 func (env Env) first(names ...string) string {
@@ -23,7 +25,22 @@ func (env Env) first(names ...string) string {
 	return ""
 }
 
-func (o runOptions) withRemote(env Env, stderr io.Writer) runOptions {
+func (o runOptions) withRemote(env Env, rc *port.RemoteCache, stderr io.Writer) runOptions {
+	if rc == nil {
+		rc = &port.RemoteCache{}
+	}
+	link, err := readLink(env)
+	if err != nil {
+		fmt.Fprintf(stderr, "shinsoku: %v, so the repository link is ignored\n", err)
+	}
+	if !o.given.cache {
+		switch {
+		case rc.Enabled != nil && !*rc.Enabled:
+			o.sources.Remote = cache.Access{}
+		case link.API != "" && (o.sources.Local.Read || o.sources.Local.Write):
+			o.sources.Remote = cache.Access{Read: true, Write: !o.env.readOnly}
+		}
+	}
 	if !o.sources.Remote.Read && !o.sources.Remote.Write {
 		return o
 	}
@@ -32,24 +49,28 @@ func (o runOptions) withRemote(env Env, stderr io.Writer) runOptions {
 		o.sources.Remote = cache.Access{}
 		return o
 	}
-	api := o.api
+	api := cmp.Or(o.api, env.first("SHINSOKU_API", "TURBO_API"), link.API, rc.APIURL)
 	if api == "" {
-		api = env.first("SHINSOKU_API", "TURBO_API")
+		return off("no remote cache is configured (fix: set --api or SHINSOKU_API, or shinsoku link)")
 	}
-	if api == "" {
-		return off("no remote cache is configured (fix: set --api or SHINSOKU_API)")
+	c := &remote.Client{API: api, Token: o.token, Timeout: cmp.Or(o.remoteWait, rc.Timeout), UploadTimeout: cmp.Or(o.env.uploadWait, rc.UploadTimeout), Preflight: o.preflight}
+	if !o.given.preflight && rc.Preflight != nil {
+		c.Preflight = *rc.Preflight
 	}
-	c := &remote.Client{API: api, Token: o.token, Team: o.team, Timeout: o.remoteWait, UploadTimeout: o.env.uploadWait, Preflight: o.preflight}
+	c.Team = cmp.Or(o.team, env.first("SHINSOKU_TEAM", "TURBO_TEAM", "TURBO_TEAMID"), link.Team, rc.TeamID, rc.TeamSlug)
 	if c.Token == "" {
 		c.Token = env.first("SHINSOKU_TOKEN", "TURBO_TOKEN")
 	}
-	if c.Team == "" {
-		c.Team = env.first("SHINSOKU_TEAM", "TURBO_TEAM", "TURBO_TEAMID")
+	if c.Token == "" {
+		if c.Token, err = env.storedToken(api); err != nil {
+			fmt.Fprintf(stderr, "shinsoku: %v, so the stored token is not used\n", err)
+		}
 	}
-	if o.signature {
+	signature := o.signature || (!o.given.signature && rc.Signature != nil && *rc.Signature)
+	if signature {
 		key := env.first("SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY", "TURBO_REMOTE_CACHE_SIGNATURE_KEY")
 		if key == "" {
-			return off("--signature is on but no signature key is set (fix: set SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY)")
+			return off("signing is on but no signature key is set (fix: set SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY)")
 		}
 		c.SignKey = []byte(key)
 	}
