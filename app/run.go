@@ -401,7 +401,7 @@ func runRecorded(ctx context.Context, env Env, o runOptions, records *recordLog,
 	if err != nil {
 		return err
 	}
-	env.logPlan(stderr, scoped)
+	env.logPlan(stderr, scoped, envModeOf(o.envMode, g))
 	if o.parallel {
 		o.jobs = max(1, len(scoped.Steps))
 	}
@@ -503,8 +503,12 @@ func withRunGraph(g port.Gate, o runOptions) port.Gate {
 	return g
 }
 
+func envModeOf(flagMode string, g port.Gate) string {
+	return cmp.Or(flagMode, g.EnvMode, envLoose)
+}
+
 func withEnvMode(g port.Gate, flagMode, root string, infer bool) port.Gate {
-	strict := cmp.Or(flagMode, g.EnvMode) == envStrict
+	strict := envModeOf(flagMode, g) == envStrict
 	if !strict && !infer {
 		return g
 	}
