@@ -34,7 +34,7 @@ func TestARealTurboJSONLoadsAndNamesTheKeysItIgnores(t *testing.T) {
 	if len(g.Steps) != 3 || !g.Steps[0].Script || !reflect.DeepEqual(g.Steps[0].Outputs, []string{"dist/**"}) || !reflect.DeepEqual(g.Steps[2].Declared, []string{"CI"}) {
 		t.Fatalf("steps %+v", g.Steps)
 	}
-	want := []string{"turbo.json: key tags", "turbo.json: key remoteCache", `turbo.json: task "build" key description`}
+	want := []string{"turbo.json: key tags", `turbo.json: task "build" key description`}
 	for _, w := range want {
 		if !slices.ContainsFunc(cfg.Notices, func(n string) bool { return strings.HasPrefix(n, w) && strings.Contains(n, "is ignored: ") }) {
 			t.Errorf("no notice starting %q in %q", w, cfg.Notices)
@@ -42,6 +42,9 @@ func TestARealTurboJSONLoadsAndNamesTheKeysItIgnores(t *testing.T) {
 	}
 	if len(cfg.Notices) != len(want) {
 		t.Errorf("notices %q", cfg.Notices)
+	}
+	if cfg.Remote == nil || cfg.Remote.Enabled == nil || *cfg.Remote.Enabled {
+		t.Errorf("remoteCache %+v", cfg.Remote)
 	}
 }
 

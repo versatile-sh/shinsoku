@@ -166,3 +166,60 @@ func TestTheUploadBoundEndsAPutThatNeverAnswers(t *testing.T) {
 		t.Fatal("want the upload bound to end the put")
 	}
 }
+
+func TestARedirectToAnotherHostNeverCarriesTheToken(t *testing.T) {
+	back, backLog := backend(t, "")
+	srv, log := front(t, "Authorization", "", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, back.URL+r.URL.RequestURI(), http.StatusTemporaryRedirect)
+	}))
+	c := &remote.Client{API: srv.URL, Token: "secret", Preflight: true}
+	if err := c.Put(t.Context(), "h7", []byte("x"), 1); err != nil {
+		t.Fatal(err)
+	}
+	log.mu.Lock()
+	sent := log.reqs[1].Header.Get("Authorization")
+	log.mu.Unlock()
+	backLog.mu.Lock()
+	defer backLog.mu.Unlock()
+	if sent != "Bearer secret" || len(backLog.reqs) != 1 || backLog.reqs[0].Header.Get("Authorization") != "" {
+		t.Fatalf("front got %q; the other host got %d requests", sent, len(backLog.reqs))
+	}
+}
+
+func TestAPreflightLocationOnAnotherHostGetsNoToken(t *testing.T) {
+	back, backLog := backend(t, "")
+	srv, _ := front(t, "Authorization", back.URL, http.NotFoundHandler())
+	c := &remote.Client{API: srv.URL, Token: "secret", Preflight: true}
+	if err := c.Put(t.Context(), "h8", []byte("x"), 1); err != nil {
+		t.Fatal(err)
+	}
+	backLog.mu.Lock()
+	defer backLog.mu.Unlock()
+	if len(backLog.reqs) != 1 || backLog.reqs[0].Header.Get("Authorization") != "" {
+		t.Fatalf("the Location host got the token: %d requests", len(backLog.reqs))
+	}
+}
+
+func TestTheServerAnswersThePreflightWithoutTheToken(t *testing.T) {
+	srv := httptest.NewServer(remote.Server{Dir: t.TempDir(), Token: "tok"})
+	t.Cleanup(srv.Close)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodOptions, srv.URL+"/v8/artifacts/h9", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent || !strings.Contains(resp.Header.Get("Access-Control-Allow-Headers"), "Authorization") {
+		t.Fatalf("%d %v", resp.StatusCode, resp.Header)
+	}
+	c := &remote.Client{API: srv.URL, Token: "tok", Preflight: true}
+	if err := c.Put(t.Context(), "h9", []byte("x"), 1); err != nil {
+		t.Fatal(err)
+	}
+	if body, found, err := c.Get(t.Context(), "h9"); err != nil || !found || string(body) != "x" {
+		t.Fatalf("%q %v %v", body, found, err)
+	}
+}

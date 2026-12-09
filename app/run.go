@@ -69,6 +69,7 @@ type runOptions struct {
 	single     bool
 	preflight  bool
 	uiFromEnv  bool
+	explicit   map[string]bool
 	env        envRest
 }
 
@@ -156,7 +157,7 @@ func parseRunEnv(args []string, cpus int, lookup lookupFunc) (runOptions, error)
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
-	o.uiFromEnv, o.summarize = fromEnv["ui"], o.summarize || o.env.summarize
+	o.uiFromEnv, o.summarize, o.explicit = fromEnv["ui"], o.summarize || o.env.summarize, set
 	o.tasks, o.passArgs = tasks, rest
 	o.logsFlag, o.jobsFlag, o.noInfer = set["output-logs"], set["concurrency"] || set["jobs"], !infer
 	if o.profile && o.anon {
@@ -291,7 +292,6 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	for _, n := range o.notices {
 		fmt.Fprintf(stderr, "shinsoku: %s\n", n)
 	}
-	o = o.withRemote(env, stderr)
 	cfg, err := loadConfig(env)
 	if err != nil {
 		return err
@@ -299,6 +299,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	for _, n := range cfg.Notices {
 		fmt.Fprintf(stderr, "shinsoku: %s\n", n)
 	}
+	o = o.withRemote(env, cfg.Remote, stderr)
 	g, err := pickGate(cfg, o.gate)
 	if err != nil {
 		return err
