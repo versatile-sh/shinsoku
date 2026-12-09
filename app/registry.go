@@ -42,11 +42,24 @@ func DefaultRegistry(environ []string) Registry {
 		Reporters: map[string]port.Reporter{"text": textreport.Reporter{Tail: fs.Tail, Lines: 20}, "json": jsonreport.Reporter{}},
 		Repo:      gitrepo.Repo{},
 		Formats:   []port.ConfigFormat{yamlfile.Format{}, jsonfile.Format{}},
-		Fallbacks: []port.ConfigFormat{jsonfile.Turbo{Name: "turbo.json"}, jsonfile.Turbo{Name: "turbo.jsonc"}},
+		Fallbacks: turboFiles(environ),
 		Caches:    map[string]func(root string) port.Cache{cachefs.Name: func(root string) port.Cache { return cachefs.Cache{Root: root} }},
 		Commands:  golist.CLI{Environ: environ},
-		Workspace: workspace.Reader{},
+		Workspace: Env{Environ: environ}.workspaceFiles(),
 	}
+}
+
+func (env Env) workspaceFiles() workspace.Reader {
+	v, _ := env.lookup("TURBO_DANGEROUSLY_DISABLE_PACKAGE_MANAGER_CHECK")
+	on, err := envBool(v)
+	return workspace.Reader{AnyManager: on && err == nil}
+}
+
+func turboFiles(environ []string) []port.ConfigFormat {
+	if file, _ := (Env{Environ: environ}).lookup("TURBO_ROOT_TURBO_JSON"); file != "" {
+		return []port.ConfigFormat{jsonfile.Turbo{Name: file}}
+	}
+	return []port.ConfigFormat{jsonfile.Turbo{Name: "turbo.json"}, jsonfile.Turbo{Name: "turbo.jsonc"}}
 }
 
 func (r Registry) source(spec string) (port.StepSource, string, error) {

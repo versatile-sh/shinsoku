@@ -33,7 +33,7 @@ func chooseUI(env Env, o runOptions, cfg port.Config, stderr io.Writer) string {
 	if asked == "" {
 		asked = cfg.UI
 	}
-	explicit := o.ui != ""
+	explicit := o.ui != "" && !o.uiFromEnv
 	if asked == "" {
 		asked = term.UITUI
 	}

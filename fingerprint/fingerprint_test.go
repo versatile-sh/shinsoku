@@ -220,7 +220,7 @@ func TestGoFindsTheModuleFilesAboveTheTaskWhenTheRootIsASymlink(t *testing.T) {
 }
 
 func TestInheritedDropsWhatTheStepSetsTheVolatileAndTheIgnored(t *testing.T) {
-	environ := []string{"PATH=/bin", "TERM=xterm", "TERM_PROGRAM=x", "SHLVL=2", "CI_RUN=42", "GOFLAGS=-tags=x", "STEP=outer", "INJECT_FAIL=1"}
+	environ := []string{"PATH=/bin", "TERM=xterm", "TERM_PROGRAM=x", "SHLVL=2", "CI_RUN=42", "GOFLAGS=-tags=x", "STEP=outer", "INJECT_FAIL=1", "TURBO_HASH=abc", "TURBO_IS_TUI=true"}
 	got := fingerprint.Inherited(environ, map[string]string{"STEP": "inner"}, []string{"CI_*"})
 	if want := []string{"GOFLAGS=-tags=x", "INJECT_FAIL=1", "PATH=/bin"}; !slices.Equal(got, want) {
 		t.Fatalf("%v", got)
@@ -295,5 +295,19 @@ func TestHashingManyFilesAllocatesNoBufferPerFile(t *testing.T) {
 	}
 	if used := after.TotalAlloc - before.TotalAlloc; used > 1<<20 {
 		t.Fatalf("hashing 200 small files allocated %d bytes: a read buffer per file is back", used)
+	}
+}
+
+func TestADefinitionWithoutDeferredInputsKeepsItsDigest(t *testing.T) {
+	s := port.Step{ID: "t", Run: []string{"echo"}, Inputs: []string{"src/**"}}
+	empty := s
+	empty.Deferred = []port.DeferredInput{}
+	jit := s
+	jit.Deferred = []port.DeferredInput{{Mode: port.DeferJIT, Globs: []string{"gen/**"}}}
+	if fingerprint.Definition(s) != fingerprint.Definition(empty) {
+		t.Fatal("an empty deferred list changed the definition digest, so every key would move")
+	}
+	if fingerprint.Definition(s) == fingerprint.Definition(jit) {
+		t.Fatal("a jit input did not change the definition digest")
 	}
 }

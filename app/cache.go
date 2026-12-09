@@ -43,8 +43,10 @@ type cacheSpec struct {
 	mode cache.Mode
 	save bool
 
-	remote *remote.Client
-	access cache.Sources
+	remote  *remote.Client
+	access  cache.Sources
+	workers int
+	prof    *profiler
 }
 
 func (s *cacheSpec) keyID() string {
@@ -62,8 +64,14 @@ func newCacheSpec(g port.Gate, o runOptions) *cacheSpec {
 	if o.cacheDir != "" {
 		cfg.Dir = o.cacheDir
 	}
+	if o.env.maxAge > 0 {
+		cfg.MaxAge = o.env.maxAge
+	}
+	if o.env.maxSize > 0 {
+		cfg.MaxSize = o.env.maxSize
+	}
 	read := o.sources.Local.Read || o.sources.Remote.Read
-	return &cacheSpec{full: g, cfg: cfg, save: o.sources.Local.Write || o.sources.Remote.Write, mode: cache.Mode{Read: read && !o.force, Agreements: g.Cache.Agreements}, remote: o.remote, access: o.sources}
+	return &cacheSpec{full: g, cfg: cfg, save: o.sources.Local.Write || o.sources.Remote.Write, mode: cache.Mode{Read: read && !o.force, Agreements: g.Cache.Agreements}, remote: o.remote, access: o.sources, workers: o.workers}
 }
 
 func (env Env) specStore(ctx context.Context, spec *cacheSpec) (port.Cache, error) {
@@ -155,7 +163,7 @@ func goOptions(s port.Step) ([]string, string) {
 }
 
 func sourced(s port.Step) bool {
-	return len(s.Inputs) > 0 || s.DefaultInputs || usesGo(s)
+	return len(s.Inputs) > 0 || s.DefaultInputs || usesGo(s) || len(s.Deferred) > 0
 }
 
 func (k *keyer) alwaysGlobs() []string {
@@ -182,6 +190,9 @@ func (k *keyer) ingredients(ctx context.Context, def port.Step, command, units [
 	var err error
 	if in.Inputs, err = k.inputFiles(ctx, tree, def); err != nil {
 		return in, fmt.Errorf("inputs: %w", err)
+	}
+	if in.Inputs, err = withDeferred(tree, def, in.Inputs); err != nil {
+		return in, fmt.Errorf("jit inputs: %w", err)
 	}
 	if in.Always, err = k.alwaysFiles(tree); err != nil {
 		return in, fmt.Errorf("always: %w", err)
@@ -214,6 +225,46 @@ func (k *keyer) ingredients(ctx context.Context, def port.Step, command, units [
 	}
 	in.External = ext
 	return in, nil
+}
+
+func withDeferred(tree fingerprint.Tree, def port.Step, files []cache.File) ([]cache.File, error) {
+	if len(def.Deferred) == 0 {
+		return files, nil
+	}
+	seen := map[string]bool{}
+	for _, f := range files {
+		seen[f.Path] = true
+	}
+	for _, d := range def.Deferred {
+		more, err := deferredFiles(tree, d)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range more {
+			if !seen[f.Path] {
+				seen[f.Path] = true
+				files = append(files, f)
+			}
+		}
+	}
+	slices.SortFunc(files, func(a, b cache.File) int { return strings.Compare(a.Path, b.Path) })
+	return files, nil
+}
+
+func deferredFiles(tree fingerprint.Tree, d port.DeferredInput) ([]cache.File, error) {
+	files, err := tree.Files(d.Globs)
+	if err != nil || d.Mode != port.DeferDependencyOutputs {
+		return files, err
+	}
+	outputs, err := tree.Files(d.Outputs)
+	if err != nil {
+		return nil, err
+	}
+	written := make(map[string]bool, len(outputs))
+	for _, f := range outputs {
+		written[f.Path] = true
+	}
+	return slices.DeleteFunc(files, func(f cache.File) bool { return !written[f.Path] }), nil
 }
 
 func (k *keyer) alwaysFiles(tree fingerprint.Tree) ([]cache.File, error) {
@@ -589,9 +640,15 @@ func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate,
 	}
 	for _, s := range order {
 		def := k.original(s.ID)
-		kd := cache.Keyed{Streak: p.streaks[s.ID], Undeclared: len(def.Inputs) == 0 && !def.DefaultInputs, NeedsFiles: len(def.Outputs) > 0, Reason: cache.Uncacheable(k.spec.full, def, sourced(def), p.keyed)}
+		kd := keyedOf(def, p.streaks[s.ID])
+		kd.Reason = cache.Uncacheable(k.spec.full, def, sourced(def), p.keyed)
+		if why := cache.Deferral(def, p.keyed); kd.Reason == "" && why != "" {
+			kd.Deferred, kd.Reason = true, why
+		}
 		if kd.Reason == "" {
+			began := k.spec.prof.begin()
 			in, err := k.ingredients(ctx, def, s.Run, nil, needKeys(def, p.keyed))
+			k.spec.prof.end(s.ID, phaseHash, began)
 			switch {
 			case err != nil:
 				kd.Reason = "cannot be hashed: " + err.Error()
@@ -601,25 +658,34 @@ func prepareKeys(ctx context.Context, k *keyer, store port.Cache, run port.Gate,
 			}
 		}
 		if kd.Key != "" && !writeOnly && k.spec.mode.Read {
-			e, hit, err := store.Get(kd.Key)
-			if err != nil {
-				fmt.Fprintf(warn, "cache    %s  the entry cannot be read, so it is a miss: %v\n", s.ID, err)
-				if k.spec.save {
-					_, _ = store.Delete(kd.Key)
-				}
-			}
-			if hit && (e.Version != port.CacheEntryVersion || (e.Remote && e.Step != s.ID)) {
-				hit = false
-			}
-			if hit {
-				kd.Hit, kd.EntryTree, kd.Unverified, p.entries[s.ID] = true, e.Tree, !e.TrustedUnder(k.spec.keyID()), e
-				_, canRestore := store.(port.Artifacts)
-				kd.Restorable = e.Restores && canRestore
+			if e, hit := lookup(store, k.spec, s.ID, &kd, warn); hit {
+				p.entries[s.ID] = e
 			}
 		}
 		p.keyed[s.ID] = kd
 	}
 	return p, nil
+}
+
+func keyedOf(def port.Step, streak int) cache.Keyed {
+	return cache.Keyed{Streak: streak, Undeclared: len(def.Inputs) == 0 && !def.DefaultInputs && len(def.Deferred) == 0, NeedsFiles: len(def.Outputs) > 0}
+}
+
+func lookup(store port.Cache, spec *cacheSpec, id string, kd *cache.Keyed, warn io.Writer) (port.CacheEntry, bool) {
+	e, hit, err := store.Get(kd.Key)
+	if err != nil {
+		fmt.Fprintf(warn, "cache    %s  the entry cannot be read, so it is a miss: %v\n", id, err)
+		if spec.save {
+			_, _ = store.Delete(kd.Key)
+		}
+	}
+	if !hit || e.Version != port.CacheEntryVersion || (e.Remote && e.Step != id) {
+		return port.CacheEntry{}, false
+	}
+	kd.Hit, kd.EntryTree, kd.Unverified = true, e.Tree, !e.TrustedUnder(spec.keyID())
+	_, canRestore := store.(port.Artifacts)
+	kd.Restorable = e.Restores && canRestore
+	return e, true
 }
 
 func needKeys(def port.Step, keyed map[string]cache.Keyed) []cache.Need {
@@ -663,6 +729,7 @@ type resultCache struct {
 	staged  map[string]string
 	checks  []schema.CacheCheck
 	written atomic.Bool
+	slots   chan struct{}
 }
 
 type earlyPrepare struct {
@@ -722,7 +789,7 @@ func openCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, rep
 		k.dirty = git.Dirty
 	}
 	pre.decide(run, spec.mode)
-	rc := &resultCache{env: env, spec: spec, store: store, keyer: k, pre: pre, start: git, run: report.Name, live: live, units: map[string][]string{}, parts: map[string]*part{}, puts: map[string]port.CacheEntry{}, staged: map[string]string{}}
+	rc := &resultCache{env: env, spec: spec, store: store, keyer: k, pre: pre, start: git, run: report.Name, live: live, units: map[string][]string{}, parts: map[string]*part{}, puts: map[string]port.CacheEntry{}, staged: map[string]string{}, slots: slotsOf(spec.workers)}
 	mode := "write-only: passing results are stored, none is used"
 	switch {
 	case spec.mode.Read && !spec.save:
@@ -742,6 +809,9 @@ func (rc *resultCache) decide(ctx context.Context, step port.Step) *part {
 	kd := rc.pre.keyed[logicalID]
 	pt := &part{logical: logicalID, streak: kd.Streak, start: rc.env.Now()}
 	def := rc.keyer.original(logicalID)
+	if kd.Deferred {
+		return rc.decideLate(ctx, step, def, pt)
+	}
 	if kd.Key == "" {
 		pt.decision, pt.reason = schema.CacheUncacheable, kd.Reason
 		return pt
@@ -762,6 +832,41 @@ func (rc *resultCache) decide(ctx context.Context, step port.Step) *part {
 				pt.decision, pt.reason = schema.CacheShadow, "the hit is not used: "+pt.noStore
 			}
 		}
+	}
+	return pt
+}
+
+func (rc *resultCache) decideLate(ctx context.Context, step, def port.Step, pt *part) *part {
+	needs := make([]cache.Need, 0, len(def.Needs))
+	rc.mu.Lock()
+	for _, n := range def.Needs {
+		key := rc.pre.keyed[n].Key
+		if p, ok := rc.parts[n]; ok {
+			key = p.key
+		}
+		needs = append(needs, cache.Need{ID: n, Key: key})
+	}
+	rc.mu.Unlock()
+	for _, n := range needs {
+		if n.Key == "" {
+			pt.decision, pt.reason = schema.CacheUncacheable, fmt.Sprintf("it needs %s, which has no key", n.ID)
+			return pt
+		}
+	}
+	in, err := rc.keyer.ingredients(ctx, def, step.Run, nil, needs)
+	if err != nil {
+		pt.decision, pt.reason = schema.CacheUncacheable, "cannot be hashed: "+err.Error()
+		return pt
+	}
+	late := keyedOf(def, pt.streak)
+	late.Key = cache.Key(in)
+	pt.key, pt.describe = late.Key, cache.Describe(in)
+	if rc.spec.mode.Read {
+		pt.entry, pt.hit = lookup(rc.store, rc.spec, step.ID, &late, rc.live)
+	}
+	pt.decision, pt.reason = cache.Use(late, rc.spec.mode)
+	if pt.decision != schema.CacheServed {
+		rc.snapshot(def, pt)
 	}
 	return pt
 }
@@ -794,6 +899,10 @@ func (r *stepRunner) fromCache(ctx context.Context, step port.Step, inv port.Inv
 	if pt.decision != schema.CacheServed {
 		return port.Outcome{}, false
 	}
+	release := rc.acquire()
+	defer release()
+	began := rc.spec.prof.begin()
+	defer func() { rc.spec.prof.end(step.ID, phaseCacheRead, began) }()
 	if err := rc.restore(rc.keyer.original(step.ID), pt); err != nil {
 		pt.decision, pt.reason = schema.CacheShadow, "the hit is not used: its output files cannot be restored: "+err.Error()
 		return port.Outcome{}, false
@@ -847,7 +956,11 @@ func (r *stepRunner) toCache(ctx context.Context, step port.Step, inv port.Invoc
 	}
 	tail, _ := fs.Tail(inv.Log, logTail)
 	token := r.dir.Name + "/" + step.ID
+	release := rc.acquire()
+	began := rc.spec.prof.begin()
 	files, kept, err := rc.stage(rc.keyer.original(step.ID), pt, inv.Log, token)
+	rc.spec.prof.end(step.ID, phaseCacheWrite, began)
+	release()
 	if err != nil {
 		fmt.Fprintf(rc.live, "cache    %s  not stored: %v\n", step.ID, err)
 		return
@@ -875,7 +988,7 @@ func (r *stepRunner) realOf(out port.Outcome) cache.Real {
 
 func (r *stepRunner) rerun(ctx context.Context, step port.Step) cache.Real {
 	id := step.ID + ".confirm"
-	inv := port.Invocation{Step: step, Dir: filepath.Join(r.env.Dir, step.Dir), Log: r.log(id), TmpDir: r.tmpDir(id)}
+	inv := port.Invocation{Step: step, Dir: filepath.Join(r.env.Dir, step.Dir), Log: r.log(id), TmpDir: r.tmpDir(id), Env: r.taskEnv(step.ID)}
 	r.note(inv.Log, "the cache entry disagreed with the real run, so the step runs once more to confirm it")
 	if step.Isolate == port.IsolateWorktree {
 		tree, err := r.addTree(ctx, id)
@@ -1100,4 +1213,19 @@ func (rc *resultCache) evict() {
 	if gone > 0 {
 		fmt.Fprintf(rc.live, "cache: evicted %s over the limits\n", plural(gone, "entry"))
 	}
+}
+
+func slotsOf(n int) chan struct{} {
+	if n < 1 {
+		return nil
+	}
+	return make(chan struct{}, n)
+}
+
+func (rc *resultCache) acquire() func() {
+	if rc.slots == nil {
+		return func() {}
+	}
+	rc.slots <- struct{}{}
+	return func() { <-rc.slots }
 }

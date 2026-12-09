@@ -53,6 +53,9 @@ func cacheGate(env Env, name, cwd, dir string, positional []string, c command) (
 	if g.Cache != nil {
 		conf = *g.Cache
 	}
+	if dir == "" {
+		dir, _ = env.lookup("TURBO_CACHE_DIR")
+	}
 	if dir != "" {
 		conf.Dir = dir
 	}
@@ -231,4 +234,4 @@ func cacheClearCmd(env Env, args []string, stdout io.Writer) error {
 	return nil
 }
 
-var cacheDirOption = option{[]string{"cache-dir"}, "<dir>", "read the entries kept in <dir> instead of the default folder"}
+var cacheDirOption = option{[]string{"cache-dir"}, "<dir>", "read the entries kept in <dir> instead of the default folder (or TURBO_CACHE_DIR)"}

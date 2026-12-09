@@ -65,7 +65,24 @@ type Step struct {
 	Interactive   bool
 	Interruptible bool
 	With          []string
+	Tags          []string
+	Deferred      []DeferredInput
 }
+
+// DeferredInput is an inputs entry hashed when its task starts, after its needs ended; Mode jit hashes the files Globs match.
+// Mode dependencyOutputs hashes the files of the needs From that match both their Outputs and Globs.
+type DeferredInput struct {
+	Mode    string
+	Globs   []string
+	From    []string
+	Outputs []string
+}
+
+// The modes of a deferred input.
+const (
+	DeferJIT               = "jit"
+	DeferDependencyOutputs = "dependencyOutputs"
+)
 
 // SourceOptions names the nested tasks whose commands become steps, and those whose commands do not chain.
 type SourceOptions struct {
@@ -73,16 +90,17 @@ type SourceOptions struct {
 	Independent []string
 }
 
-// Gate is a named list of steps in file order.
-// Always reaches every step, Cache turns the cache on, Tools join every key; Tasks maps a workspace task to the steps it runs; EnvMode is loose or strict.
+// Gate is a named list of steps in file order. Always reaches every step, Cache turns the cache on, Tools join every key;
+// Tasks maps a workspace task to the steps it runs; EnvMode is loose or strict; Concurrency is the configured run --concurrency.
 type Gate struct {
-	Name    string
-	Steps   []Step
-	Always  []string
-	Cache   *CacheConfig
-	Tools   []string
-	Tasks   map[string][]string
-	EnvMode string
+	Name        string
+	Steps       []Step
+	Always      []string
+	Cache       *CacheConfig
+	Tools       []string
+	Tasks       map[string][]string
+	EnvMode     string
+	Concurrency string
 }
 
 // Package is one package of a JS workspace: name, directory, scripts and the workspace packages it depends on, sorted.
@@ -130,12 +148,14 @@ type StepSource interface {
 }
 
 // Invocation is one step to execute, with the absolute paths it runs in and writes to; Stdin is the terminal an interactive step reads, nil for none.
+// Env is set over the step's own variables and never reaches its key.
 type Invocation struct {
 	Step   Step
 	Dir    string
 	Log    string
 	TmpDir string
 	Stdin  *os.File
+	Env    map[string]string
 }
 
 // Outcome is how one execution ended and what the kernel accounted for it.

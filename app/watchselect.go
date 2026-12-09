@@ -105,7 +105,16 @@ func (s *watchSelector) graphFile(p string) bool {
 	case rootManifest, "turbo.json", "turbo.jsonc":
 		return true
 	}
-	return p == "pnpm-workspace.yaml"
+	return p == "pnpm-workspace.yaml" || s.rootTurboFile(p)
+}
+
+func (s *watchSelector) rootTurboFile(p string) bool {
+	name, _ := s.env.lookup("TURBO_ROOT_TURBO_JSON")
+	if name == "" {
+		return false
+	}
+	rel, err := filepath.Rel(s.env.Dir, s.env.file(name))
+	return err == nil && filepath.ToSlash(rel) == p
 }
 
 func (s *watchSelector) reads(u watchUnit, p string) bool {

@@ -132,10 +132,75 @@ func TestLsPackagesListsTheWorkspace(t *testing.T) {
 	}
 }
 
-func TestATaskWithoutCommandNeedsAWorkspace(t *testing.T) {
+func TestATaskWithoutCommandNeedsAPackageJSON(t *testing.T) {
 	dir, extra := jsProject(t, map[string]string{"shinsoku.json": `{"tasks":{"build":{}}}`})
 	r := cli(t, newEnv(t, dir, extra...), "run")
-	if r.code != 2 || !strings.Contains(r.stderr, "holds no JS workspace") || !strings.Contains(r.stderr, "fix: give the task a command") {
+	if r.code != 2 || !strings.Contains(r.stderr, "holds no package.json") || !strings.Contains(r.stderr, "fix: give the task a command") {
 		t.Errorf("exit %d %s", r.code, r.stderr)
+	}
+}
+
+func TestLsOfAWorkspacePrintsTheManagerAndEveryPackage(t *testing.T) {
+	dir, extra := jsProject(t, jsWorkspace)
+	r := cli(t, newEnv(t, dir, extra...), "ls")
+	if r.code != 0 || !strings.Contains(r.stdout, "workspace: npm, 3 packages") || !strings.Contains(r.stdout, "web") || !strings.Contains(r.stdout, "apps/web") {
+		t.Fatalf("exit %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+}
+
+func TestLsOfPackagesPrintsTheirDirectoryDependenciesAndTasks(t *testing.T) {
+	dir, extra := jsProject(t, jsWorkspace)
+	env := newEnv(t, dir, extra...)
+	for _, args := range [][]string{{"ls", "web", "util", "--json"}, {"ls", "web", "util", "--output=json"}} {
+		r := cli(t, env, args...)
+		var doc struct {
+			Manager  string `json:"packageManager"`
+			Packages []struct {
+				Name         string   `json:"name"`
+				Path         string   `json:"path"`
+				Dependencies []string `json:"dependencies"`
+				Dependents   []string `json:"dependents"`
+				Tasks        []struct {
+					Name string `json:"name"`
+					ID   string `json:"id"`
+				} `json:"tasks"`
+			} `json:"packages"`
+		}
+		if err := json.Unmarshal([]byte(r.stdout), &doc); err != nil {
+			t.Fatalf("%v: %v\n%s%s", args, err, r.stdout, r.stderr)
+		}
+		if doc.Manager != "npm" || len(doc.Packages) != 2 {
+			t.Fatalf("%v: %+v", args, doc)
+		}
+		web, util := doc.Packages[0], doc.Packages[1]
+		if web.Name != "web" || web.Path != "apps/web" || !slices.Equal(web.Dependencies, []string{"@acme/ui", "util"}) || len(web.Tasks) != 2 || web.Tasks[0].Name != "build" || web.Tasks[0].ID != "web#build" {
+			t.Errorf("%v: web %+v", args, web)
+		}
+		if util.Name != "util" || len(util.Dependencies) != 0 || !slices.Equal(util.Dependents, []string{"web"}) || len(util.Tasks) != 1 || util.Tasks[0].Name != "lint" {
+			t.Errorf("%v: util %+v", args, util)
+		}
+	}
+	text := cli(t, env, "ls", "web", "--output=pretty")
+	for _, want := range []string{"web\n", "  path          apps/web\n", "  dependencies  @acme/ui, util\n", "  2 tasks\n", "    build  run "} {
+		if !strings.Contains(text.stdout, want) {
+			t.Errorf("ls web lacks %q:\n%s", want, text.stdout)
+		}
+	}
+	for args, want := range map[string]string{
+		"nope":             `no workspace package is named "nope"`,
+		"web --filter=web": "not both",
+		"--output=yaml":    "--output=yaml is not pretty or json",
+	} {
+		if r := cli(t, env, append([]string{"ls"}, strings.Fields(args)...)...); r.code != 2 || !strings.Contains(r.stderr, want) {
+			t.Errorf("ls %s: exit %d %s", args, r.code, r.stderr)
+		}
+	}
+}
+
+func TestLsOfAPackageNeedsAWorkspace(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: a\n        run: \"true\"\n"})
+	if r := cli(t, newEnv(t, dir), "ls", "web"); r.code != 2 || !strings.Contains(r.stderr, "holds none") {
+		t.Fatalf("exit %d %s", r.code, r.stderr)
 	}
 }

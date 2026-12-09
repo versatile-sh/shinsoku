@@ -4,12 +4,18 @@ package app_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
 
 func hostPath(p string) string {
 	s := filepath.ToSlash(strings.TrimSpace(p))
+	if strings.HasPrefix(s, "/") {
+		if out, err := exec.Command("cygpath", "-w", s).Output(); err == nil {
+			return strings.TrimSpace(string(out))
+		}
+	}
 	switch {
 	case strings.HasPrefix(s, "/tmp/"):
 		return filepath.Join(os.TempDir(), filepath.FromSlash(strings.TrimPrefix(s, "/tmp/")))

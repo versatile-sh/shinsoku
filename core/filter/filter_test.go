@@ -244,3 +244,38 @@ func TestLockedErrorStopsTheSelection(t *testing.T) {
 		t.Errorf("err %v", err)
 	}
 }
+
+func TestParseTaskSelectors(t *testing.T) {
+	good := map[string]filter.Selector{
+		"tag:web":                   {Tag: "web"},
+		"!tag:web":                  {Tag: "web", Exclude: true},
+		"...tag:web":                {Tag: "web", Dependents: true},
+		"tag:web...":                {Tag: "web", Dependencies: true},
+		"tag:web^...":               {Tag: "web", Dependencies: true, ExcludeSelf: true},
+		`tag:"a...b"`:               {Tag: "a...b"},
+		`tag:"x"{./apps/*}[main]`:   {Tag: "x", Dir: "apps/*", Range: &filter.Range{From: "main"}},
+		"tag:x{./apps/*}":           {Tag: "x", Dir: "apps/*"},
+		"web#build":                 {Task: "web#build"},
+		"...web#build":              {Task: "web#build", Dependents: true},
+		"!web#build":                {Task: "web#build", Exclude: true},
+		`...tag:"Label With Space"`: {Tag: "Label With Space", Dependents: true},
+	}
+	for raw, want := range good {
+		got, err := filter.Parse(raw)
+		if err != nil {
+			t.Errorf("%q: %v", raw, err)
+			continue
+		}
+		got.Raw = ""
+		if !reflect.DeepEqual(got, want) || !got.TaskLevel() {
+			t.Errorf("%q parsed as %+v, want %+v", raw, got, want)
+		}
+	}
+	for _, raw := range []string{"tag:", `tag:""`, `tag:"x`, `tag:"x"y`, "web#build{./a}", "web#build[main]", "tag:x^", "tag:a^b", `tag:a"b`} {
+		_, err := filter.Parse(raw)
+		var syn filter.SyntaxError
+		if !errors.As(err, &syn) || !strings.Contains(err.Error(), "fix:") {
+			t.Errorf("%q: err %v, want a syntax error with a fix", raw, err)
+		}
+	}
+}

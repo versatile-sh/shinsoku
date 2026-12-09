@@ -39,12 +39,12 @@ func (o runOptions) withRemote(env Env, stderr io.Writer) runOptions {
 	if api == "" {
 		return off("no remote cache is configured (fix: set --api or SHINSOKU_API)")
 	}
-	c := &remote.Client{API: api, Token: o.token, Team: o.team, Timeout: o.remoteWait}
+	c := &remote.Client{API: api, Token: o.token, Team: o.team, Timeout: o.remoteWait, UploadTimeout: o.env.uploadWait, Preflight: o.preflight}
 	if c.Token == "" {
 		c.Token = env.first("SHINSOKU_TOKEN", "TURBO_TOKEN")
 	}
 	if c.Team == "" {
-		c.Team = env.first("SHINSOKU_TEAM", "TURBO_TEAM")
+		c.Team = env.first("SHINSOKU_TEAM", "TURBO_TEAM", "TURBO_TEAMID")
 	}
 	if o.signature {
 		key := env.first("SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY", "TURBO_REMOTE_CACHE_SIGNATURE_KEY")

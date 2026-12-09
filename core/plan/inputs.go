@@ -87,3 +87,82 @@ func coverDir(dir string) string {
 	}
 	return strings.TrimSuffix(dir, "/") + "/**"
 }
+
+func packageDeferred(dir string, in []port.DeferredInput) ([]port.DeferredInput, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	out := make([]port.DeferredInput, 0, len(in))
+	for _, d := range in {
+		if d.Mode == port.DeferDependencyOutputs {
+			out = append(out, d)
+			continue
+		}
+		globs, defaults, err := packageInputs(dir, d.Globs)
+		if err != nil {
+			return nil, err
+		}
+		if defaults {
+			return nil, fmt.Errorf("%q is not a file glob", port.TurboDefault)
+		}
+		out = append(out, port.DeferredInput{Mode: d.Mode, Globs: globs})
+	}
+	return out, nil
+}
+
+// DependencyOutputs resolves each dependencyOutputs input of g into one entry per selected need, holding that need's
+// outputs and the globs placed in its directory; a gate without workspace packages calls it, Expand does it itself.
+func DependencyOutputs(g port.Gate) (port.Gate, error) {
+	return dependencyOutputs(g, func(port.Step) string { return "" })
+}
+
+func dependencyOutputs(g port.Gate, dirOf func(port.Step) string) (port.Gate, error) {
+	byID := make(map[string]port.Step, len(g.Steps))
+	for _, s := range g.Steps {
+		byID[s.ID] = s
+	}
+	out := g
+	out.Steps = slices.Clone(g.Steps)
+	for i, s := range out.Steps {
+		if !slices.ContainsFunc(s.Deferred, func(d port.DeferredInput) bool { return d.Mode == port.DeferDependencyOutputs && d.Outputs == nil }) {
+			continue
+		}
+		var deferred []port.DeferredInput
+		for _, d := range s.Deferred {
+			if d.Mode != port.DeferDependencyOutputs || d.Outputs != nil {
+				deferred = append(deferred, d)
+				continue
+			}
+			more, err := fromNeeds(g.Name, s, d, byID, dirOf)
+			if err != nil {
+				return port.Gate{}, err
+			}
+			deferred = append(deferred, more...)
+		}
+		out.Steps[i].Deferred = deferred
+	}
+	return out, nil
+}
+
+func fromNeeds(gate string, s port.Step, d port.DeferredInput, byID map[string]port.Step, dirOf func(port.Step) string) ([]port.DeferredInput, error) {
+	from := d.From
+	if len(from) == 0 {
+		from = s.Needs
+	}
+	var out []port.DeferredInput
+	for _, id := range from {
+		need, ok := byID[id]
+		if !ok || !slices.Contains(s.Needs, id) {
+			return nil, invalid(gate, s.ID, fmt.Sprintf("takes dependencyOutputs from %q, which is not one of its dependsOn tasks", id), "add it to dependsOn, or name a task dependsOn already holds")
+		}
+		if len(need.Outputs) == 0 {
+			return nil, invalid(gate, s.ID, fmt.Sprintf("takes dependencyOutputs from %q, which declares no outputs", id), "declare outputs on "+id+", or leave it out of from")
+		}
+		globs, defaults, err := packageInputs(dirOf(need), d.Globs)
+		if err != nil || defaults {
+			return nil, invalid(gate, s.ID, fmt.Sprintf("has dependencyOutputs globs %q that are not file globs inside %s", d.Globs, id), "write globs relative to the package of the task the outputs come from")
+		}
+		out = append(out, port.DeferredInput{Mode: d.Mode, Globs: globs, From: []string{id}, Outputs: slices.Clone(need.Outputs)})
+	}
+	return out, nil
+}

@@ -12,9 +12,9 @@ import (
 	"github.com/versatile-sh/shinsoku/port"
 )
 
-const topFix = "$schema, tasks, globalDependencies, globalEnv (or env), globalPassThroughEnv, envMode, cache, cacheDir, cacheMaxAge, cacheMaxSize, tools, ui and boundaries; the keys of the turbo.json table in the README are accepted and ignored or refused by name"
+const topFix = "$schema, tasks, globalDependencies, globalEnv (or env), globalPassThroughEnv, envMode, concurrency, cache, cacheDir, cacheMaxAge, cacheMaxSize, tools, ui and boundaries; the keys of the turbo.json table in the README are accepted and ignored or refused by name"
 
-const taskFix = "command, dependsOn, inputs, outputs, outputLogs, cache, env, passThroughEnv, dir, locks, isolate, timeout, go, persistent, interactive, interruptible and with; description and tags are accepted and ignored"
+const taskFix = "command, dependsOn, inputs, outputs, outputLogs, cache, env, passThroughEnv, dir, locks, isolate, timeout, go, persistent, interactive, interruptible, with and tags; description is accepted and ignored"
 
 type reason struct{ key, why string }
 
@@ -23,14 +23,12 @@ var ignoredTopTable = []reason{
 	{"tags", "in the root file they label the root package, which shinsoku boundaries does not check"},
 	{"remoteCache", "shinsoku has no remote cache; results are cached on this machine"},
 	{"daemon", "Turborepo no longer uses it"},
-	{"concurrency", "pass --concurrency to shinsoku run"},
 	{"noUpdateNotifier", "shinsoku has no update notifier"},
-	{"dangerouslyDisablePackageManagerCheck", "shinsoku does not check the package manager version"},
+	{"dangerouslyDisablePackageManagerCheck", "shinsoku reads the manager from packageManager, devEngines or the lockfile; TURBO_DANGEROUSLY_DISABLE_PACKAGE_MANAGER_CHECK=true reads a workspace with none as npm"},
 }
 
 var ignoredTaskTable = []reason{
 	{"description", "it only documents the task"},
-	{"tags", "task tags only label the task"},
 }
 
 var semanticFlags = []string{"affectedUsingTaskInputs", "filterUsingTasks", "globalConfiguration"}

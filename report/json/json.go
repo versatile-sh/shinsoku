@@ -25,6 +25,7 @@ type planStep struct {
 	With       []string `json:"with,omitempty"`
 	NoCache    bool     `json:"noCache,omitempty"`
 	Persistent bool     `json:"persistent,omitempty"`
+	Tags       []string `json:"tags,omitempty"`
 }
 
 type plan struct {
@@ -49,7 +50,7 @@ func (Reporter) Plan(w io.Writer, v port.PlanView) error {
 	for i, wave := range v.Waves {
 		p.Waves[i] = []planStep{}
 		for _, s := range wave.Steps {
-			p.Waves[i] = append(p.Waves[i], planStep{ID: s.ID, Run: s.Run, Needs: s.Needs, Locks: s.Locks, Isolate: s.Isolate, Inputs: s.Inputs, Outputs: s.Outputs, Env: s.Declared, With: s.With, NoCache: s.NoCache, Persistent: s.Persistent})
+			p.Waves[i] = append(p.Waves[i], planStep{ID: s.ID, Run: s.Run, Needs: s.Needs, Locks: s.Locks, Isolate: s.Isolate, Inputs: s.Inputs, Outputs: s.Outputs, Env: s.Declared, With: s.With, NoCache: s.NoCache, Persistent: s.Persistent, Tags: s.Tags})
 		}
 	}
 	return write(w, p)

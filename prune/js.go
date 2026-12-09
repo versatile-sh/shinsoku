@@ -21,7 +21,7 @@ import (
 const JSONDir = "json"
 
 // JSOptions says what to prune from the JS workspace at Root into Out: the Targets and the workspace packages they
-// depend on, without the dev-only ones when Production is set; Ignored drops files git ignores.
+// depend on, without the dev-only ones when Production is set; Ignored drops files git ignores; Workspace reads the workspace.
 type JSOptions struct {
 	Root        string
 	Out         string
@@ -30,6 +30,7 @@ type JSOptions struct {
 	Ignored     func(rels []string) ([]string, error)
 	Docker      bool
 	Production  bool
+	Workspace   workspace.Reader
 }
 
 // JSResult is what was written: the kept packages, the lockfile name, and the files of the full tree and of json/.
@@ -65,7 +66,7 @@ func PruneJS(o JSOptions) (JSResult, error) {
 		return JSResult{}, err
 	}
 	defer src.Close()
-	w, ok, err := workspace.Load(o.Root)
+	w, ok, err := o.Workspace.Load(o.Root)
 	if err != nil {
 		return JSResult{}, err
 	}

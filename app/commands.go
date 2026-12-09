@@ -44,7 +44,7 @@ func loadConfig(env Env) (port.Config, error) {
 	default:
 		return port.Config{}, badUsage(fmt.Sprintf("both %s and %s are in %s, and shinsoku reads one (fix: keep one of them)", found[0].File(), found[1].File(), env.Dir))
 	}
-	data, err := os.ReadFile(filepath.Join(env.Dir, found[0].File()))
+	data, err := os.ReadFile(env.file(found[0].File()))
 	if err != nil {
 		return port.Config{}, err
 	}
@@ -55,10 +55,17 @@ func loadConfig(env Env) (port.Config, error) {
 	return expandWorkspace(env, cfg, found[0].File(), data)
 }
 
+func (env Env) file(name string) string {
+	if filepath.IsAbs(name) {
+		return name
+	}
+	return filepath.Join(env.Dir, name)
+}
+
 func present(env Env, formats []port.ConfigFormat) []port.ConfigFormat {
 	var found []port.ConfigFormat
 	for _, f := range formats {
-		if _, err := os.Stat(filepath.Join(env.Dir, f.File())); err == nil {
+		if _, err := os.Stat(env.file(f.File())); err == nil {
 			found = append(found, f)
 		}
 	}
@@ -75,29 +82,51 @@ func expandWorkspace(env Env, cfg port.Config, file string, data []byte) (port.C
 		refs = refs || slices.ContainsFunc(g.Steps, func(s port.Step) bool { return slices.ContainsFunc(s.Needs, plan.WorkspaceNeed) })
 	}
 	if script == "" {
-		if !refs {
-			return cfg, nil
-		}
 		for i, g := range cfg.Gates {
-			if _, err := plan.Expand(g, port.Workspace{}); err != nil {
+			if refs {
+				if _, err := plan.Expand(g, port.Workspace{}); err != nil {
+					return port.Config{}, fmt.Errorf("%s: %w", file, err)
+				}
+			}
+			resolved, err := plan.DependencyOutputs(g)
+			if err != nil {
 				return port.Config{}, fmt.Errorf("%s: %w", file, err)
 			}
-			cfg.Gates[i] = g
+			cfg.Gates[i] = resolved
 		}
 		return cfg, nil
+	}
+	if env.SinglePackage {
+		return expandSingle(env, cfg, file, script)
 	}
 	w, ok, err := env.Registry.Workspace.Workspace(env.Dir)
 	if err != nil {
 		return port.Config{}, err
 	}
 	if !ok {
-		return port.Config{}, fmt.Errorf("%s: task %q has no command, so it runs the package.json script %q of each workspace package, and %s holds no JS workspace (fix: give the task a command)", file, script, script, env.Dir)
+		return expandSingle(env, cfg, file, script)
 	}
 	if w, err = packageFiles(env, w, file, data, &cfg); err != nil {
 		return port.Config{}, err
 	}
 	for i, g := range cfg.Gates {
 		if cfg.Gates[i], err = plan.Expand(g, w); err != nil {
+			return port.Config{}, fmt.Errorf("%s: %w", file, err)
+		}
+	}
+	return cfg, nil
+}
+
+func expandSingle(env Env, cfg port.Config, file, script string) (port.Config, error) {
+	manager, scripts, ok, err := env.workspaceFiles().Single(env.Dir)
+	if err != nil {
+		return port.Config{}, err
+	}
+	if !ok {
+		return port.Config{}, fmt.Errorf("%s: task %q has no command, so it runs the package.json script %q, and %s holds no package.json (fix: give the task a command)", file, script, script, env.Dir)
+	}
+	for i, g := range cfg.Gates {
+		if cfg.Gates[i], err = plan.ExpandSingle(g, manager, scripts); err != nil {
 			return port.Config{}, fmt.Errorf("%s: %w", file, err)
 		}
 	}
@@ -158,6 +187,8 @@ type runSpec struct {
 	cache      *cacheSpec
 	ui         string
 	affected   map[string]string
+	logOrder   string
+	logPrefix  bool
 }
 
 func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Writer) (schema.Report, port.RunDir, error) {
@@ -207,7 +238,7 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 		report.Start, report.Status = env.Now().UTC(), schema.StatusUnaffected
 	} else {
 		runner := newStepRunner(env, spec.executor, dir)
-		runner.keepTmp = spec.keepTmp
+		runner.keepTmp, runner.tui = spec.keepTmp, spec.ui == term.UITUI
 		if spec.ui != term.UITUI {
 			runner.tty = env.Terminal
 		}
@@ -220,11 +251,12 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 				return schema.Report{}, port.RunDir{}, err
 			}
 		}
-		s := sched.Scheduler{
-			Now:      env.Now,
-			Observer: liveLines{inner: cacheObserver{inner: textreport.Live{W: live, Log: func(id string) string { return shown(runner.log(id)) }}, rc: runner.cache, w: live}, w: live, flag: spec.logs, per: perTaskLogs(g), served: runner.cache.plannedServed, key: runner.cache.keyOf},
-			Run:      runner.run,
+		var output *taskOutput
+		if spec.ui != term.UITUI && !spec.asJSON {
+			output = newTaskOutput(live, spec.logOrder, spec.logPrefix, runner.log)
 		}
+		lines := liveLines{inner: cacheObserver{inner: textreport.Live{W: live, Log: func(id string) string { return shown(runner.log(id)) }}, rc: runner.cache, w: live}, w: live, flag: spec.logs, per: perTaskLogs(g), served: runner.cache.plannedServed, servedNow: runner.cache.servedNow, key: runner.cache.keyOf, out: output}
+		s := sched.Scheduler{Now: env.Now, Observer: lines, Run: runner.run}
 		opts := sched.Options{Jobs: jobs, FailFast: spec.failFast, Always: spec.always}
 		var res sched.Result
 		if spec.ui == term.UITUI {
@@ -232,6 +264,7 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 		} else {
 			res = s.Execute(ctx, g, opts)
 		}
+		output.close()
 		report.Start, report.WallMS, report.Status = res.Start.UTC(), res.Wall.Milliseconds(), res.Status
 		runner.finish(res.Steps)
 		var end gitState
@@ -275,12 +308,14 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 }
 
 type liveLines struct {
-	inner  sched.Observer
-	w      io.Writer
-	flag   string
-	per    map[string]string
-	served func(id string) bool
-	key    func(id string) string
+	inner     sched.Observer
+	w         io.Writer
+	flag      string
+	per       map[string]string
+	served    func(id string) bool
+	servedNow func(id string) bool
+	key       func(id string) string
+	out       *taskOutput
 }
 
 func (l liveLines) mode(id string) string {
@@ -294,14 +329,29 @@ func (l liveLines) Started(s port.Step) {
 	switch l.mode(s.ID) {
 	case logsFull:
 		l.inner.Started(s)
+		l.out.start(s.ID)
 	case logsNewOnly:
 		if !l.served(s.ID) {
 			l.inner.Started(s)
+			l.out.start(s.ID)
 		}
 	}
 }
 
+func (l liveLines) shows(r schema.StepRun) bool {
+	switch l.mode(r.ID) {
+	case logsFull:
+		return true
+	case logsNewOnly:
+		return !l.servedNow(r.ID)
+	case logsErrorsOnly:
+		return r.Status == schema.StatusFailed || r.Status == schema.StatusTimedOut
+	}
+	return false
+}
+
 func (l liveLines) Finished(r schema.StepRun) {
+	l.out.finish(r.ID, l.shows(r))
 	switch mode := l.mode(r.ID); {
 	case mode == logsNone:
 	case mode == logsErrorsOnly && (r.Status == schema.StatusPassed || r.Status == schema.StatusUnaffected):

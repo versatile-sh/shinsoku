@@ -19,11 +19,14 @@ type Range struct {
 	To   string
 }
 
-// Selector is one parsed --filter value.
+// Selector is one parsed --filter value. Tag selects tasks by task or package tag and Task one <package>#<task>;
+// both reach other tasks through the task graph instead of the package graph.
 type Selector struct {
 	Raw          string
 	Exclude      bool
 	Name         string
+	Tag          string
+	Task         string
 	Dir          string
 	Range        *Range
 	Dependencies bool
@@ -41,7 +44,8 @@ func syntax(raw, problem, fix string) error {
 	return SyntaxError(fmt.Sprintf("--filter %q: %s (fix: %s)", raw, problem, fix))
 }
 
-// Parse reads one selector: [!][...][^]name[{dir}][[range]][^][...], where name, dir or range may stand alone.
+// Parse reads one selector: [!][...][^]name[{dir}][[range]][^][...], where name, dir or range may stand alone;
+// name may be tag:<label>, tag:"<literal>" or <package>#<task>.
 func Parse(raw string) (Selector, error) {
 	s := Selector{Raw: raw}
 	body := strings.TrimSpace(raw)
@@ -52,6 +56,17 @@ func Parse(raw string) (Selector, error) {
 		s.Dependents, body = true, rest
 		if rest, ok = strings.CutPrefix(body, "^"); ok {
 			s.ExcludeSelf, body = true, rest
+		}
+	}
+	quoted := false
+	if rest, ok := strings.CutPrefix(body, `tag:"`); ok {
+		end := strings.Index(rest, `"`)
+		if end < 0 {
+			return Selector{}, syntax(raw, "the quoted tag has no closing quote", `write tag:"label"`)
+		}
+		s.Tag, body, quoted = rest[:end], rest[end+1:], true
+		if s.Tag == "" {
+			return Selector{}, syntax(raw, "the tag is empty", "write tag:<label>")
 		}
 	}
 	if rest, ok := strings.CutSuffix(body, "..."); ok {
@@ -94,17 +109,45 @@ func Parse(raw string) (Selector, error) {
 		return Selector{}, syntax(raw, "^ needs ... on one side", "write ...^name or name^...")
 	}
 	s.Name = body
+	if quoted && s.Name != "" {
+		return Selector{}, syntax(raw, fmt.Sprintf("%q follows the quoted tag", s.Name), "put ... at the ends, {dir} and [range] after the tag")
+	}
+	if tag, ok := strings.CutPrefix(s.Name, "tag:"); ok {
+		if tag == "" {
+			return Selector{}, syntax(raw, "the tag is empty", "write tag:<label>")
+		}
+		if strings.ContainsAny(tag, `{}[]^"`) || strings.Contains(tag, "...") {
+			return Selector{}, syntax(raw, fmt.Sprintf("%q is not a plain tag", tag), `quote a tag that holds {, }, [, ], ^ or ...: tag:"<literal>"`)
+		}
+		s.Tag, s.Name = tag, ""
+	}
+	if strings.Contains(s.Name, "#") {
+		if s.Dir != "" || s.Range != nil {
+			return Selector{}, syntax(raw, "a task identifier takes no {dir} or [range]", "write <package>#<task>, or a package name with {dir} or [range]")
+		}
+		s.Task, s.Name = s.Name, ""
+	}
+	if s.TaskLevel() {
+		return checked(raw, s)
+	}
 	if s.Name == "" && s.Dir == "" && s.Range == nil {
 		return Selector{}, syntax(raw, "it selects nothing", "name a package, a {./dir} or a [git range]")
 	}
 	if strings.ContainsAny(s.Name, "{}[]^") || strings.Contains(s.Name, "...") {
 		return Selector{}, syntax(raw, fmt.Sprintf("%q is not a package name", s.Name), "put ... at the ends, {dir} and [range] after the name")
 	}
+	return checked(raw, s)
+}
+
+func checked(raw string, s Selector) (Selector, error) {
 	if s.ExcludeSelf && !s.Dependents && !s.Dependencies {
 		return Selector{}, syntax(raw, "^ needs ... on one side", "write ...^name or name^...")
 	}
 	return s, nil
 }
+
+// TaskLevel reports whether s selects tasks rather than packages.
+func (s Selector) TaskLevel() bool { return s.Tag != "" || s.Task != "" }
 
 func parseRange(raw, text string) (Range, error) {
 	from, to, two := strings.Cut(text, "...")

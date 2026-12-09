@@ -663,14 +663,20 @@ func versioned(m *golist.Module) string {
 	return ""
 }
 
-// Volatile are the inherited variables that never reach a step's result, left out of every key: the terminal, the session,
-// the shell's own bookkeeping and the agents of ssh and gpg.
+// Volatile are the inherited variables left out of every key: terminal, session, shell, ssh and gpg agents, TURBO_HASH, TURBO_IS_TUI,
+// the run options, and the remote cache and affected settings, so a new token, key or address keeps the cache.
 var Volatile = []string{
 	"_", "PWD", "OLDPWD", "SHLVL", "TERM", "TERM_*", "COLORTERM", "COLUMNS", "LINES", "WINDOWID", "DISPLAY", "WAYLAND_DISPLAY",
 	"SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY", "GPG_AGENT_INFO", "GPG_TTY",
 	"DBUS_SESSION_BUS_ADDRESS", "XDG_SESSION_*", "XDG_VTNR", "XDG_SEAT", "TMUX", "TMUX_PANE", "STY", "LS_COLORS", "LSCOLORS",
 	"HISTFILE", "HISTSIZE", "HISTFILESIZE", "HISTCONTROL", "PS1", "PS2", "PS4", "PROMPT_COMMAND", "MAIL", "VTE_VERSION",
 	"KITTY_*", "ALACRITTY_*", "ITERM_*", "WEZTERM_*", "KONSOLE_*", "GNOME_TERMINAL_*", "TERMINAL_EMULATOR",
+	"TURBO_HASH", "TURBO_IS_TUI", "TURBO_FORCE", "TURBO_CACHE", "TURBO_CACHE_DIR", "TURBO_CACHE_MAX_AGE", "TURBO_CACHE_MAX_SIZE",
+	"TURBO_ENV_MODE", "TURBO_CONCURRENCY", "TURBO_UI", "TURBO_RUN_SUMMARY", "TURBO_REMOTE_ONLY", "TURBO_REMOTE_CACHE_READ_ONLY",
+	"TURBO_REMOTE_CACHE_TIMEOUT", "TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT", "TURBO_PREFLIGHT", "TURBO_TEAMID", "TURBO_ROOT_TURBO_JSON",
+	"TURBO_LOG_FILE", "TURBO_LOG_ORDER", "TURBO_PRINT_VERSION_DISABLED", "TURBO_NO_UPDATE_NOTIFIER", "TURBO_DANGEROUSLY_DISABLE_PACKAGE_MANAGER_CHECK",
+	"TURBO_API", "SHINSOKU_API", "TURBO_TOKEN", "SHINSOKU_TOKEN", "TURBO_TEAM", "SHINSOKU_TEAM", "TURBO_REMOTE_CACHE_SIGNATURE_KEY",
+	"SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY", "TURBO_SCM_BASE", "TURBO_SCM_HEAD", "SHINSOKU_SCM_BASE", "SHINSOKU_SCM_HEAD",
 }
 
 // Inherited returns the variables of environ that are not in env (the step sets those), Volatile or ignore, as KEY=VALUE.
@@ -731,6 +737,22 @@ type definition struct {
 	Flags    string            `json:"flags,omitempty"`
 	Go       bool              `json:"go,omitempty"`
 	Defaults bool              `json:"default_inputs,omitempty"`
+	Deferred []deferredInput   `json:"deferred_inputs,omitempty"`
+}
+
+type deferredInput struct {
+	Mode    string   `json:"mode"`
+	Globs   []string `json:"globs"`
+	From    []string `json:"from,omitempty"`
+	Outputs []string `json:"outputs,omitempty"`
+}
+
+func deferredOf(s port.Step) []deferredInput {
+	out := make([]deferredInput, 0, len(s.Deferred))
+	for _, d := range s.Deferred {
+		out = append(out, deferredInput{Mode: d.Mode, Globs: d.Globs, From: d.From, Outputs: d.Outputs})
+	}
+	return out
 }
 
 // Definition is the digest of a step as the configuration defines it, before it is split or narrowed.
@@ -738,6 +760,7 @@ func Definition(s port.Step) string {
 	data, err := json.Marshal(definition{
 		ID: s.ID, Run: s.Run, Dir: s.Dir, Env: s.Env, Declared: s.Declared, Relayed: s.PassThrough, Strict: s.EnvStrict, Needs: s.Needs, Locks: s.Locks, Timeout: int64(s.Timeout),
 		Isolate: s.Isolate, Inputs: s.Inputs, Outputs: s.Outputs, Known: s.OutputsSet, Packages: goPackages(s), Flags: goFlags(s), Go: s.Go != nil, Defaults: s.DefaultInputs,
+		Deferred: deferredOf(s),
 	})
 	if err != nil {
 		return ""

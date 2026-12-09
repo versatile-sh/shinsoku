@@ -13,7 +13,17 @@ import (
 // Expand turns each Script step into package#task steps, run by the package manager in the package directory; needs
 // are same-package tasks, ^task or package#task, and a package without the script passes on what its needs reach.
 func Expand(g port.Gate, w port.Workspace) (port.Gate, error) {
-	x := expander{g: g, w: w, templates: map[string]port.Step{}, commands: map[string]bool{}, pkgs: map[string]port.Package{}, memo: map[string][]string{}}
+	return expand(g, w, false)
+}
+
+// ExpandSingle is Expand for a repository that is one package with these root scripts: a task is named without a
+// package, runs in the root, ^task needs nothing and package#task is refused.
+func ExpandSingle(g port.Gate, manager string, scripts map[string]string) (port.Gate, error) {
+	return expand(g, port.Workspace{Manager: manager, Packages: []port.Package{{Dir: ".", Scripts: scripts}}}, true)
+}
+
+func expand(g port.Gate, w port.Workspace, single bool) (port.Gate, error) {
+	x := expander{g: g, w: w, single: single, templates: map[string]port.Step{}, commands: map[string]bool{}, pkgs: map[string]port.Package{}, memo: map[string][]string{}}
 	for _, s := range g.Steps {
 		if s.Script {
 			x.templates[s.ID] = s
@@ -101,11 +111,41 @@ func Expand(g port.Gate, w port.Workspace) (port.Gate, error) {
 		}
 		out.Tasks[task] = ids
 	}
+	if len(out.Steps) == 0 && single {
+		return port.Gate{}, invalid(g.Name, "", "runs the root package.json, which has no script named "+strings.Join(slices.Sorted(maps.Keys(x.templates)), " or "), "add the script to package.json, or give the task a command")
+	}
 	if len(out.Steps) == 0 {
 		return port.Gate{}, invalid(g.Name, "", "has no workspace package with a script named "+strings.Join(slices.Sorted(maps.Keys(x.templates)), " or "), "add the script to a package.json, or give the task a command")
 	}
+	out, err := dependencyOutputs(out, func(s port.Step) string { return x.pkgs[s.Package].Dir })
+	if err != nil {
+		return port.Gate{}, err
+	}
 	if err := Validate(out); err != nil {
 		return port.Gate{}, err
+	}
+	return out, nil
+}
+
+func (x *expander) deferredFrom(id string, in []port.DeferredInput, own *port.Package) ([]port.DeferredInput, error) {
+	var out []port.DeferredInput
+	for _, d := range in {
+		if len(d.From) == 0 {
+			out = append(out, d)
+			continue
+		}
+		var ids []string
+		for _, f := range d.From {
+			more, err := x.need(id, f, own)
+			if err != nil {
+				return nil, err
+			}
+			ids = append(ids, more...)
+		}
+		if len(ids) > 0 {
+			d.From = slices.Compact(slices.Sorted(slices.Values(ids)))
+			out = append(out, d)
+		}
 	}
 	return out, nil
 }
@@ -124,11 +164,19 @@ type expander struct {
 	pkgs      map[string]port.Package
 	memo      map[string][]string
 	visiting  []string
+	single    bool
+}
+
+func (x *expander) id(pkg, task string) string {
+	if x.single {
+		return task
+	}
+	return pkg + "#" + task
 }
 
 func (x *expander) packageStep(s port.Step, p port.Package) (port.Step, error) {
 	t := s
-	t.ID = p.Name + "#" + s.ID
+	t.ID = x.id(p.Name, s.ID)
 	t.Script = false
 	t.Package = p.Name
 	t.Dir = path.Join(p.Dir, s.Dir)
@@ -139,6 +187,12 @@ func (x *expander) packageStep(s port.Step, p port.Package) (port.Step, error) {
 	}
 	t.Inputs = inputs
 	t.DefaultInputs = defaults
+	if t.Deferred, err = packageDeferred(p.Dir, s.Deferred); err != nil {
+		return port.Step{}, invalid(x.g.Name, s.ID, "has deferred inputs "+err.Error(), "use $TURBO_ROOT$/ followed by a glob, or a glob inside the package")
+	}
+	if t.Deferred, err = x.deferredFrom(s.ID, t.Deferred, &p); err != nil {
+		return port.Step{}, err
+	}
 	if s.OutputsSet {
 		t.Outputs = inPackage(p.Dir, s.Outputs)
 	}
@@ -155,7 +209,7 @@ func (x *expander) with(s port.Step, own *port.Package) ([]string, error) {
 	var out []string
 	self := s.ID
 	if own != nil {
-		self = own.Name + "#" + s.ID
+		self = x.id(own.Name, s.ID)
 	}
 	for _, w := range s.With {
 		if strings.HasPrefix(w, "^") {
@@ -195,6 +249,10 @@ func (x *expander) need(from, n string, own *port.Package) ([]string, error) {
 		return nil, invalid(x.g.Name, from, fmt.Sprintf("needs %q, %s", n, problem), fix)
 	}
 	switch {
+	case x.single && strings.HasPrefix(n, "^"):
+		return nil, nil
+	case x.single && strings.Contains(n, "#"):
+		return fail("and the repository is one package, so no task belongs to another package", "name the task without package#")
 	case strings.HasPrefix(n, "^"):
 		task := n[1:]
 		if !x.known(task) {
@@ -260,7 +318,7 @@ func (x *expander) node(pkg, task string) ([]string, error) {
 		return nil, nil
 	}
 	if _, ok := p.Scripts[task]; ok {
-		return []string{pkg + "#" + task}, nil
+		return []string{x.id(pkg, task)}, nil
 	}
 	key := pkg + "#" + task
 	if ids, ok := x.memo[key]; ok {
@@ -302,6 +360,26 @@ var managerCommand = map[string]string{"npm": "npm", "pnpm": "pnpm", "yarn": "ya
 
 func runScript(manager, script string) string {
 	return fmt.Sprintf("%s run %s", managerCommand[manager], shellWord(script))
+}
+
+// WithArgs returns s with args appended, shell-quoted, to each of its commands; a package script run by npm, also the
+// root script of a single package, gets them after --.
+func WithArgs(s port.Step, args []string) port.Step {
+	words := make([]string, len(args))
+	for i, a := range args {
+		words[i] = shellWord(a)
+	}
+	tail := strings.Join(words, " ")
+	npm := managerCommand["npm"] + " run "
+	run := make([]string, len(s.Run))
+	for i, c := range s.Run {
+		if (s.Package != "" || c == runScript("npm", s.ID)) && strings.HasPrefix(c, npm) {
+			c += " --"
+		}
+		run[i] = c + " " + tail
+	}
+	s.Run = run
+	return s
 }
 
 func shellWord(s string) string {
