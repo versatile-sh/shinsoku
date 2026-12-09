@@ -11,6 +11,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Added
 
+- `query` takes the task selectors of `--filter` (`tag:<label>` with every modifier, `<package>#<task>`): `query tasks` and `query affected --tasks` list the chosen tasks, `query packages` and `query affected` the packages that hold them; `query tasks --json` lists each task's `tags`. It refused them before.
 - `ls <package...>` prints each package's directory, internal dependencies, dependents and tasks (text or JSON); `ls` of a JS workspace always prints the package manager and the packages; `--output=pretty|json` (`--json` kept).
 - Task `tags` (root and package `turbo.json`, `shinsoku.json`; replaced, cleared with `[]` or appended with `$TURBO_EXTENDS$`; never hashed; listed by `--dry=json`) and `--filter` task selectors on `run`, `ls` and `graph`: `tag:<label>` and `tag:"<literal>"` (task tags and package tags), with `!`, `...` on either side, `^`, `{dir}` and `[range]`, and `<package>#<task>`. Package commands refuse them with the fix.
 - `run` flags `--global-deps <glob>` (repeatable), `--framework-inference[=false]`, `--cache-workers <n>` (default 10) and `--remote-cache-timeout <seconds>`; the deprecated `--parallel` (ignores needs and `--concurrency`), `--remote-only` (same as `--cache=local:,remote:rw`), `--daemon` and `--no-daemon` (ignored) are accepted and each prints one deprecation line on stderr. The `concurrency` key of `shinsoku.json` and `turbo.json` is read (it was ignored with a notice); `--concurrency` wins over it.
