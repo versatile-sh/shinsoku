@@ -39,19 +39,54 @@ type result struct {
 	code   int
 	stdout string
 	stderr string
+	report string
 }
 
 func newEnv(t *testing.T, dir string, extra ...string) app.Env {
 	t.Helper()
 	environ := append(os.Environ(), extra...)
-	return app.Env{Now: time.Now, Dir: dir, Environ: environ, CPUs: 4, Registry: app.DefaultRegistry(environ), Temp: t.TempDir(), Cache: t.TempDir()}
+	return app.Env{Now: time.Now, Dir: dir, Environ: environ, CPUs: 4, Registry: app.DefaultRegistry(environ), Temp: t.TempDir(), Cache: t.TempDir(), Config: t.TempDir()}
 }
 
 func cli(t *testing.T, env app.Env, args ...string) result {
 	t.Helper()
 	var out, errOut bytes.Buffer
 	code := app.Run(t.Context(), env, args, &out, &errOut)
-	return result{code: code, stdout: out.String(), stderr: errOut.String()}
+	r := result{code: code, stdout: out.String(), stderr: errOut.String()}
+	if strings.HasPrefix(r.stdout, `{"timestamp":`) {
+		r.stderr = ownLines(t, r.stdout) + r.stderr
+		var rep bytes.Buffer
+		app.Run(t.Context(), env, append([]string{"report", "--json"}, cwdArgs(args)...), &rep, &bytes.Buffer{})
+		r.report = rep.String()
+	}
+	return r
+}
+
+func ownLines(t *testing.T, ndjson string) string {
+	t.Helper()
+	var b strings.Builder
+	for line := range strings.SplitSeq(strings.TrimSuffix(ndjson, "\n"), "\n") {
+		var rec struct{ Source, Text string }
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("run --json printed a line that is not a record: %q: %v", line, err)
+		}
+		if rec.Source == "turbo" {
+			b.WriteString(rec.Text + "\n")
+		}
+	}
+	return b.String()
+}
+
+func cwdArgs(args []string) []string {
+	for i, a := range args {
+		switch {
+		case strings.HasPrefix(a, "--cwd="):
+			return []string{a}
+		case a == "--cwd" && i+1 < len(args):
+			return args[i : i+2]
+		}
+	}
+	return nil
 }
 
 func setup(t *testing.T) string {
@@ -74,76 +109,14 @@ type runJSON struct {
 func runReport(t *testing.T, r result) runJSON {
 	t.Helper()
 	var rep runJSON
-	if err := json.Unmarshal([]byte(r.stdout), &rep); err != nil {
+	doc := r.stdout
+	if r.report != "" {
+		doc = r.report
+	}
+	if err := json.Unmarshal([]byte(doc), &rep); err != nil {
 		t.Fatalf("run --json output: %v\n%s\n%s", err, r.stdout, r.stderr)
 	}
 	return rep
-}
-
-func TestSerialAndParallelRunsCompareSame(t *testing.T) {
-	dir := setup(t)
-	commitAll(t, dir, "out/\n")
-	env := newEnv(t, dir)
-	serial := cli(t, env, "run", "--serial", "--label", "Reference Run", "--json")
-	if serial.code != app.ExitOK {
-		t.Fatalf("serial: %d\n%s%s", serial.code, serial.stdout, serial.stderr)
-	}
-	ref := runReport(t, serial)
-	if !strings.HasSuffix(ref.Name, "-serial-reference-run") || ref.Mode != schema.ModeSerial || ref.Jobs != 1 {
-		t.Fatalf("serial report %+v", ref.Report)
-	}
-	parallel := cli(t, env, "run", "--gate", "check", "--jobs", "3", "--json")
-	if parallel.code != app.ExitOK {
-		t.Fatalf("parallel: %d\n%s%s", parallel.code, parallel.stdout, parallel.stderr)
-	}
-	par := runReport(t, parallel)
-	if par.Mode != schema.ModeParallel || par.Jobs != 3 || par.Schema != schema.Version || par.Version != app.Version || par.HostCPUs != 4 {
-		t.Fatalf("parallel report %+v", par.Report)
-	}
-	for _, s := range par.Steps {
-		if s.Status != schema.StatusPassed || s.ExitCode != 0 || s.Log != "steps/"+s.ID+".log" {
-			t.Errorf("step %+v", s)
-		}
-		if _, err := os.Stat(filepath.Join(par.Dir, s.Log)); err != nil {
-			t.Errorf("log of %s: %v", s.ID, err)
-		}
-	}
-	if !strings.Contains(parallel.stderr, "ok       docs") || !strings.Contains(parallel.stderr, "start    build") {
-		t.Errorf("live lines:\n%s", parallel.stderr)
-	}
-	docsLog, err := os.ReadFile(filepath.Join(par.Dir, "steps", "docs.log"))
-	if err != nil || !strings.Contains(string(docsLog), "strict") {
-		t.Errorf("docs log %q %v", docsLog, err)
-	}
-	cmp := cli(t, env, "compare", ref.Name, par.Name)
-	if cmp.code != app.ExitOK || !strings.Contains(cmp.stdout, "SAME: 4 steps agree") {
-		t.Fatalf("compare: %d\n%s%s", cmp.code, cmp.stdout, cmp.stderr)
-	}
-}
-
-func TestInjectedFailureComparesDiff(t *testing.T) {
-	dir := setup(t)
-	commitAll(t, dir, "out/\n")
-	ref := cli(t, newEnv(t, dir), "run", "--serial", "--json")
-	if ref.code != app.ExitOK {
-		t.Fatalf("reference: %s%s", ref.stdout, ref.stderr)
-	}
-	broken := cli(t, newEnv(t, dir, "INJECT_FAIL=1"), "run", "--json")
-	if broken.code != app.ExitFail {
-		t.Fatalf("broken run exit %d", broken.code)
-	}
-	rep := runReport(t, broken)
-	if rep.Status != schema.StatusFailed {
-		t.Fatalf("status %s", rep.Status)
-	}
-	cmp := cli(t, newEnv(t, dir), "compare", runReport(t, ref).Name, rep.Name)
-	if cmp.code != app.ExitFail || !strings.Contains(cmp.stdout, "DIFF  lint: status passed vs failed") || !strings.Contains(cmp.stdout, "DIFF: 1 of 4 steps differ") {
-		t.Fatalf("compare: %d\n%s", cmp.code, cmp.stdout)
-	}
-	report := cli(t, newEnv(t, dir), "report")
-	if report.code != app.ExitOK || !strings.Contains(report.stdout, "FAILED lint") || !strings.Contains(report.stdout, "| $ test -z \"$INJECT_FAIL\"") || !strings.Contains(report.stdout, "sum of step walls") {
-		t.Fatalf("report:\n%s%s", report.stdout, report.stderr)
-	}
 }
 
 func TestFailedNeedIsSkippedAndExitIsOne(t *testing.T) {
@@ -153,7 +126,7 @@ func TestFailedNeedIsSkippedAndExitIsOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := cli(t, newEnv(t, dir), "run")
-	if r.code != app.ExitFail || !strings.Contains(r.stdout, "FAIL     a") || !strings.Contains(r.stdout, "skipped  b  needs a, which failed") {
+	if r.code != 4 || !strings.Contains(r.stdout, "FAIL     a") || !strings.Contains(r.stdout, "skipped  b  needs a, which failed") {
 		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 }
@@ -169,7 +142,7 @@ func TestOnlyRunsTheNamedStepsAndTheirNeeds(t *testing.T) {
 
 func TestPlanPrintsWaves(t *testing.T) {
 	dir := setup(t)
-	r := cli(t, newEnv(t, dir), "plan", "--json")
+	r := cli(t, newEnv(t, dir), "run", "--dry=json")
 	var p struct {
 		Gate  string `json:"gate"`
 		Waves [][]struct {
@@ -180,11 +153,11 @@ func TestPlanPrintsWaves(t *testing.T) {
 		t.Fatal(err)
 	}
 	if p.Gate != "check" || len(p.Waves) != 2 || len(p.Waves[0]) != 3 || p.Waves[1][0].ID != "unit" {
-		t.Fatalf("plan %+v", p)
+		t.Fatalf("dry %+v", p)
 	}
-	text := cli(t, newEnv(t, dir), "plan")
+	text := cli(t, newEnv(t, dir), "run", "--dry")
 	if !strings.Contains(text.stdout, "check: 4 steps in 2 waves") || !strings.Contains(text.stdout, "needs build  locks cache") {
-		t.Fatalf("plan:\n%s", text.stdout)
+		t.Fatalf("dry:\n%s", text.stdout)
 	}
 }
 
@@ -200,7 +173,7 @@ func TestConfigErrorsExitTwoNamingTheFile(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, ".shinsoku")); !os.IsNotExist(err) {
 		t.Fatal("a run folder was created for an invalid file")
 	}
-	for _, args := range [][]string{{"nope"}, {"compare", "one"}, {"run", "--jobs", "0"}} {
+	for _, args := range [][]string{{"nope"}, {"run", "--jobs", "0"}} {
 		if r := cli(t, newEnv(t, dir), args...); r.code != app.ExitUsage {
 			t.Errorf("%v: exit %d", args, r.code)
 		}
@@ -253,7 +226,7 @@ func TestReportsAreKeptPerRun(t *testing.T) {
 	dir := setup(t)
 	env := newEnv(t, dir)
 	for range 2 {
-		if r := cli(t, env, "run", "--serial", "--label", "same"); r.code != app.ExitOK {
+		if r := cli(t, env, "run", "--label", "same"); r.code != app.ExitOK {
 			t.Fatalf("%s%s", r.stdout, r.stderr)
 		}
 	}
@@ -264,6 +237,32 @@ func TestReportsAreKeptPerRun(t *testing.T) {
 	for _, e := range entries {
 		if _, err := os.Stat(filepath.Join(dir, ".shinsoku", "runs", e.Name(), "report.json")); err != nil {
 			t.Errorf("%s: %v", e.Name(), err)
+		}
+	}
+}
+
+func TestInitHintNamesOnlyCommandsAndFlagsThatExist(t *testing.T) {
+	dir := t.TempDir()
+	env := newEnv(t, dir)
+	env.Registry.Sources["fake"] = fakeSource{}
+	r := cli(t, env, "init", "--from", "fake:ci")
+	_, hint, ok := strings.Cut(r.stdout, "next: ")
+	if !ok {
+		t.Fatalf("init printed no next: hint\n%s", r.stdout)
+	}
+	for _, step := range strings.Split(strings.TrimSpace(hint), ", then ") {
+		words := strings.Fields(step)
+		if len(words) < 2 || words[0] != "shinsoku" {
+			t.Fatalf("hint step %q does not start with shinsoku <command>", step)
+		}
+		help := cli(t, env, words[1], "--help")
+		if help.code != app.ExitOK {
+			t.Fatalf("hint names %q, which is not a command: %d %s", words[1], help.code, help.stderr)
+		}
+		for _, w := range words[2:] {
+			if strings.HasPrefix(w, "--") && !strings.Contains(help.stdout, w) {
+				t.Fatalf("hint names the flag %s, which %s does not have", w, words[1])
+			}
 		}
 	}
 }

@@ -1,0 +1,226 @@
+name: ci
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Run every test with the race detector and on macOS and Windows
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MISE_DISABLE_TOOLS: go
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            ~/.cache/golangci-lint
+          key: lint-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            lint-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
+            lint-${{ runner.os }}-${{ steps.go.outputs.go-version }}-
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          cache: true
+      - run: git fetch --no-tags origin main:refs/remotes/origin/main
+      - run: mise run lint
+      - run: mise run cross
+      - run: pipx install semgrep==1.188.0
+      - run: mise run semgrep
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            ~/.cache/golangci-lint
+          key: lint-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+
+  test:
+    if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.full) || contains(github.event.pull_request.labels.*.name, 'full') || startsWith(github.ref, 'refs/tags/v')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: test-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            test-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
+            test-${{ runner.os }}-${{ steps.go.outputs.go-version }}-
+      - id: vtc
+        uses: ./.github/actions/vtc
+      - name: The tests the change reaches, or every test when the change is unknown, by vtc
+        env:
+          VTC: ${{ steps.vtc.outputs.bin }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          scope=(--all)
+          if [ "$EVENT" = pull_request ] && [ -n "$BASE_SHA" ]; then
+            scope=(--affected --force-selection --base "$BASE_SHA")
+          elif [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] && [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
+            && git cat-file -e "$BEFORE^{commit}" && git diff --name-only "$BEFORE" HEAD > /dev/null; then
+            scope=(--affected --force-selection --base "$BEFORE")
+          fi
+          "$VTC" plan --gate pr "${scope[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          "$VTC" run --gate pr "${scope[@]}" --ui stream
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vtc-runs-test
+          path: .shinsoku/runs
+          include-hidden-files: true
+          retention-days: 7
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: test-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+
+  race:
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.full) || contains(github.event.pull_request.labels.*.name, 'full') || startsWith(github.ref, 'refs/tags/v') || contains(github.event.pull_request.labels.*.name, 'race') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: race-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            race-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
+            race-${{ runner.os }}-${{ steps.go.outputs.go-version }}-
+      - id: vtc
+        uses: ./.github/actions/vtc
+      - name: Every test with the race detector, by vtc
+        env:
+          VTC: ${{ steps.vtc.outputs.bin }}
+        run: |
+          "$VTC" plan --gate race --all | tee -a "$GITHUB_STEP_SUMMARY"
+          "$VTC" run --gate race --all --ui stream
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vtc-runs-race
+          path: .shinsoku/runs
+          include-hidden-files: true
+          retention-days: 7
+
+  turbodiff:
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.full) || contains(github.event.pull_request.labels.*.name, 'full') || startsWith(github.ref, 'refs/tags/v') || contains(github.event.pull_request.labels.*.name, 'turbodiff') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Turborepo at the pinned version
+        run: |
+          npm install --prefix "$RUNNER_TEMP/turbo" --no-fund --no-audit --ignore-scripts turbo@2.11.14
+          echo "SHINSOKU_TURBO=$RUNNER_TEMP/turbo/node_modules/@turbo/linux-64/bin/turbo" >> "$GITHUB_ENV"
+      - name: The boundaries parity test against Turborepo
+        run: go test -tags turbodiff -count=1 -run 'TestBoundariesReportsTheViolationsTurborepoReports' ./app/
+
+  portability:
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.full) || contains(github.event.pull_request.labels.*.name, 'full') || startsWith(github.ref, 'refs/tags/v') || contains(github.event.pull_request.labels.*.name, 'portability') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - name: Exclude the work folders from Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          Add-MpPreference -ExclusionPath $env:RUNNER_TEMP, $env:GITHUB_WORKSPACE, $env:TEMP, "$env:LOCALAPPDATA\go-build"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - id: vtc
+        uses: ./.github/actions/vtc
+      - name: Short temporary folder and long paths for git on Windows
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p /d/t
+          printf 'TMP=%s\nTEMP=%s\n' 'D:\t' 'D:\t' >> "$GITHUB_ENV"
+          git config --global core.longpaths true
+      - name: Every test, by vtc
+        env:
+          VTC: ${{ steps.vtc.outputs.bin }}
+        run: |
+          "$VTC" plan --gate os --all | tee -a "$GITHUB_STEP_SUMMARY"
+          "$VTC" run --gate os --all --ui stream
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vtc-runs-${{ runner.os }}
+          path: .shinsoku/runs
+          include-hidden-files: true
+          retention-days: 7

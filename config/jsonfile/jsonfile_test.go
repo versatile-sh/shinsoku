@@ -16,7 +16,6 @@ const sameCheckJSON = `{
   "$schema": "https://example.com/shinsoku.schema.json",
   "globalDependencies": ["tools/**"],
   "globalEnv": {"CGO_ENABLED": "0", "LEVEL": "gate"},
-  "trust": {"agreements": 5},
   "cache": {"agreements": 20, "store": "fs", "ignore-env": ["CI_*"]},
   "tools": ["node --version"],
   "tasks": {
@@ -28,10 +27,9 @@ const sameCheckJSON = `{
       "timeout": "30m",
       "outputs": ["coverage.out"],
       "cache": false,
-      "select": "gotest",
-      "split": {"by": "gotest", "target": "2m", "flags": "-race -count=1", "tests": true}
+      "go": {"packages": ["./..."], "flags": "-race -count=1"}
     },
-    "docs": {"command": "make docs", "dir": "site/", "isolate": "worktree", "select": {"by": "gotest", "packages": ["./docs/..."]}}
+    "docs": {"command": "make docs", "dir": "site/", "isolate": "worktree", "go": {}}
   }
 }
 `
@@ -41,7 +39,6 @@ gates:
   check:
     always: ["tools/**"]
     env: {CGO_ENABLED: "0", LEVEL: gate}
-    trust: {agreements: 5}
     cache: {agreements: 20, store: fs, ignore-env: ["CI_*"]}
     tools: ["node --version"]
     steps:
@@ -58,13 +55,12 @@ gates:
         timeout: 30m
         outputs: [coverage.out]
         cache: false
-        select: gotest
-        split: {by: gotest, target: 2m, flags: "-race -count=1", tests: true}
+        go: {packages: ["./..."], flags: "-race -count=1"}
       - id: docs
         run: make docs
         dir: site
         isolate: worktree
-        select: {by: gotest, packages: ["./docs/..."]}
+        go: {}
 `
 
 func TestTheSameCheckInBothFormatsIsTheSameConfig(t *testing.T) {
@@ -139,18 +135,17 @@ func TestEncodeRefusesSeveralGates(t *testing.T) {
 
 func TestParseRefusesWhatHasNoMeaningHere(t *testing.T) {
 	cases := map[string]struct{ file, want string }{
-		"workspace dependency":  {`{"tasks": {"b": {"command": "x"}, "t": {"command": "y", "dependsOn": ["^b"]}}}`, `"^" means the task in the workspace packages`},
-		"package#task":          {`{"tasks": {"t": {"command": "y", "dependsOn": ["web#build"]}}}`, `"package#task" names a task of a workspace package`},
-		"turbo env list":        {`{"tasks": {"t": {"command": "y", "env": ["API_URL"]}}}`, `task "t" env is a list of names, as in turbo.json`},
-		"turbo globalEnv list":  {`{"globalEnv": ["CI"], "tasks": {"t": {"command": "y"}}}`, `globalEnv is a list of names`},
+		"env of a number":       {`{"tasks": {"t": {"command": "y", "env": 3}}}`, `task "t" env must be a list of names`},
+		"bad env mode":          {`{"envMode": "paranoid", "tasks": {"t": {"command": "y"}}}`, `envMode "paranoid" is not loose or strict`},
+		"passThroughEnv a map":  {`{"tasks": {"t": {"command": "y", "passThroughEnv": {"A": "b"}}}}`, `task "t" passThroughEnv must be a list of variable names`},
 		"both envs":             {`{"globalEnv": {}, "env": {}, "tasks": {"t": {"command": "y"}}}`, "both globalEnv and env are set"},
 		"unknown top key":       {`{"watch": "tui", "tasks": {"t": {"command": "y"}}}`, `unknown key "watch" in the file`},
-		"unknown task key":      {`{"tasks": {"t": {"command": "y", "persistent": true}}}`, `unknown key "persistent" in task "t"`},
-		"turbo default marker":  {`{"tasks": {"t": {"command": "y", "inputs": ["$TURBO_DEFAULT$"]}}}`, "$TURBO_ marker"},
+		"unknown task key":      {`{"tasks": {"t": {"command": "y", "dependencies": true}}}`, `unknown key "dependencies" in task "t"`},
+		"unknown turbo token":   {`{"tasks": {"t": {"command": "y", "inputs": ["$TURBO_NOPE$"]}}}`, "unknown $TURBO_ token"},
 		"no tasks":              {`{}`, "no tasks"},
-		"no command":            {`{"tasks": {"t": {}}}`, "has nothing to run"},
-		"bad trust":             {`{"trust": {"agreements": 0}, "tasks": {"t": {"command": "y"}}}`, "has trust agreements 0"},
-		"trust shape":           {`{"trust": 3, "tasks": {"t": {"command": "y"}}}`, `trust must be {"agreements": N}`},
+		"empty command":         {`{"tasks": {"t": {"command": []}}}`, "has nothing to run"},
+		"unknown go key":        {`{"tasks": {"t": {"command": "y", "go": {"shards": 2}}}}`, `unknown key "shards" in task "t" go`},
+		"go flags type":         {`{"tasks": {"t": {"command": "y", "go": {"flags": ["-race"]}}}}`, `task "t" go flags must be a string`},
 		"bad cache":             {`{"cache": {"agreements": 0}, "tasks": {"t": {"command": "y"}}}`, "cache has agreements 0"},
 		"cache shape":           {`{"cache": {"agreements": 2, "ttl": 3}, "tasks": {"t": {"command": "y"}}}`, `cache must be {"agreements": N}`},
 		"task cache type":       {`{"tasks": {"t": {"command": "y", "cache": "no"}}}`, `task "t" cache must be true or false`},
@@ -168,6 +163,26 @@ func TestParseRefusesWhatHasNoMeaningHere(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}
 		})
+	}
+}
+
+func TestATaskWithoutCommandRunsTheScriptOfEachPackage(t *testing.T) {
+	data := []byte(`{"tasks": {"build": {"outputs": ["dist/**"]}, "lint": {"dependsOn": ["build"]}}}`)
+	cfg, err := jsonfile.Parse(jsonfile.Name, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := cfg.Gates[0].Steps
+	if !steps[0].Script || !steps[1].Script || len(steps[0].Run) != 0 {
+		t.Fatalf("steps %+v: want script tasks without a command", steps)
+	}
+	out, err := jsonfile.Encode(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := jsonfile.Parse(jsonfile.Name, out)
+	if err != nil || !again.Gates[0].Steps[0].Script || strings.Contains(string(out), "command") {
+		t.Fatalf("round trip: %v\n%s", err, out)
 	}
 }
 
@@ -207,5 +222,72 @@ func TestTheUIKeyRefusesOtherValuesInBothFormats(t *testing.T) {
 	}
 	if _, err := yamlfile.Parse(yamlfile.Name, []byte("version: 1\nui: web\ngates:\n  check:\n    steps:\n      - id: test\n        run: x\n")); err == nil || !strings.Contains(err.Error(), "stream or tui") {
 		t.Fatalf("yml: %v", err)
+	}
+}
+
+func TestParseReadsTheEnvDeclarations(t *testing.T) {
+	cfg, err := jsonfile.Parse("shinsoku.json", []byte(`{
+  "globalEnv": ["CI", "!CI_SECRET"], "globalPassThroughEnv": ["TZ"], "envMode": "strict",
+  "tasks": {"a": {"command": "y", "env": ["NEXT_PUBLIC_*"], "passThroughEnv": ["HOME"]}, "b": {"command": "y", "env": {"X": "1"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := cfg.Gates[0]
+	a, b := g.Steps[0], g.Steps[1]
+	if g.EnvMode != "strict" || !reflect.DeepEqual(a.Declared, []string{"CI", "!CI_SECRET", "NEXT_PUBLIC_*"}) || !reflect.DeepEqual(a.PassThrough, []string{"TZ", "HOME"}) {
+		t.Errorf("task a: mode %q declared %v passthrough %v", g.EnvMode, a.Declared, a.PassThrough)
+	}
+	if b.Env["X"] != "1" || !reflect.DeepEqual(b.Declared, []string{"CI", "!CI_SECRET"}) {
+		t.Errorf("task b: env %v declared %v", b.Env, b.Declared)
+	}
+}
+
+func TestEncodeKeepsTheEnvDeclarationsOfATask(t *testing.T) {
+	in := port.Config{Gates: []port.Gate{{Name: jsonfile.Gate, EnvMode: "strict", Steps: []port.Step{{ID: "a", Run: []string{"y"}, Declared: []string{"A_*"}, PassThrough: []string{"TZ"}}}}}}
+	data, err := jsonfile.Encode(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := jsonfile.Parse("shinsoku.json", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := out.Gates[0]; got.EnvMode != "strict" || !reflect.DeepEqual(got.Steps[0].Declared, []string{"A_*"}) || !reflect.DeepEqual(got.Steps[0].PassThrough, []string{"TZ"}) {
+		t.Errorf("round trip lost the declarations: %+v", got)
+	}
+	in.Gates[0].Steps[0].Env = map[string]string{"X": "1"}
+	if _, err := jsonfile.Encode(in); !errors.Is(err, port.ErrInvalid) {
+		t.Errorf("a task with values and names encoded: %v", err)
+	}
+}
+
+func TestParseReadsTheCacheLimitsAndEncodeKeepsThem(t *testing.T) {
+	cfg, err := jsonfile.Parse("shinsoku.json", []byte(`{"cache": {"agreements": 2}, "cacheDir": ".cache/shk", "cacheMaxAge": "7d", "cacheMaxSize": "2gb", "tasks": {"t": {"command": "y"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cfg.Gates[0].Cache
+	if c.Dir != ".cache/shk" || c.MaxAge != 7*24*time.Hour || c.MaxSize != 2<<30 {
+		t.Fatalf("%+v", c)
+	}
+	data, err := jsonfile.Encode(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := jsonfile.Parse("shinsoku.json", data)
+	if err != nil || !reflect.DeepEqual(again.Gates[0].Cache, c) {
+		t.Fatalf("round trip: %v %+v", err, again.Gates[0].Cache)
+	}
+}
+
+func TestParseRefusesCacheLimitsWithoutACacheAndBadValues(t *testing.T) {
+	for name, file := range map[string]string{
+		"dir without cache": `{"cacheDir": "x", "tasks": {"t": {"command": "y"}}}`,
+		"bad age":           `{"cache": {"agreements": 1}, "cacheMaxAge": "soon", "tasks": {"t": {"command": "y"}}}`,
+		"bad size":          `{"cache": {"agreements": 1}, "cacheMaxSize": "lots", "tasks": {"t": {"command": "y"}}}`,
+	} {
+		if _, err := jsonfile.Parse("shinsoku.json", []byte(file)); !errors.Is(err, port.ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

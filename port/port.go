@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"time"
 
 	"github.com/versatile-sh/shinsoku/schema"
@@ -16,139 +17,72 @@ var ErrNotFound = errors.New("not found")
 // ErrInvalid is returned when a configuration or an argument breaks a rule; the message names the fix.
 var ErrInvalid = errors.New("invalid")
 
+// ErrShallow is returned when a shallow clone lacks the history a git range needs.
+var ErrShallow = errors.New("shallow clone")
+
 // Clock returns the current time; the composition root passes time.Now, tests pass a fake.
 type Clock func() time.Time
 
 // IsolateWorktree runs a step in a fresh detached git worktree of HEAD.
 const IsolateWorktree = "worktree"
 
-// Step is one unit of a gate, run through sh in Dir; Inputs and Select say what reaches it, Split shards it, SplitOf, Splitter and
-// Estimate mark a shard, Outputs (when OutputsSet) are the globs of the files it makes for others, and NoCache keeps it out of the cache.
+// GoTask names the packages a step's result depends on and the go flags that change which files compile.
+type GoTask struct {
+	Packages []string
+	Flags    string
+}
+
+// TurboDefault is the inputs entry that restores a package's default files where it stands in the list.
+const TurboDefault = "$TURBO_DEFAULT$"
+
+// TurboRoot is the inputs prefix that anchors the rest of the glob at the repository root.
+const TurboRoot = "$TURBO_ROOT$/"
+
+// Step is one unit of a gate, run through sh in Dir; Script marks a task of every workspace package and Package names the package of one.
+// Persistent, Interactive, Interruptible and With shape a task that never ends; Declared, PassThrough and EnvStrict the environment; Outputs, NoCache, Go and DefaultInputs its result and key; OutputLogs sets its live lines.
 type Step struct {
-	ID       string
-	Run      []string
-	Dir      string
-	Env      map[string]string
-	Needs    []string
-	Locks    []string
-	Timeout  time.Duration
-	Isolate  string
-	Inputs   []string
-	Select   *Select
-	Split    *Split
-	SplitOf  string
-	Splitter string
-	Estimate time.Duration
-
-	Outputs    []string
-	OutputsSet bool
-	NoCache    bool
+	ID            string
+	Script        bool
+	Package       string
+	Run           []string
+	Dir           string
+	Env           map[string]string
+	Declared      []string
+	PassThrough   []string
+	EnvStrict     bool
+	Needs         []string
+	Locks         []string
+	Timeout       time.Duration
+	Isolate       string
+	Inputs        []string
+	Outputs       []string
+	OutputsSet    bool
+	NoCache       bool
+	OutputLogs    string
+	DefaultInputs bool
+	Go            *GoTask
+	Persistent    bool
+	Interactive   bool
+	Interruptible bool
+	With          []string
+	Tags          []string
+	Deferred      []DeferredInput
 }
 
-// Select names the selector that maps changed files to the units of a step, with the selector's own options.
-type Select struct {
-	By      string
-	Options map[string][]string
+// DeferredInput is an inputs entry hashed when its task starts, after its needs ended; Mode jit hashes the files Globs match.
+// Mode dependencyOutputs hashes the files of the needs From that match both their Outputs and Globs.
+type DeferredInput struct {
+	Mode    string
+	Globs   []string
+	From    []string
+	Outputs []string
 }
 
-// SelectRequest is one step to select for, the project root and the changed files, relative to the root.
-type SelectRequest struct {
-	Step    Step
-	Root    string
-	Changed []string
-}
-
-// Selection is what a selector answers: All, or the affected Units (none means unaffected), and Reason in words.
-type Selection struct {
-	All    bool
-	Units  []string
-	Reason string
-}
-
-// Selector maps changed files to the units of a step they reach; it answers All whenever it cannot be sure.
-// An error is returned only for a configuration that breaks a rule, wrapping ErrInvalid.
-type Selector interface {
-	Select(ctx context.Context, req SelectRequest) (Selection, error)
-}
-
-// Changes is what changed since a revision: the merge base and the changed paths, relative to the project root.
-// Unknown, when set, says why the changed files cannot be known, and every step is then affected.
-type Changes struct {
-	Base    string
-	Files   []string
-	Unknown string
-}
-
-// Split is how a step is sharded: the splitter's name, one of Target or Shards, and the splitter's own options.
-type Split struct {
-	By      string
-	Target  time.Duration
-	Shards  int
-	Options map[string][]string
-}
-
-// SplitRequest is one split step to plan, with recorded unit times and the fallback shard count; Only, when set, limits it
-// to the units a selector named; for Check, Cut and Units hold the units its plan cut further and the universe it froze.
-type SplitRequest struct {
-	Step     Step
-	Root     string
-	Times    map[string]time.Duration
-	Fallback int
-	Cut      []string
-	Only     []string
-	Units    Units
-}
-
-// Units is the universe of a split step, listed once when the step became ready: every unit, and the parts listed
-// for each unit cut further.
-type Units struct {
-	All   []string
-	Parts map[string][]string
-}
-
-// Shard is one command list of a split plan with its estimated time; Units are the units it runs, empty when only known at run time.
-type Shard struct {
-	Run      []string
-	Estimate time.Duration
-	Units    []string
-}
-
-// SplitPlan is the shards of a split step; Balanced is false when no recorded time guided it, Note says why, and
-// Cut and Units name the units cut further and the frozen universe, to hand back to Check; Whole marks the unsplit command.
-type SplitPlan struct {
-	Shards   []Shard
-	Balanced bool
-	Note     string
-	Cut      []string
-	Units    Units
-	Whole    bool
-}
-
-// TestResult is one test or package a shard ran and how it ended; Package is the package it belongs to, and Cached
-// marks a package result replayed from the test tool's cache rather than run.
-type TestResult struct {
-	Name    string
-	Result  string
-	Package string
-	Cached  bool
-}
-
-// ShardResults is what a shard's results file holds: unit times, test results and package results.
-type ShardResults struct {
-	Times    map[string]time.Duration
-	Tests    []TestResult
-	Packages []TestResult
-}
-
-// Splitter turns a split step into shards that finish together, reads back what each shard ran and checks that
-// every unit ran once; each command it returns writes machine-readable results to $SHINSOKU_RESULTS.
-type Splitter interface {
-	Whole(step Step) ([]string, error)
-	Plan(ctx context.Context, req SplitRequest) (SplitPlan, error)
-	Verify(ctx context.Context, req SplitRequest) (SplitPlan, error)
-	Read(results io.Reader, log io.Writer) (ShardResults, error)
-	Check(ctx context.Context, req SplitRequest, ran []ShardResults) error
-}
+// The modes of a deferred input.
+const (
+	DeferJIT               = "jit"
+	DeferDependencyOutputs = "dependencyOutputs"
+)
 
 // SourceOptions names the nested tasks whose commands become steps, and those whose commands do not chain.
 type SourceOptions struct {
@@ -156,21 +90,63 @@ type SourceOptions struct {
 	Independent []string
 }
 
-// Gate is a named list of steps in file order; a changed file matching Always reaches every step, Trust is the streak a selection
-// needs before it narrows (0 never), Cache turns the result cache on and Tools are commands whose output joins every cache key.
+// Gate is a named list of steps in file order. Always reaches every step, Cache turns the cache on, Tools join every key;
+// Tasks maps a workspace task to the steps it runs; EnvMode is loose or strict; Concurrency is the configured run --concurrency.
 type Gate struct {
-	Name   string
-	Steps  []Step
-	Always []string
-	Trust  int
-	Cache  *CacheConfig
-	Tools  []string
+	Name        string
+	Steps       []Step
+	Always      []string
+	Cache       *CacheConfig
+	Tools       []string
+	Tasks       map[string][]string
+	EnvMode     string
+	Concurrency string
 }
 
-// Config is a whole configuration file, whatever its format: its gates in file order and the run view (UI) it asks for.
+// Package is one package of a JS workspace: name, directory, scripts and the workspace packages it depends on, sorted.
+// Tasks holds the definitions its turbo.json sets, resolved against the root; Without the tasks that file excludes.
+type Package struct {
+	Name    string
+	Dir     string
+	Version string
+	Scripts map[string]string
+	Deps    []string
+	Tasks   map[string]Step
+	Without []string
+}
+
+// Workspace is a JS workspace: the package manager that runs its scripts and its packages, sorted by name.
+type Workspace struct {
+	Manager  string
+	Packages []Package
+}
+
+// WorkspaceReader reads the JS workspace rooted at root; ok is false when root holds none.
+type WorkspaceReader interface {
+	Workspace(root string) (w Workspace, ok bool, err error)
+}
+
+// Config is a whole configuration file, whatever its format: its gates in file order, the run view (UI) it asks for, its
+// remoteCache key (nil when absent) and Notices, one line for each key it holds that shinsoku ignores.
 type Config struct {
-	Gates []Gate
-	UI    string
+	Gates   []Gate
+	UI      string
+	Remote  *RemoteCache
+	Notices []string
+}
+
+// RemoteCache is the remoteCache key of the configuration; a nil switch or a zero value is unset, and a flag, a variable
+// or the repository link wins over each field.
+type RemoteCache struct {
+	Enabled       *bool
+	Signature     *bool
+	Preflight     *bool
+	Timeout       time.Duration
+	UploadTimeout time.Duration
+	APIURL        string
+	LoginURL      string
+	TeamID        string
+	TeamSlug      string
 }
 
 // ConfigFormat reads and writes one configuration file format into Config; File is the name it has at the project root.
@@ -186,13 +162,15 @@ type StepSource interface {
 	Gate(ctx context.Context, root, arg string, opts SourceOptions) (Gate, error)
 }
 
-// Invocation is one step to execute, with the absolute paths it runs in and writes to; Results, when set, is $SHINSOKU_RESULTS.
+// Invocation is one step to execute, with the absolute paths it runs in and writes to; Stdin is the terminal an interactive step reads, nil for none.
+// Env is set over the step's own variables and never reaches its key.
 type Invocation struct {
-	Step    Step
-	Dir     string
-	Log     string
-	TmpDir  string
-	Results string
+	Step   Step
+	Dir    string
+	Log    string
+	TmpDir string
+	Stdin  *os.File
+	Env    map[string]string
 }
 
 // Outcome is how one execution ended and what the kernel accounted for it.
@@ -215,47 +193,17 @@ type Wave struct {
 	Steps []Step
 }
 
-// Row is one line of a comparison of two runs; Detail says what was compared beyond the status.
-type Row struct {
-	ID     string
-	Same   bool
-	Reason string
-	Detail string
-}
-
-// Comparison is the parity verdict of two runs, step by step; Notes say what was accepted or not compared.
-type Comparison struct {
-	A, B  string
-	Rows  []Row
-	Notes []string
-}
-
-// SplitSummary is how one split step was sharded: shard count, slowest and fastest estimate, and balance.
-type SplitSummary struct {
-	ID       string
-	Splitter string
-	Shards   int
-	Max      time.Duration
-	Min      time.Duration
-	Balanced bool
-	Note     string
-}
-
-// PlanView is what shinsoku run --dry shows: the waves of the expanded gate, how each split step was sharded and, with --affected and a cache,
-// the selection and the cache.
+// PlanView is what shinsoku run --dry shows: the waves of the gate and, when a cache is configured, the cache.
 type PlanView struct {
-	Gate      string
-	Waves     []Wave
-	Splits    []SplitSummary
-	Selection *schema.Selection
-	Cache     *schema.CachePlan
+	Gate  string
+	Waves []Wave
+	Cache *schema.CachePlan
 }
 
-// Reporter renders a run, a plan and a comparison.
+// Reporter renders a run and a plan.
 type Reporter interface {
 	Run(w io.Writer, dir RunDir, r schema.Report) error
 	Plan(w io.Writer, p PlanView) error
-	Compare(w io.Writer, c Comparison) error
 }
 
 // Store keeps run records: Create reserves a new run directory that is never reused.
@@ -278,5 +226,4 @@ type Repo interface {
 	IsRepo(ctx context.Context, dir string) bool
 	AddWorktree(ctx context.Context, dir, path string) error
 	RemoveWorktree(ctx context.Context, dir, path string) error
-	Changes(ctx context.Context, dir, since string) (Changes, error)
 }

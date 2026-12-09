@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	coregraph "github.com/versatile-sh/shinsoku/core/graph"
 	"github.com/versatile-sh/shinsoku/port"
@@ -21,10 +20,8 @@ func fixture(t *testing.T, packages bool) coregraph.Graph {
 	g := port.Gate{Name: "check", Steps: []port.Step{
 		{ID: "build", Run: []string{"go build ./..."}},
 		{ID: "lint", Run: []string{"golangci-lint run"}, Needs: []string{"build"}, Locks: []string{"gocache"}},
-		{ID: "test", Run: []string{"go test ./..."}, Needs: []string{"build"}, Locks: []string{"gocache"},
-			Split: &port.Split{By: "gotest", Target: 2 * time.Minute}},
-		{ID: "e2e:ui.v2", Run: []string{`sh -c "echo \"hi\""`}, Dir: "web", Needs: []string{"test"},
-			Split: &port.Split{By: "gotest", Shards: 4}},
+		{ID: "test", Run: []string{"go test ./..."}, Needs: []string{"build"}, Locks: []string{"gocache"}},
+		{ID: "e2e:ui.v2", Run: []string{`sh -c "echo \"hi\""`}, Dir: "web", Needs: []string{"test"}},
 	}}
 	var level *coregraph.GoLevel
 	if packages {
@@ -82,7 +79,7 @@ func TestGolden(t *testing.T) {
 }
 
 func TestFormatOf(t *testing.T) {
-	for name, want := range map[string]string{"": "dot", "g.dot": "dot", "g.gv": "dot", "g.MMD": "mermaid", "g.mermaid": "mermaid", "x/g.json": "json"} {
+	for name, want := range map[string]string{"": "dot", "g.dot": "dot", "g.gv": "dot", "g.MMD": "mermaid", "g.mermaid": "mermaid", "x/g.json": "json", "g.svg": "svg", "g.HTML": "html", "g.htm": "html"} {
 		if got, err := graph.FormatOf(name); err != nil || got != want {
 			t.Errorf("FormatOf(%q) = %q, %v; want %q", name, got, err, want)
 		}

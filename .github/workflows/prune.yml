@@ -1,0 +1,48 @@
+name: prune
+
+on:
+  pull_request:
+    paths:
+      - lockfile/**
+      - prune/**
+      - workspace/**
+      - app/prune*.go
+      - .github/workflows/prune.yml
+  push:
+    branches: [main]
+    paths:
+      - lockfile/**
+      - prune/**
+      - workspace/**
+      - app/prune*.go
+      - .github/workflows/prune.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package-managers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Install pnpm 9.12.0, bun 1.4.5 and turbo 2.11.14
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tools" --no-fund --no-audit pnpm@9.12.0 bun@1.4.5 turbo@2.11.14
+          echo "$RUNNER_TEMP/tools/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "SHINSOKU_TURBO=$RUNNER_TEMP/tools/node_modules/@turbo/linux-64/bin/turbo" >> "$GITHUB_ENV"
+      - name: Frozen installs and turbo prune parity
+        run: go test -v -tags prunediff -count=1 -timeout 25m -run TestPruned ./prune/

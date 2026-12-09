@@ -22,7 +22,7 @@ var update = flag.Bool("update", false, "rewrite the golden files")
 func twoPackageModule(extra map[string]string) map[string]string {
 	files := map[string]string{
 		"go.mod":       "module example.com/two\n\ngo 1.21\n",
-		"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: build\n        run: go build ./...\n      - id: test\n        run: go test -count=1 ./...\n        needs: [build]\n        split: {by: gotest, target: 200ms, flags: \"-count=1\"}\n",
+		"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: build\n        run: go build ./...\n      - id: test\n        run: go test -count=1 ./...\n        needs: [build]\n        go: {packages: [./...]}\n",
 		".gitignore":   ".shinsoku/\nout/\n",
 		"a/a.go":       "package a\n\nfunc A() int { return 1 }\n",
 		"a/a_test.go":  "package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {}\n",
@@ -83,8 +83,12 @@ func TestGraphPrintsTheTaskAndPackageGraph(t *testing.T) {
 	}
 	golden(t, "graph-packages.mmd.golden", packages.stdout)
 
-	bad := cli(t, env, "graph", "--format", "svg")
-	if bad.code != app.ExitUsage || !strings.Contains(bad.stderr, "svg") {
+	drawn := cli(t, env, "graph", "--packages", "--format", "svg")
+	if drawn.code != app.ExitOK || !strings.HasPrefix(drawn.stdout, "<svg ") {
+		t.Fatalf("graph --format svg: %d\n%s%s", drawn.code, drawn.stdout, drawn.stderr)
+	}
+	bad := cli(t, env, "graph", "--format", "png")
+	if bad.code != app.ExitUsage || !strings.Contains(bad.stderr, "png") {
 		t.Fatalf("unknown format: %d\n%s", bad.code, bad.stderr)
 	}
 }
@@ -111,9 +115,12 @@ func TestRunGraphPrintsOrWritesTheGraphInsteadOfRunning(t *testing.T) {
 		t.Fatalf("graph file: %v\n%s", err, data)
 	}
 
-	html := cli(t, env, "run", "--graph=tasks.html")
-	if html.code != app.ExitUsage || !strings.Contains(html.stderr, "html is not supported") {
-		t.Fatalf("html: %d\n%s", html.code, html.stderr)
+	for _, name := range []string{"tasks.html", "tasks.svg", "tasks.mermaid"} {
+		r := cli(t, env, "run", "--graph="+name)
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if r.code != app.ExitOK || err != nil || !strings.Contains(string(data), "test") {
+			t.Fatalf("run --graph=%s: %d %v\n%s%s", name, r.code, err, r.stderr, data)
+		}
 	}
 	both := cli(t, env, "run", "--graph", "--dry")
 	if both.code != app.ExitUsage {
@@ -177,7 +184,7 @@ func TestWatchRerunsATaskAChangeReachesAndStopsCleanly(t *testing.T) {
 	counter := filepath.Join(t.TempDir(), "runs.txt")
 	writeFiles(t, dir, map[string]string{
 		"go.mod":       "module example.com/w\n\ngo 1.21\n",
-		"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: build\n        run: echo x >> " + counter + "\n        inputs: [\"**/*.go\"]\n",
+		"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: build\n        run: echo x >> " + filepath.ToSlash(counter) + "\n        inputs: [\"**/*.go\"]\n",
 		".gitignore":   ".shinsoku/\n",
 		"a/a.go":       "package a\n",
 	})
@@ -193,9 +200,9 @@ func TestWatchRerunsATaskAChangeReachesAndStopsCleanly(t *testing.T) {
 		data, _ := os.ReadFile(counter)
 		return strings.Count(string(data), "x")
 	}
-	waitFor(t, "the first run", func() bool { return runs() == 1 })
+	waitFor(t, "the first run", func() bool { return runs() == 1 && strings.Count(out.String(), "ok       build") >= 1 })
 	writeFiles(t, dir, map[string]string{"a/a.go": "package a\n\nconst X = 1\n"})
-	waitFor(t, "the rerun", func() bool { return runs() == 2 })
+	waitFor(t, "the rerun", func() bool { return runs() == 2 && strings.Count(out.String(), "ok       build") >= 2 })
 	writeFiles(t, dir, map[string]string{"notes.txt": "not a Go file\n"})
 	time.Sleep(300 * time.Millisecond)
 	if n := runs(); n != 2 {

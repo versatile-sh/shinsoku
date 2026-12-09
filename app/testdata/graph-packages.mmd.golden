@@ -1,6 +1,6 @@
 flowchart LR
   t0["build"]
-  t1["test (split by gotest, 200ms)"]
+  t1["test"]
   t1 --> t0
   subgraph go["go packages"]
     p0(["example.com/two/a"])

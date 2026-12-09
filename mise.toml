@@ -18,9 +18,25 @@ run = [
   "golangci-lint run ./...",
 ]
 
+[tasks.cross]
+description = "Build and vet every package, tests included, for linux, darwin and windows"
+run = [
+  "GOOS=linux GOARCH=amd64 go build ./... && GOOS=linux GOARCH=amd64 go vet ./...",
+  "GOOS=darwin GOARCH=arm64 go build ./... && GOOS=darwin GOARCH=arm64 go vet ./...",
+  "GOOS=windows GOARCH=amd64 go build ./... && GOOS=windows GOARCH=amd64 go vet ./...",
+]
+
 [tasks.test]
 description = "Race tests"
 run = "go test -race -count=1 ./..."
+
+[tasks.turbo-diff]
+description = "Differential tests against a real turbo (SHINSOKU_TURBO names its binary, else npx turbo@2.11.14); needs npm"
+run = "go test -tags turbodiff -count=1 -run Turborepo ./workspace/ ./app/ ./lockfile/"
+
+[tasks.prune-diff]
+description = "Frozen installs of pruned JS workspaces with npm, pnpm, yarn and bun, and tree parity with turbo prune (SHINSOKU_TURBO names its binary); needs the package managers and the network"
+run = "go test -tags prunediff -count=1 -timeout 25m -run TestPrunedWorkspaceInstallsFrozenAndMatchesTurborepo ./prune/"
 
 [tasks.semgrep]
 description = "Semgrep on the new findings since the merge base; dangerous-exec-command is excluded because running the commands of shinsoku.yml is the purpose of shinsoku run (see SECURITY.md)"
@@ -33,9 +49,10 @@ semgrep scan --metrics=off --disable-version-check --error --severity WARNING --
 """
 
 [tasks.check]
-description = "Everything: lint, tests, Semgrep"
+description = "Everything: lint, cross-OS build and vet, tests, Semgrep"
 run = [
   { task = "lint" },
+  { task = "cross" },
   { task = "test" },
   { task = "semgrep" },
 ]

@@ -25,41 +25,58 @@ type command struct {
 
 var errHelp = errors.New("help printed")
 
-var cwdOption = option{[]string{"cwd"}, "<dir>", "run as if started in <dir>: the configuration, .shinsoku/ and relative --filter patterns are read from there"}
+var cwdOption = option{[]string{"cwd"}, "<dir>", "run as if started in <dir>: the configuration and .shinsoku/ are read from there"}
 
 var gateOption = option{[]string{"gate"}, "<name>", "the gate of shinsoku.yml to use: default the only one, or the one named check"}
 
 var runCommand = command{
 	name: "run", args: "[task...]",
 	summary: "Run the check: every task, or the tasks named and the tasks they depend on.",
-	about: "A task is a step id of the configuration; a split step's shards belong to it. A run is kept under\n" +
-		".shinsoku/runs/<name>/ with report.json and one log per step. Output of the steps is never streamed:\n" +
-		"the live lines say when each starts and ends, and `shinsoku report` shows the logs of failures.",
+	about: "A task is a step id of the configuration; shinsoku <task...> is short for shinsoku run <task...>.\n" +
+		"Arguments after -- are appended to the command of each task named, not of the tasks they need, and change its key.\n" +
+		"A run is kept under .shinsoku/runs/<name>/ with report.json and one log per step. In the stream view each line a task\n" +
+		"writes is also printed, prefixed <package>:<task>: (or <step>: ), between the lines that say when it starts and ends.",
 	options: []option{
-		{[]string{"filter"}, "<pattern>", "Go package pattern (repeatable): narrows each task split or selected by gotest to the packages its\npackages and the pattern share; a task without packages runs only when named or needed; ./x is\nrelative to the project root; a narrowed split is still checked for completeness"},
-		{[]string{"affected"}, "", "run only what the change since --base reaches: tasks by inputs and selectors, packages of a split;\na task narrows only once its shadow streak reaches trust (see shinsoku shadow)"},
-		{[]string{"base"}, "<rev>", "the revision whose merge base with HEAD the change is measured from (default: the default branch)"},
-		{[]string{"since"}, "<rev>", "same as --affected --base <rev>"},
-		{[]string{"dry", "dry-run"}, "[=json]", "print the plan (waves, shards, estimates, the selection) instead of running it"},
-		{[]string{"graph"}, "[=file]", "print the task graph of the selected tasks instead of running: DOT on stdout, or written to file\nending in .dot, .mmd or .json"},
-		{[]string{"force"}, "", "read no cached result: every task runs; passing results are still stored"},
+		{[]string{"dry", "dry-run"}, "[=json]", "print the plan (waves, and the cache when one is configured) instead of running it"},
+		{[]string{"graph"}, "[=file]", "print the task graph of the named tasks instead of running: DOT on stdout, or written to a file\nending in .dot, .mmd (or .mermaid), .json, .svg or .html (a self-contained page)"},
+		{[]string{"force"}, "", "read no cached result: every task runs; passing results are still stored (or TURBO_FORCE=true)"},
 		{[]string{"no-cache"}, "", "neither read nor store cached results"},
-		{[]string{"force-selection"}, "", "with --affected: narrow every task the selection narrows, whatever its trust"},
-		{[]string{"concurrency", "jobs"}, "<n|N%>", "tasks and shards running at once (default half the CPUs); 1 runs one at a time, still split"},
-		{[]string{"cpus"}, "<n>", "CPU budget in cores (default 0, none): a task starts when the cores it used in its last five passed runs fit what the running ones leave; a task with no record counts as 1 core; a task whose estimate is above the budget (an unknown one with --cpus below 1 included) runs alone"},
-		{[]string{"mem"}, "<size>", "memory budget such as 512M or 2G (default none): a task starts when its recorded peak memory fits what the running ones leave; a task with no record counts as no memory"},
-		{[]string{"serial"}, "", "the reference run: one task at a time in file order, split steps unsplit"},
-		{[]string{"continue"}, "[=false]", "keep going after a failure, skipping only the tasks that need it (default true);\n--continue=false stops everything at the first failure"},
+		{[]string{"env-mode"}, "<loose|strict>", "loose (default) gives a task every variable and hashes all but those it passes through;\nstrict gives it only PATH, SHELL, SYSTEMROOT and the env and passThroughEnv it declares, and hashes the declared ones\n(or TURBO_ENV_MODE)"},
+		{[]string{"cache"}, "<local:rw,remote:r>", "what the cache may do, per source: local and remote take rw, r, w or nothing (default local:rw);\n--cache= turns the cache off; remote needs --api (see below) (or TURBO_CACHE; TURBO_REMOTE_ONLY=true is local:,remote:rw;\nTURBO_REMOTE_CACHE_READ_ONLY=true drops remote writes)"},
+		{[]string{"api"}, "<url>", "remote cache API, Turborepo compatible (or SHINSOKU_API, TURBO_API); remote is ignored with a warning when it is not set"},
+		{[]string{"token"}, "<token>", "Bearer token of the remote cache (or SHINSOKU_TOKEN, TURBO_TOKEN); never printed"},
+		{[]string{"team"}, "<id|slug>", "team of the remote cache: an id starting team_ is sent as teamId, anything else as slug (or SHINSOKU_TEAM, TURBO_TEAM)"},
+		{[]string{"signature"}, "", "sign uploads and require a valid tag on downloads, with the key in SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY or TURBO_REMOTE_CACHE_SIGNATURE_KEY"},
+		{[]string{"remote-timeout"}, "<duration>", "bound of every remote request (default 30s); a remote failure never fails the run"},
+		{[]string{"remote-cache-timeout"}, "<seconds>", "the same bound in whole seconds (or TURBO_REMOTE_CACHE_TIMEOUT; TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT bounds uploads)"},
+		{[]string{"preflight"}, "", "send an OPTIONS request before each remote cache request and follow its Location and redirects;\nthe token goes only where the preflight allows Authorization (or TURBO_PREFLIGHT=true)"},
+		{[]string{"remote-only"}, "", "deprecated: same as --cache=local:,remote:rw"},
+		{[]string{"cache-workers"}, "<n>", "cache restores and stores running at once (default 10)"},
+		{[]string{"global-deps"}, "<glob>", "files that reach every task's key and every package for --affected, as globalDependencies; repeatable"},
+		{[]string{"framework-inference"}, "[=false]", "in strict env mode, declare the public variable prefixes of a task's framework (default true)"},
+		cacheDirRunOption,
+		{[]string{"concurrency", "jobs"}, "<n|N%>", "tasks running at once (default half the CPUs, or concurrency in the configuration); 1 runs one at a time\n(or TURBO_CONCURRENCY, which wins over the configuration)"},
+		{[]string{"single-package"}, "", "read the repository as one package: a task without command runs the root package.json script of its\nname and is named without a package, even when package.json names workspaces (a project with a package.json and\nno workspaces is read this way without the flag)"},
+		{[]string{"parallel"}, "", "deprecated: run the tasks selected at once, ignoring their needs and --concurrency"},
+		{[]string{"daemon", "no-daemon"}, "", "deprecated and ignored"},
+		{[]string{"continue"}, "[=false]", "keep going after a failure, skipping only the tasks that need it (default true, also dependencies-successful);\n--continue=false (or never) stops everything at the first failure; --continue=always runs even the tasks whose needs failed"},
 		{[]string{"fail-fast"}, "", "same as --continue=false"},
 		{[]string{"only"}, "", "run only the tasks named, not the tasks they depend on"},
-		{[]string{"output-logs"}, "<mode>", "live lines: full (start and end of every task), errors-only (tasks that did not pass), none"},
-		{[]string{"ui"}, "<tui|stream>", "what the run shows: tui, an interactive view of the tasks and their logs (default on a terminal), or stream, the start and\nend lines (default when stdout is not a terminal or CI is set); tui on a non-terminal falls back to stream with one warning;\nshinsoku.yml and shinsoku.json may set it as ui"},
-		{[]string{"summarize"}, "", "print the path of the run summary, report.json, which every run writes"},
+		filterOption,
+		affectedOption,
+		{[]string{"output-logs"}, "<mode>", "what a task shows: full (its output, cached output replayed, its start and end), hash-only (one line with the key),\nnew-only (output only of tasks that ran, not of those served from the cache), errors-only (output and end of tasks that\nfailed), none; a task may set outputLogs, and the flag wins"},
+		{[]string{"log-order"}, "<stream|grouped|auto>", "stream prints each output line as it comes; grouped prints a task's output together when it ends;\nauto (default) is grouped when CI is set, else stream (or TURBO_LOG_ORDER); the TUI ignores it"},
+		{[]string{"log-prefix"}, "<task|none|auto>", "task and auto (default) put <package>:<task>: before each output line; none prints the lines bare"},
+		{[]string{"ui"}, "<tui|stream>", "what the run shows: tui, an interactive view of the tasks and their logs (default on a terminal), or stream, the start and\nend lines (default when stdout is not a terminal or CI is set); tui on a non-terminal falls back to stream with one warning;\nshinsoku.yml and shinsoku.json may set it as ui; TURBO_UI=true or false wins over the file"},
+		{[]string{"summarize"}, "", "print the path of the run summary, report.json, which every run writes (or TURBO_RUN_SUMMARY=true, TURBO_LOG_FILE=true)"},
+		{[]string{"log-file"}, "[=path]", "also write every record of --json to a file under the project, a JSON array kept valid after each record,\nowner-only (0600); default .shinsoku/logs/<UTC time>.json (or TURBO_LOG_FILE=<path>)"},
+		{[]string{"profile"}, "[=name]", "write <name>.json, a Chrome trace of each task's hash, cache read, execute and cache write, and <name>.md,\na summary table, under .shinsoku/profiles unless the name is absolute (default profile-<UTC time>; nothing with --dry)"},
+		{[]string{"anon-profile"}, "[=name]", "the same with task names replaced by task-1, task-2...; no paths, commands or variables are written either way"},
 		gateOption,
 		{[]string{"label"}, "<text>", "text added to the run folder name"},
 		{[]string{"allow-dirty"}, "", "run isolate: worktree tasks on HEAD even when the tree has uncommitted changes"},
 		{[]string{"keep-tmp"}, "", "keep the TMPDIR of every task after it ends"},
-		{[]string{"json"}, "", "print the report as JSON at the end; live lines go to stderr"},
+		{[]string{"json"}, "", "print NDJSON records on stdout, one per line: timestamp, source (turbo or the task), level and text;\nthe report stays in shinsoku report --json; with --dry, the plan as JSON"},
 		{[]string{"executor"}, "<name>", "where tasks run (default local)"},
 		cwdOption,
 	},
@@ -75,45 +92,35 @@ var commands = []command{
 		cwdOption,
 	}},
 	runCommand,
-	{name: "ls", summary: "List the tasks: their needs, how they split and select, and their command.", options: []option{
-		{[]string{"packages"}, "", "also list the Go packages each task covers"},
-		gateOption,
-		{[]string{"json"}, "", "print JSON"},
-		cwdOption,
-	}},
-	{name: "verify", summary: "Check, without running a task, that every split step runs each unit exactly once.", options: []option{
-		{[]string{"concurrency", "jobs"}, "<n|N%>", "shard count used when no time is recorded"},
-		{[]string{"prove"}, "<task>", "prove the split of a wrapper command against its unsplit run: not implemented yet, refused"},
-		gateOption, cwdOption,
-	}},
+	{name: "ls", args: "[package...]", summary: "List the tasks: their needs, their command, and with --packages the Go packages.",
+		about: "In a JS workspace, ls also prints the package manager and every package with its directory;\n" +
+			"ls <package...> prints each named package: its directory, the workspace packages it depends on and its tasks.", options: []option{
+			{[]string{"packages"}, "", "also list the Go packages each task covers"},
+			filterOption,
+			affectedOption,
+			gateOption,
+			{[]string{"json"}, "", "print JSON (the same as --output=json)"},
+			{[]string{"output"}, "<pretty|json>", "the output format (default pretty)"},
+			cwdOption,
+		}},
 	{name: "report", args: "[run]", summary: "Print the last run, or the run named.", options: []option{
 		{[]string{"json"}, "", "print JSON"}, cwdOption,
 	}},
-	{name: "compare", args: "[runA [runB]]", summary: "SAME or DIFF per task between two runs of one tree; exit 1 on any DIFF.",
-		about: "With no run named, compares the newest serial run with the newest full parallel run; with one,\ncompares it with the newest other run.",
-		options: []option{
-			{[]string{"allow-different-tree"}, "", "compare runs of different heads or trees, saying so in the output"},
-			{[]string{"json"}, "", "print JSON"}, cwdOption,
-		}},
-	{name: "shadow", args: "[status]", summary: "Run the selection and the full check on one tree, compare them and append the verdict to the ledger.",
-		about: "shinsoku shadow status prints, per task, the agreements in a row, misses, flakes and the time saved.",
-		options: []option{
-			{[]string{"base"}, "<rev>", "the revision whose merge base with HEAD the change is measured from (default: the default branch)"},
-			{[]string{"since"}, "<rev>", "same as --base"},
-			{[]string{"independent-full"}, "", "rerun every task in the full run instead of reusing identical ones"},
-			{[]string{"confirm"}, "[=false]", "rerun a disagreement once on both sides (default true)"},
-			{[]string{"concurrency", "jobs"}, "<n|N%>", "tasks and shards running at once"},
-			{[]string{"executor"}, "<name>", "where tasks run (default local)"},
-			gateOption,
-			{[]string{"json"}, "", "status only: print JSON"},
-			cwdOption,
-		}},
-	{name: "cache", args: "status|clear", summary: "Show what the result cache holds and how far each task is trusted, or delete entries.",
-		about: "shinsoku cache status [--json] prints, per task, the entries, their size, the cache streak, hits used and checks;\nshinsoku cache clear [--task id] deletes entries. Each takes --gate and --cwd."},
+	{name: "cache", args: "status|clear|serve", summary: "Show what the result cache holds, or delete entries.",
+		about: "shinsoku cache status [--json] prints, per task, the entries, their size, the cache streak, hits used and checks;\nshinsoku cache clear [--task id] deletes entries. Each takes --gate and --cwd.\n" +
+			"shinsoku cache serve --dir <path> [--addr host:port] [--token t] serves a remote cache over the Turborepo HTTP API from <path>."},
+	loginCommand,
+	logoutCommand,
+	linkCommand,
+	unlinkCommand,
+	queryCommand,
 	graphCommand,
+	boundariesCommand,
 	watchCommand,
 	pruneCommand,
-	{name: "plan", args: "[task...]", summary: "Same as shinsoku run --dry."},
+	daemonCommand,
+	genCommand,
+	microfrontendsCommand,
 }
 
 func findCommand(name string) (command, bool) {
@@ -146,7 +153,7 @@ func (c command) help() string {
 	for i, o := range c.options {
 		names := make([]string, len(o.names))
 		for j, n := range o.names {
-			names[j] = "--" + n
+			names[j] = flagName(n)
 		}
 		labels[i] = strings.Join(names, ", ")
 		if o.arg != "" {
@@ -169,14 +176,25 @@ func (c command) help() string {
 	return b.String()
 }
 
+func flagName(n string) string {
+	if len(n) == 1 {
+		return "-" + n
+	}
+	return "--" + n
+}
+
 func usageText() string {
 	var b strings.Builder
-	b.WriteString("shinsoku runs the check of a Go project as parallel tasks, records every task and proves that a faster\nrun is the same check as the serial one.\n\nusage: shinsoku <command> [flags]\n\ncommands:\n")
+	b.WriteString("shinsoku runs the tasks of a Go project in parallel and caches their results.\n\nusage: shinsoku <command> [flags]\n\ncommands:\n")
+	width := 0
 	for _, c := range commands {
-		fmt.Fprintf(&b, "  %-8s %s\n", c.name, c.summary)
+		width = max(width, len(c.name))
 	}
-	b.WriteString("\nshinsoku <command> --help prints the flags of a command; shinsoku --version prints the version.\n\n")
-	b.WriteString("exit status: 0 passed, nothing affected, all cached, SAME, verified or the selection agreed; 1 a task failed, DIFF,\na split drops or doubles work, or the selection missed, differed or is unproven; 2 usage or configuration error")
+	for _, c := range commands {
+		fmt.Fprintf(&b, "  %-*s %s\n", width, c.name, c.summary)
+	}
+	b.WriteString("\nshinsoku <task...> [flags] [-- args] is shinsoku run <task...>.\nshinsoku <command> --help prints the flags of a command; shinsoku --version prints the version.\n\n")
+	b.WriteString("exit status: 0 passed or all cached; 1 a task failed; 2 usage or configuration error")
 	return b.String()
 }
 
@@ -189,13 +207,22 @@ func flagSet(c command) *flag.FlagSet {
 
 func parseArgs(c command, fs *flag.FlagSet, args []string) ([]string, error) {
 	positional, err := parseFlags(fs, args)
+	return positional, flagError(c, err)
+}
+
+func parseArgsRest(c command, fs *flag.FlagSet, args []string) (positional, rest []string, err error) {
+	positional, rest, err = parseFlagsRest(fs, args)
+	return positional, rest, flagError(c, err)
+}
+
+func flagError(c command, err error) error {
 	switch {
 	case errors.Is(err, flag.ErrHelp):
-		return nil, helpError{c}
+		return helpError{c}
 	case err != nil:
-		return nil, badUsage(fmt.Sprintf("%v (see shinsoku %s --help)", err, c.name))
+		return badUsage(fmt.Sprintf("%v (see shinsoku %s --help)", err, c.name))
 	}
-	return positional, nil
+	return nil
 }
 
 type helpError struct{ c command }
@@ -203,15 +230,6 @@ type helpError struct{ c command }
 func (h helpError) Error() string { return h.c.help() }
 
 func (helpError) Is(target error) bool { return target == errHelp }
-
-type stringsValue []string
-
-func (s *stringsValue) String() string { return strings.Join(*s, ",") }
-
-func (s *stringsValue) Set(v string) error {
-	*s = append(*s, v)
-	return nil
-}
 
 type dryValue struct{ mode *string }
 
@@ -238,7 +256,7 @@ func (d dryValue) Set(v string) error {
 
 func (dryValue) IsBoolFlag() bool { return true }
 
-type continueValue struct{ failFast *bool }
+type continueValue struct{ failFast, always *bool }
 
 func (c continueValue) String() string {
 	if c.failFast != nil && *c.failFast {
@@ -250,38 +268,18 @@ func (c continueValue) String() string {
 func (c continueValue) Set(v string) error {
 	switch v {
 	case "true", "dependencies-successful":
-		*c.failFast = false
+		*c.failFast, *c.always = false, false
 	case "false", "never":
-		*c.failFast = true
+		*c.failFast, *c.always = true, false
 	case "always":
-		return errors.New("--continue=always would run a task after a task it needs failed, which shinsoku never does; --continue skips only those tasks")
+		*c.failFast, *c.always = false, true
 	default:
-		return fmt.Errorf("--continue takes true or false, not %q", v)
+		return fmt.Errorf("--continue takes true, false, never, dependencies-successful or always, not %q", v)
 	}
 	return nil
 }
 
 func (continueValue) IsBoolFlag() bool { return true }
-
-type sinceValue struct {
-	base     *string
-	affected *bool
-}
-
-func (s sinceValue) String() string {
-	if s.base == nil {
-		return ""
-	}
-	return *s.base
-}
-
-func (s sinceValue) Set(v string) error {
-	*s.base = v
-	if s.affected != nil {
-		*s.affected = true
-	}
-	return nil
-}
 
 func concurrency(text string, cpus int) (int, error) {
 	if pct, ok := strings.CutSuffix(text, "%"); ok {
@@ -301,3 +299,5 @@ func concurrency(text string, cpus int) (int, error) {
 func defaultConcurrency(cpus int) string {
 	return strconv.Itoa(max(1, cpus/2))
 }
+
+var cacheDirRunOption = option{[]string{"cache-dir"}, "<dir>", "keep cache entries in <dir> (relative to the project) instead of the user cache folder; runs that share a dir share entries\n(or TURBO_CACHE_DIR; TURBO_CACHE_MAX_AGE and TURBO_CACHE_MAX_SIZE win over cacheMaxAge and cacheMaxSize)"}

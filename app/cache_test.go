@@ -13,7 +13,6 @@ import (
 	"github.com/versatile-sh/shinsoku/app"
 	"github.com/versatile-sh/shinsoku/gitrepo"
 	"github.com/versatile-sh/shinsoku/schema"
-	gotestsplit "github.com/versatile-sh/shinsoku/splitter/gotest"
 )
 
 type treeRepo struct {
@@ -110,7 +109,7 @@ gates:
 func TestOnlyPassingStepsAreStoredAndACachedStepIsNeverCountedAsPassed(t *testing.T) {
 	p := newCacheProject(t, passFail, map[string]string{"src/a.txt": "a"})
 	first, one := p.run(t)
-	if first.code != app.ExitFail || one.Cache.Stored != 1 || byID(one)["ok"].Cache.Decision != schema.CacheAbsent {
+	if first.code != 3 || one.Cache.Stored != 1 || byID(one)["ok"].Cache.Decision != schema.CacheAbsent {
 		t.Fatalf("first: %d %+v\n%s", first.code, one.Cache, first.stderr)
 	}
 	if _, n, _, _ := p.status(t, "bad"); n != 0 {
@@ -124,7 +123,7 @@ func TestOnlyPassingStepsAreStoredAndACachedStepIsNeverCountedAsPassed(t *testin
 	p.commit(3)
 	third, three := p.runText(t)
 	ok := byID(three)["ok"]
-	if third.code != app.ExitFail || three.Status != schema.StatusFailed || ok.Status != schema.StatusCached || ok.Cache.From != two.Name || !strings.Contains(third.stdout, "FAILED in") || !strings.Contains(third.stdout, "(1 ran, 1 cached, 0 unaffected)") {
+	if third.code != 3 || three.Status != schema.StatusFailed || ok.Status != schema.StatusCached || ok.Cache.From != two.Name || !strings.Contains(third.stdout, "FAILED in") || !strings.Contains(third.stdout, "(1 ran, 1 cached, 0 unaffected)") {
 		t.Fatalf("third: %d %s %+v %+v\n%s", third.code, three.Status, ok, ok.Cache, third.stdout)
 	}
 	if !strings.Contains(third.stdout, "cached   ok  from run "+two.Name) || strings.Contains(third.stdout, "ok       ok") {
@@ -147,10 +146,6 @@ func TestOnlyPassingStepsAreStoredAndACachedStepIsNeverCountedAsPassed(t *testin
 	_, five := p.run(t, "--no-cache")
 	if s := byID(five)["ok"]; s.Status != schema.StatusPassed || s.Cache != nil || five.Cache != nil {
 		t.Fatalf("with --no-cache the cache is neither read nor written: %+v %+v", s, five.Cache)
-	}
-	_, serial := p.run(t, "--serial")
-	if s := byID(serial)["ok"]; s.Status != schema.StatusPassed || s.Cache.Decision != schema.CacheWriteOnly {
-		t.Fatalf("the serial reference never reads the cache: %+v %+v", s, s.Cache)
 	}
 }
 
@@ -195,38 +190,6 @@ func TestAMissOnAnUndeclaredFileResetsTheStreakAndDeletesTheEntry(t *testing.T) 
 	}
 }
 
-func TestAFlakyDisagreementIsConfirmedByOneRerunBeforeItCounts(t *testing.T) {
-	mark := filepath.Join(t.TempDir(), "mark")
-	yml := fmt.Sprintf(`version: 1
-gates:
-  check:
-    cache: {agreements: 5}
-    steps:
-      - id: flaky
-        run: if [ -e "$MARK" ]; then exit 0; fi; touch "$MARK"; exit 1
-        env: {MARK: %q}
-        inputs: ["src/**"]
-`, mark)
-	p := newCacheProject(t, yml, map[string]string{"src/a.txt": "a"})
-	writeFiles(t, filepath.Dir(mark), map[string]string{"mark": ""})
-	p.run(t)
-	p.commit(2)
-	p.run(t)
-	if err := os.Remove(mark); err != nil {
-		t.Fatal(err)
-	}
-	p.commit(3)
-	third, three := p.run(t)
-	s := byID(three)["flaky"]
-	if third.code != app.ExitFail || s.Status != schema.StatusFailed || s.Cache.Verdict != schema.VerdictFlaky {
-		t.Fatalf("third: %d %+v %+v\n%s", third.code, s, s.Cache, third.stderr)
-	}
-	st, _, streak, misses := p.status(t, "flaky")
-	if streak != 1 || misses != 0 || st.Steps[0].Flaky != 1 {
-		t.Fatalf("a flake changed the streak: %+v", st)
-	}
-}
-
 const producer = `version: 1
 gates:
   check:
@@ -242,19 +205,25 @@ gates:
         inputs: ["use/**"]
 `
 
-func TestATrustedProducerRunsWhenItsDependentMustRun(t *testing.T) {
+func TestATrustedProducerIsServedAndRestoresItsOutputsWhenItsDependentMustRun(t *testing.T) {
 	p := newCacheProject(t, producer, map[string]string{"src/a.txt": "a", "use/u.txt": "u", ".gitignore": "out/\n"})
 	p.run(t)
 	p.commit(2)
 	if _, agreed := p.run(t); byID(agreed)["gen"].Cache.Verdict != schema.VerdictAgree {
 		t.Fatalf("the second run must check gen and agree: %+v", byID(agreed)["gen"].Cache)
 	}
+	if err := os.RemoveAll(filepath.Join(p.dir, "out")); err != nil {
+		t.Fatal(err)
+	}
 	writeFiles(t, p.dir, map[string]string{"use/u.txt": "changed"})
 	p.commit(3)
 	second, two := p.run(t)
 	got := byID(two)
-	if second.code != app.ExitOK || got["gen"].Status != schema.StatusPassed || got["gen"].Cache.Decision != schema.CacheProducer || got["use"].Cache.Decision != schema.CacheAbsent {
+	if second.code != app.ExitOK || got["gen"].Status != schema.StatusCached || got["gen"].Cache.Decision != schema.CacheServed || got["use"].Cache.Decision != schema.CacheAbsent || got["use"].Status != schema.StatusPassed {
 		t.Fatalf("second: %d gen %+v use %+v\n%s", second.code, got["gen"].Cache, got["use"].Cache, second.stderr)
+	}
+	if data, err := os.ReadFile(filepath.Join(p.dir, "out", "a.txt")); err != nil || string(data) != "a" {
+		t.Fatalf("the served producer did not restore its output: %q %v", data, err)
 	}
 	p.commit(4)
 	third, three := p.runText(t)
@@ -299,6 +268,9 @@ func TestACorruptEntryIsAMissWithAWarning(t *testing.T) {
 	if !strings.Contains(second.stderr, "the entry cannot be read, so it is a miss") || byID(two)["ok"].Cache.Decision != schema.CacheAbsent || byID(two)["ok"].Status != schema.StatusPassed {
 		t.Fatalf("%+v\n%s", byID(two)["ok"].Cache, second.stderr)
 	}
+	if warn, mode := strings.Index(second.stderr, "the entry cannot be read"), strings.Index(second.stderr, "cache: read-write"); warn < 0 || mode < 0 || warn > mode {
+		t.Fatalf("the warning must come before the cache mode line, as when keys were made after the run directory:\n%s", second.stderr)
+	}
 }
 
 func TestCacheUsageErrors(t *testing.T) {
@@ -314,7 +286,7 @@ func TestCacheUsageErrors(t *testing.T) {
 		{plain.env, []string{"run", "--force-cache"}, "flag provided but not defined: -force-cache"},
 		{newCacheProject(t, strings.Replace(passFail, "agreements: 1", "agreements: 0", 1), nil).env, []string{"run"}, "cache agreements 0"},
 		{newCacheProject(t, strings.Replace(passFail, "agreements: 1", "agreements: 1, store: s3", 1), nil).env, []string{"run"}, `unknown cache store "s3"`},
-		{plain.env, []string{"cache"}, "cache takes status or clear"},
+		{plain.env, []string{"cache"}, "cache takes status, clear or serve"},
 		{plain.env, []string{"cache", "status", "extra"}, "cache status takes no arguments"},
 	}
 	for _, c := range cases {
@@ -376,12 +348,12 @@ gates:
 
 func planKeys(t *testing.T, env app.Env) map[string]schema.CacheStep {
 	t.Helper()
-	r := cli(t, env, "plan", "--json")
+	r := cli(t, env, "run", "--dry=json")
 	var out struct {
 		Cache schema.CachePlan `json:"cache"`
 	}
 	if err := json.Unmarshal([]byte(r.stdout), &out); err != nil {
-		t.Fatalf("plan: %v\n%s%s", err, r.stdout, r.stderr)
+		t.Fatalf("dry: %v\n%s%s", err, r.stdout, r.stderr)
 	}
 	m := map[string]schema.CacheStep{}
 	for _, s := range out.Cache.Steps {
@@ -394,7 +366,7 @@ func TestPlanSaysWhyAStepIsNeverCached(t *testing.T) {
 	p := newCacheProject(t, keyed, map[string]string{"src/a": "a", "tool.txt": "v1"})
 	got := planKeys(t, p.env)
 	for id, want := range map[string]string{
-		"docs":    "no inputs and no gotest select or split",
+		"docs":    "no inputs and no go task",
 		"gen":     "its outputs are unknown and genuse needs it",
 		"genuse":  "it needs gen, which has no key",
 		"outside": "reaches outside the project",
@@ -406,9 +378,9 @@ func TestPlanSaysWhyAStepIsNeverCached(t *testing.T) {
 	if got["s"].Decision != schema.CacheAbsent || len(got["s"].Key) != 64 {
 		t.Fatalf("s: %+v", got["s"])
 	}
-	text := cli(t, p.env, "plan")
+	text := cli(t, p.env, "run", "--dry")
 	if !strings.Contains(text.stdout, "cache: read-write") || !strings.Contains(text.stdout, "uncacheable  docs") {
-		t.Fatalf("plan text:\n%s", text.stdout)
+		t.Fatalf("dry text:\n%s", text.stdout)
 	}
 }
 
@@ -478,89 +450,6 @@ func TestEachIngredientChangesTheKeyAndUnrelatedFilesDoNot(t *testing.T) {
 	p.env.Environ = saved
 }
 
-type closureRunner struct{ root string }
-
-func (c closureRunner) Run(_ context.Context, _, name string, args ...string) ([]byte, error) {
-	if name == "sh" {
-		return []byte("go version go1.27 test\n"), nil
-	}
-	if name != "go" || !slices.Equal(args, []string{"list", "-deps", "-test", "-json", "./..."}) {
-		return nil, fmt.Errorf("unexpected %s %v", name, args)
-	}
-	var b strings.Builder
-	for _, p := range []string{"a", "b", "c", "d", "e"} {
-		fmt.Fprintf(&b, `{"ImportPath":"m/%s","Name":"%s","Dir":%q,"Module":{"Path":"m","Main":true,"GoMod":%q},"GoFiles":["%s.go"]}`+"\n", p, p, filepath.Join(c.root, p), filepath.Join(c.root, "go.mod"), p)
-	}
-	return []byte(b.String()), nil
-}
-
-const shardCache = `version: 1
-gates:
-  check:
-    cache: {agreements: 1}
-    steps:
-      - id: test
-        run: go test -count=1 ./...
-        split: {by: gotest, target: 2m, flags: "-count=1"}
-`
-
-func shardOf(t *testing.T, r runJSON, pkg string) string {
-	t.Helper()
-	for _, s := range r.Steps {
-		if s.SplitOf == "test" && slices.Contains(strings.Fields(s.Run[0]), pkg) {
-			return s.ID
-		}
-	}
-	t.Fatalf("no shard runs %s: %+v", pkg, r.Steps)
-	return ""
-}
-
-func TestShardsAreCachedOneByOneAndTheirRestoredResultsStillProveTheRun(t *testing.T) {
-	files := map[string]string{"go.mod": "module m\n"}
-	for _, p := range []string{"a", "b", "c", "d", "e"} {
-		files[p+"/"+p+".go"] = "package " + p + "\n"
-	}
-	p := newCacheProject(t, shardCache, files)
-	p.env.Registry.Commands = closureRunner{root: p.dir}
-	p.env.Registry.Splitters[gotestsplit.Name] = gotestsplit.Splitter{Runner: anyListRunner{}}
-	ex := &scriptExecutor{failures: map[string]int{}, failPkgs: map[string]int{}}
-	p.env.Registry.Executors["script"] = ex
-	p.run(t, "--executor", "script", "--force")
-	_, two := p.run(t, "--executor", "script", "--force")
-	if two.Cache.Stored < 3 {
-		t.Fatalf("second run stored %+v", two.Cache)
-	}
-	p.commit(2)
-	r, checked := p.run(t, "--executor", "script")
-	if r.code != app.ExitOK || checked.Status != schema.StatusPassed {
-		t.Fatalf("checking run: %d %s\n%s", r.code, checked.Status, r.stderr)
-	}
-	ex.ran = nil
-	third, three := p.run(t, "--executor", "script")
-	if third.code != app.ExitOK || three.Status != schema.StatusCached || len(ex.ran) != 0 {
-		t.Fatalf("third: %d %s ran %v\n%s", third.code, three.Status, ex.ran, third.stderr)
-	}
-	for _, s := range three.Steps {
-		if s.ID == "test#check" || s.Status != schema.StatusCached {
-			t.Fatalf("%s %s %+v", s.ID, s.Status, s.Cache)
-		}
-		if s.Results == "" {
-			t.Fatalf("%s restored no results", s.ID)
-		}
-	}
-	cmp := cli(t, p.env, "compare", checked.Name, three.Name)
-	if cmp.code != app.ExitOK || !strings.Contains(cmp.stdout, "served") || !strings.Contains(cmp.stdout, "compared as the passed results they restore") {
-		t.Fatalf("compare: %d\n%s%s", cmp.code, cmp.stdout, cmp.stderr)
-	}
-	writeFiles(t, p.dir, map[string]string{"c/c.go": "package c\n\nconst changed = 1\n"})
-	ex.ran = nil
-	fourth, four := p.run(t, "--executor", "script")
-	want := []string{shardOf(t, four, "m/c")}
-	if fourth.code != app.ExitOK || !slices.Equal(ex.ran, want) {
-		t.Fatalf("fourth ran %v, want %v\n%s", ex.ran, want, fourth.stderr)
-	}
-}
-
 const isolatedCache = `version: 1
 gates:
   check:
@@ -597,6 +486,41 @@ func TestAnIsolatedStepKeysOnHeadAndIsNotCachedOnADirtyTree(t *testing.T) {
 	}
 }
 
+func TestAnIsolatedStepKeysTheFilesOfHeadSoAnEditGitStatusMissesIsNeverServedLater(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"shinsoku.yml": isolatedCache, "src/a.txt": "a1", ".gitignore": ".shinsoku/\n"})
+	git(t, dir, "init", "-q")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-q", "-m", "init")
+	env := newEnv(t, dir)
+	clean := planKeys(t, env)["iso"]
+	file := filepath.Join(dir, "src", "a.txt")
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "update-index", "--assume-unchanged", "src/a.txt")
+	writeFiles(t, dir, map[string]string{"src/a.txt": "a2"})
+	if err := os.Chtimes(file, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if got := planKeys(t, env)["iso"]; got.Key != clean.Key {
+		t.Fatalf("an edit git status does not report moved the key of a step that runs HEAD: %+v, want %s", got, clean.Key)
+	}
+	r := cli(t, env, "run", "--json")
+	if rep := runReport(t, r); r.code != app.ExitOK || byID(rep)["iso"].Status != schema.StatusPassed {
+		t.Fatalf("run on HEAD: %d %+v\n%s", r.code, byID(rep)["iso"], r.stderr)
+	}
+	git(t, dir, "update-index", "--no-assume-unchanged", "src/a.txt")
+	git(t, dir, "rm", "-q", "--cached", "src/a.txt")
+	git(t, dir, "add", "src/a.txt")
+	git(t, dir, "commit", "-q", "-m", "edit")
+	r = cli(t, env, "run", "--json")
+	if iso := byID(runReport(t, r))["iso"]; r.code != app.ExitOK || iso.Cache.Decision == schema.CacheServed || iso.Cache.Key == clean.Key {
+		t.Fatalf("the committed edit was served the pass of the old HEAD: %d %+v\n%s", r.code, iso.Cache, r.stderr)
+	}
+}
+
 const needWrites = `version: 1
 gates:
   check:
@@ -614,7 +538,7 @@ gates:
 
 func TestAStepWhoseInputsANeedRewroteIsNeitherServedNorStored(t *testing.T) {
 	p := newCacheProject(t, needWrites, map[string]string{"g/a": "a", "use/u.txt": "u", ".gitignore": "use/gen.txt\n"})
-	for n := 1; n <= 3; n++ {
+	for n := 1; n <= 2; n++ {
 		p.commit(n)
 		r, rep := p.run(t)
 		use := byID(rep)["use"]

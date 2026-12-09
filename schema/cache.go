@@ -2,8 +2,8 @@ package schema
 
 import "time"
 
-// The cache decisions for one step or shard: no key, no entry, an entry checked against a real run, an entry a running
-// dependent overruled, an entry used instead of running, a run that only writes, or a split step decided shard by shard.
+// The cache decisions for one step: no key, no entry, an entry checked against a real run, an entry a running
+// dependent overruled, an entry used instead of running, a run that only writes, or a key made only when it starts.
 const (
 	CacheUncacheable = "uncacheable"
 	CacheAbsent      = "absent"
@@ -11,16 +11,24 @@ const (
 	CacheProducer    = "producer"
 	CacheServed      = "served"
 	CacheWriteOnly   = "write-only"
-	CacheShards      = "per-shard"
+	CacheDeferred    = "deferred"
 )
 
-// The cache modes of a run: read and write by default, or only write the passing steps with --force or --serial.
+// The cache modes of a run: read and write by default, or only write the passing steps with --force.
+// Verdicts of a cache check: the real run agreed, missed, disagreed once and not again, or proved nothing.
 const (
 	CacheReadWrite = "read-write"
+	CacheRead      = "read-only"
 	CacheWrite     = "write-only"
+
+	VerdictAgree    = "agree"
+	VerdictMiss     = "miss"
+	VerdictDiffer   = "differ"
+	VerdictFlaky    = "flaky"
+	VerdictUnproven = "unproven"
 )
 
-// StepCache is what the cache did for one step or shard: its key, the decision and why, the run and commit a used or
+// StepCache is what the cache did for one step: its key, the decision and why, the run and commit a used or
 // checked entry came from, the step's cache streak, the verdict of a check and whether its result was stored.
 type StepCache struct {
 	Key      string `json:"key,omitempty"`
@@ -59,7 +67,7 @@ type CachePlan struct {
 // CacheLedgerSchema is the version of a cache ledger line.
 const CacheLedgerSchema = 1
 
-// CacheCheck is one line of .shinsoku/cache/ledger.jsonl: what one run did with the entry of one step or shard, keyed by the
+// CacheCheck is one line of .shinsoku/cache/ledger.jsonl: what one run did with the entry of one step, keyed by the
 // step definition, with the tree the run saw and the tree the entry came from.
 type CacheCheck struct {
 	Schema     int       `json:"schema"`
@@ -74,6 +82,7 @@ type CacheCheck struct {
 	Key        string    `json:"key"`
 	Origin     string    `json:"origin,omitempty"`
 	OriginTree string    `json:"origin_tree,omitempty"`
+	Unverified bool      `json:"unverified,omitempty"`
 	Verdict    string    `json:"verdict"`
 	Reason     string    `json:"reason,omitempty"`
 }

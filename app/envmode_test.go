@@ -1,0 +1,163 @@
+package app_test
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/versatile-sh/shinsoku/app"
+)
+
+const envProject = `{
+  "globalEnv": ["GLOBAL_*"],
+  "globalPassThroughEnv": ["GPASS"],
+  "cache": {"agreements": 1},
+  "tasks": {
+    "t": {"command": "env | sort > seen.txt", "inputs": ["src/**"], "env": ["NEXT_PUBLIC_*", "!NEXT_PUBLIC_SKIP"], "passThroughEnv": ["PASS"]}
+  }
+}`
+
+func envProjectWith(t *testing.T, extra ...string) *cacheProject {
+	t.Helper()
+	p := newCacheProject(t, "", map[string]string{"src/a": "a", "shinsoku.json": envProject})
+	if err := os.Remove(filepath.Join(p.dir, "shinsoku.yml")); err != nil {
+		t.Fatal(err)
+	}
+	p.setEnviron(append(slices.Clone(os.Environ()), extra...))
+	return p
+}
+
+func (p *cacheProject) setEnviron(environ []string) {
+	repo := p.env.Registry.Repo
+	p.env.Environ = environ
+	p.env.Registry = app.DefaultRegistry(environ)
+	p.env.Registry.Repo = repo
+}
+
+func TestDeclaredAndPassThroughVariablesDecideWhatTheKeyHashes(t *testing.T) {
+	base := os.Environ()
+	p := envProjectWith(t, "GLOBAL_A=1", "NEXT_PUBLIC_X=1", "NEXT_PUBLIC_SKIP=1", "PASS=1", "GPASS=1", "OTHER=1")
+	key := func(extra ...string) string {
+		t.Helper()
+		p.setEnviron(append(slices.Clone(base), extra...))
+		return planKeys(t, p.env)["t"].Key
+	}
+	start := []string{"GLOBAL_A=1", "NEXT_PUBLIC_X=1", "NEXT_PUBLIC_SKIP=1", "PASS=1", "GPASS=1", "OTHER=1"}
+	ref := key(start...)
+	if ref == "" {
+		t.Fatal("no key")
+	}
+	with := func(name, value string) []string {
+		out := slices.DeleteFunc(slices.Clone(start), func(kv string) bool { return strings.HasPrefix(kv, name+"=") })
+		return append(out, name+"="+value)
+	}
+	for name, wantSame := range map[string]bool{"PASS": true, "GPASS": true, "GLOBAL_A": false, "NEXT_PUBLIC_X": false, "NEXT_PUBLIC_SKIP": false, "OTHER": false} {
+		if got := key(with(name, "2")...) == ref; got != wantSame {
+			t.Errorf("loose: %s changed, key unchanged = %v, want %v", name, got, wantSame)
+		}
+	}
+	strict := func(extra []string) string {
+		t.Helper()
+		p.setEnviron(append(slices.Clone(base), extra...))
+		return planKeys2(t, p, "--env-mode=strict")
+	}
+	sref := strict(start)
+	for name, wantSame := range map[string]bool{"PASS": true, "GPASS": true, "GLOBAL_A": false, "NEXT_PUBLIC_X": false, "NEXT_PUBLIC_SKIP": true, "OTHER": true} {
+		if got := strict(with(name, "2")) == sref; got != wantSame {
+			t.Errorf("strict: %s changed, key unchanged = %v, want %v", name, got, wantSame)
+		}
+	}
+}
+
+func planKeys2(t *testing.T, p *cacheProject, flags ...string) string {
+	t.Helper()
+	r := cli(t, p.env, append([]string{"run", "--dry=json"}, flags...)...)
+	if r.code != app.ExitOK {
+		t.Fatalf("%d %s %s", r.code, r.stdout, r.stderr)
+	}
+	i := strings.Index(r.stdout, `"key": "`)
+	if i < 0 {
+		i = strings.Index(r.stdout, `"key":"`)
+		if i < 0 {
+			t.Fatalf("no key in %s", r.stdout)
+		}
+		return r.stdout[i+7 : i+7+64]
+	}
+	return r.stdout[i+8 : i+8+64]
+}
+
+func TestAStrictStepSeesOnlyBaseDeclaredAndPassedVariables(t *testing.T) {
+	p := envProjectWith(t, "GLOBAL_A=1", "NEXT_PUBLIC_X=1", "PASS=1", "GPASS=1", "UNDECLARED_ONE=1")
+	if r := cli(t, p.env, "run", "--env-mode", "strict"); r.code != app.ExitOK {
+		t.Fatalf("%d %s %s", r.code, r.stdout, r.stderr)
+	}
+	seen, err := os.ReadFile(filepath.Join(p.dir, "seen.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"GLOBAL_A=1", "NEXT_PUBLIC_X=1", "PASS=1", "GPASS=1", "PATH="} {
+		if !strings.Contains(string(seen), want) {
+			t.Errorf("strict hid %s:\n%s", want, seen)
+		}
+	}
+	if strings.Contains(string(seen), "UNDECLARED_ONE") || (runtime.GOOS != "windows" && strings.Contains(string(seen), "HOME=")) {
+		t.Errorf("strict leaked an undeclared variable:\n%s", seen)
+	}
+	if err := os.Remove(filepath.Join(p.dir, "seen.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if r := cli(t, p.env, "run", "--force"); r.code != app.ExitOK {
+		t.Fatalf("%d %s %s", r.code, r.stdout, r.stderr)
+	}
+	seen, _ = os.ReadFile(filepath.Join(p.dir, "seen.txt"))
+	if !strings.Contains(string(seen), "UNDECLARED_ONE=1") {
+		t.Errorf("loose hid a variable:\n%s", seen)
+	}
+}
+
+func TestEnvModeRejectsAnUnknownMode(t *testing.T) {
+	p := envProjectWith(t)
+	if r := cli(t, p.env, "run", "--env-mode=paranoid"); r.code != app.ExitUsage || !strings.Contains(r.stderr, "use loose or strict") {
+		t.Fatalf("%d %s", r.code, r.stderr)
+	}
+}
+
+func TestStrictModeInfersTheDeclaredPrefixesOfAFrameworkTheTaskDirDependsOn(t *testing.T) {
+	p := envProjectWith(t, "VITE_KEY=1", "NEXT_PUBLIC_X=1", "UNRELATED=1")
+	writeFiles(t, p.dir, map[string]string{"package.json": `{"devDependencies": {"vite": "5.0.0"}}`})
+	if r := cli(t, p.env, "run", "--env-mode=strict"); r.code != app.ExitOK {
+		t.Fatalf("%d %s %s", r.code, r.stdout, r.stderr)
+	}
+	seen, err := os.ReadFile(filepath.Join(p.dir, "seen.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(seen), "VITE_KEY=1") || strings.Contains(string(seen), "UNRELATED") {
+		t.Errorf("inferred prefixes wrong:\n%s", seen)
+	}
+}
+
+func TestAStrictKeyHashesTheBaseVariablesTheStepGets(t *testing.T) {
+	base := slices.DeleteFunc(slices.Clone(os.Environ()), func(kv string) bool {
+		return strings.HasPrefix(kv, "SHELL=") || strings.HasPrefix(kv, "SYSTEMROOT=")
+	})
+	p := envProjectWith(t)
+	key := func(name, value string) string {
+		t.Helper()
+		environ := slices.DeleteFunc(slices.Clone(base), func(kv string) bool { return strings.HasPrefix(kv, name+"=") })
+		p.setEnviron(append(environ, name+"="+value))
+		return planKeys2(t, p, "--env-mode=strict")
+	}
+	for name, values := range map[string][2]string{
+		"PATH":       {os.Getenv("PATH"), t.TempDir() + ":" + os.Getenv("PATH")},
+		"SHELL":      {"/bin/sh", "/bin/bash"},
+		"SYSTEMROOT": {"C:\\Windows", "D:\\Windows"},
+	} {
+		if key(name, values[0]) == key(name, values[1]) {
+			t.Errorf("strict: %s changed and the key did not", name)
+		}
+	}
+}

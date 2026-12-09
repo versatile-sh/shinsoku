@@ -11,28 +11,27 @@ import (
 	"github.com/versatile-sh/shinsoku/config/yamlfile"
 	"github.com/versatile-sh/shinsoku/exec/local"
 	"github.com/versatile-sh/shinsoku/gitrepo"
+	"github.com/versatile-sh/shinsoku/golist"
 	"github.com/versatile-sh/shinsoku/port"
 	jsonreport "github.com/versatile-sh/shinsoku/report/json"
 	textreport "github.com/versatile-sh/shinsoku/report/text"
-	gotestselect "github.com/versatile-sh/shinsoku/selector/gotest"
 	"github.com/versatile-sh/shinsoku/source/mise"
-	"github.com/versatile-sh/shinsoku/split/gotest"
-	gotestsplit "github.com/versatile-sh/shinsoku/splitter/gotest"
 	"github.com/versatile-sh/shinsoku/store/fs"
+	"github.com/versatile-sh/shinsoku/workspace"
 )
 
-// Registry holds the adapters by name: a new step source, executor, splitter, selector, reporter, configuration format or cache store is one entry here.
+// Registry holds the adapters by name; Fallbacks are the config formats read only when no Formats file exists.
 // Commands runs the go listings and tool commands a cache key reads.
 type Registry struct {
 	Sources   map[string]port.StepSource
 	Executors map[string]port.Executor
-	Splitters map[string]port.Splitter
-	Selectors map[string]port.Selector
 	Reporters map[string]port.Reporter
 	Repo      port.Repo
 	Formats   []port.ConfigFormat
+	Fallbacks []port.ConfigFormat
 	Caches    map[string]func(root string) port.Cache
-	Commands  gotest.Runner
+	Commands  golist.Runner
+	Workspace port.WorkspaceReader
 }
 
 // DefaultRegistry wires the adapters this build ships; environ is what every step inherits.
@@ -40,30 +39,27 @@ func DefaultRegistry(environ []string) Registry {
 	return Registry{
 		Sources:   map[string]port.StepSource{"mise": mise.Source{}},
 		Executors: map[string]port.Executor{"local": local.Executor{Environ: environ}},
-		Splitters: map[string]port.Splitter{gotestsplit.Name: gotestsplit.Splitter{Runner: gotestsplit.CLI{Environ: environ}}},
-		Selectors: map[string]port.Selector{gotestselect.Name: gotestselect.Selector{Runner: gotestsplit.CLI{Environ: environ}}},
 		Reporters: map[string]port.Reporter{"text": textreport.Reporter{Tail: fs.Tail, Lines: 20}, "json": jsonreport.Reporter{}},
 		Repo:      gitrepo.Repo{},
 		Formats:   []port.ConfigFormat{yamlfile.Format{}, jsonfile.Format{}},
+		Fallbacks: turboFiles(environ),
 		Caches:    map[string]func(root string) port.Cache{cachefs.Name: func(root string) port.Cache { return cachefs.Cache{Root: root} }},
-		Commands:  gotestsplit.CLI{Environ: environ},
+		Commands:  golist.CLI{Environ: environ},
+		Workspace: Env{Environ: environ}.workspaceFiles(),
 	}
 }
 
-func (r Registry) splitter(name string) (port.Splitter, error) {
-	s, ok := r.Splitters[name]
-	if !ok {
-		return nil, badUsage(fmt.Sprintf("unknown splitter %q, known: %s", name, strings.Join(slices.Sorted(maps.Keys(r.Splitters)), ", ")))
-	}
-	return s, nil
+func (env Env) workspaceFiles() workspace.Reader {
+	v, _ := env.lookup("TURBO_DANGEROUSLY_DISABLE_PACKAGE_MANAGER_CHECK")
+	on, err := envBool(v)
+	return workspace.Reader{AnyManager: on && err == nil}
 }
 
-func (r Registry) selector(name string) (port.Selector, error) {
-	s, ok := r.Selectors[name]
-	if !ok {
-		return nil, badUsage(fmt.Sprintf("unknown selector %q, known: %s", name, strings.Join(slices.Sorted(maps.Keys(r.Selectors)), ", ")))
+func turboFiles(environ []string) []port.ConfigFormat {
+	if file, _ := (Env{Environ: environ}).lookup("TURBO_ROOT_TURBO_JSON"); file != "" {
+		return []port.ConfigFormat{jsonfile.Turbo{Name: file}}
 	}
-	return s, nil
+	return []port.ConfigFormat{jsonfile.Turbo{Name: "turbo.json"}, jsonfile.Turbo{Name: "turbo.jsonc"}}
 }
 
 func (r Registry) source(spec string) (port.StepSource, string, error) {

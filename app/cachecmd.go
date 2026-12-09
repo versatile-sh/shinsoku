@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,27 +11,29 @@ import (
 	"github.com/versatile-sh/shinsoku/port"
 )
 
-func cacheCmd(env Env, args []string, stdout, stderr io.Writer) error {
+func cacheCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) error {
 	c, _ := findCommand("cache")
 	if len(args) == 0 {
-		return badUsage("cache takes status or clear (see shinsoku cache --help)")
+		return badUsage("cache takes status, clear or serve (see shinsoku cache --help)")
 	}
 	switch args[0] {
 	case "status":
 		return cacheStatusCmd(env, args[1:], stdout)
 	case "clear":
 		return cacheClearCmd(env, args[1:], stdout)
+	case "serve":
+		return cacheServeCmd(ctx, env, args[1:], stdout)
 	case "-h", "--help", "-help":
 		return helpError{c}
 	}
-	return badUsage(fmt.Sprintf("unknown cache command %q: use status or clear (see shinsoku cache --help)", args[0]))
+	return badUsage(fmt.Sprintf("unknown cache command %q: use status, clear or serve (see shinsoku cache --help)", args[0]))
 }
 
 func cacheSub(name, summary string, options ...option) command {
-	return command{name: "cache " + name, summary: summary, options: append(options, gateOption, cwdOption)}
+	return command{name: "cache " + name, summary: summary, options: append(options, gateOption, cwdOption, cacheDirOption)}
 }
 
-func cacheGate(env Env, name, cwd string, positional []string, c command) (Env, port.Gate, port.Cache, error) {
+func cacheGate(env Env, name, cwd, dir string, positional []string, c command) (Env, port.Gate, port.Cache, error) {
 	if len(positional) > 0 {
 		return env, port.Gate{}, nil, badUsage(fmt.Sprintf("%s takes no arguments (see shinsoku %s --help)", c.name, c.name))
 	}
@@ -49,6 +52,12 @@ func cacheGate(env Env, name, cwd string, positional []string, c command) (Env, 
 	conf := port.CacheConfig{}
 	if g.Cache != nil {
 		conf = *g.Cache
+	}
+	if dir == "" {
+		dir, _ = env.lookup("TURBO_CACHE_DIR")
+	}
+	if dir != "" {
+		conf.Dir = dir
 	}
 	store, err := env.cacheStore(conf)
 	return env, g, store, err
@@ -76,11 +85,12 @@ func cacheStatusCmd(env Env, args []string, stdout io.Writer) error {
 	asJSON := fs.Bool("json", false, "")
 	name := fs.String("gate", "", "")
 	cwd := fs.String("cwd", "", "")
+	dir := fs.String("cache-dir", "", "")
 	positional, err := parseArgs(c, fs, args)
 	if err != nil {
 		return err
 	}
-	env, g, store, err := cacheGate(env, *name, *cwd, positional, c)
+	env, g, store, err := cacheGate(env, *name, *cwd, *dir, positional, c)
 	if err != nil {
 		return err
 	}
@@ -186,11 +196,12 @@ func cacheClearCmd(env Env, args []string, stdout io.Writer) error {
 	fs.StringVar(&step, "step", "", "")
 	name := fs.String("gate", "", "")
 	cwd := fs.String("cwd", "", "")
+	dir := fs.String("cache-dir", "", "")
 	positional, err := parseArgs(c, fs, args)
 	if err != nil {
 		return err
 	}
-	_, _, store, err := cacheGate(env, *name, *cwd, positional, c)
+	_, _, store, err := cacheGate(env, *name, *cwd, *dir, positional, c)
 	if err != nil {
 		return err
 	}
@@ -222,3 +233,5 @@ func cacheClearCmd(env Env, args []string, stdout io.Writer) error {
 	fmt.Fprintf(stdout, "deleted %s of %s; the ledger keeps the streaks\n", entries, what)
 	return nil
 }
+
+var cacheDirOption = option{[]string{"cache-dir"}, "<dir>", "read the entries kept in <dir> instead of the default folder (or TURBO_CACHE_DIR)"}

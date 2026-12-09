@@ -1,0 +1,35 @@
+name: vtc
+description: vtc, the team's test orchestrator (versatile-sh/vtc), built at a pinned commit with the Go of setup-go and cached per runner OS and Go version
+outputs:
+  bin:
+    description: Path of the vtc binary
+    value: ${{ steps.bin.outputs.bin }}
+runs:
+  using: composite
+  steps:
+    - id: bin
+      shell: bash
+      env:
+        VTC_REV: 0283cfe6fdee75ed6c8630307899bcbd5b0f1351
+      run: |
+        ext=; [ "$RUNNER_OS" = Windows ] && ext=.exe
+        { echo "rev=$VTC_REV"; echo "go=$(go env GOVERSION)"; echo "bin=$RUNNER_TEMP/vtc/vtc$ext"; } >> "$GITHUB_OUTPUT"
+    - id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/vtc
+        key: vtc-${{ runner.os }}-${{ steps.bin.outputs.go }}-${{ steps.bin.outputs.rev }}
+    - if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: versatile-sh/vtc
+        ref: ${{ steps.bin.outputs.rev }}
+        path: .vtc-src
+        persist-credentials: false
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        BIN: ${{ steps.bin.outputs.bin }}
+      run: |
+        (cd .vtc-src && go build -trimpath -o "$BIN" ./cmd/shinsoku)
+        rm -rf .vtc-src

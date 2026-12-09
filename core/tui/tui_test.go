@@ -22,15 +22,13 @@ const longName = "integration:a-very-long-task-name-that-never-fits-in-the-list"
 
 func scenario(color bool) State {
 	st := New(Options{Start: t0, Color: color}, []Planned{
-		{ID: "lint"}, {ID: "vet"}, {ID: "test", Split: true}, {ID: longName}, {ID: "docs:日本語"}, {ID: "cache-hit"}, {ID: "deploy"},
+		{ID: "lint"}, {ID: "vet"}, {ID: "test"}, {ID: longName}, {ID: "docs:日本語"}, {ID: "cache-hit"}, {ID: "deploy"},
 	})
 	events := []Event{
 		Resized{Width: 80, Height: 24},
 		Started{ID: "lint", Log: ".shinsoku/runs/r1/steps/lint.log", At: t0},
 		Started{ID: "vet", Log: ".shinsoku/runs/r1/steps/vet.log", At: t0},
-		Expanded{ID: "test", Shards: []string{"test.1", "test.2", "test.3"}},
-		Started{ID: "test.1", SplitOf: "test", Log: ".shinsoku/runs/r1/steps/test.1.log", At: t0.Add(time.Second)},
-		Started{ID: "test.2", SplitOf: "test", Log: ".shinsoku/runs/r1/steps/test.2.log", At: t0.Add(time.Second)},
+		Started{ID: "test", Log: ".shinsoku/runs/r1/steps/test.log", At: t0.Add(time.Second)},
 		Started{ID: longName, Log: ".shinsoku/runs/r1/steps/long.log", At: t0.Add(2 * time.Second)},
 		Started{ID: "docs:日本語", Log: ".shinsoku/runs/r1/steps/docs.log", At: t0.Add(2 * time.Second)},
 		Output{ID: "lint", Data: []byte("\x1b[32mok\x1b[0m lint passed\n")},
@@ -40,11 +38,9 @@ func scenario(color bool) State {
 		Finished{ID: "vet", Status: schema.StatusFailed, Reason: "exit 1", Wall: 3400 * time.Millisecond},
 		Finished{ID: "cache-hit", Status: StatusCached},
 		Finished{ID: "deploy", Status: StatusUnaffected},
-		Finished{ID: "test.1", SplitOf: "test", Status: schema.StatusPassed, Wall: 9 * time.Second},
 		Tick{Now: t0.Add(12300 * time.Millisecond)},
 		KeyPressed{Key{Code: KeyDown}},
 		KeyPressed{Key{Code: KeyDown}},
-		KeyPressed{Key{Code: KeyRight}},
 		KeyPressed{Key{Code: KeyUp}},
 	}
 	for _, e := range events {
@@ -55,8 +51,7 @@ func scenario(color bool) State {
 
 func finished(st State) State {
 	for _, e := range []Event{
-		Finished{ID: "test.2", SplitOf: "test", Status: schema.StatusPassed, Wall: 8 * time.Second},
-		Finished{ID: "test.3", SplitOf: "test", Status: schema.StatusSkipped, Reason: "the run stopped before it started"},
+		Finished{ID: "test", Status: schema.StatusPassed, Wall: 8 * time.Second},
 		Finished{ID: longName, Status: schema.StatusTimedOut, Reason: "timed out after 10s", Wall: 10 * time.Second},
 		Finished{ID: "docs:日本語", Status: schema.StatusPassed, Wall: 2 * time.Second},
 		Ended{Status: schema.StatusFailed, Wall: 14 * time.Second},
@@ -290,7 +285,7 @@ func TestFilterAndFailedOnly(t *testing.T) {
 	t.Parallel()
 	st := scenario(false)
 	st = press(st, runeKey('/'), runeKey('T'), runeKey('E'), runeKey('s'))
-	if got := fmt.Sprint(ids(st)); got != "[test test.1 test.2 test.3]" {
+	if got := fmt.Sprint(ids(st)); got != "[test]" {
 		t.Fatalf("filter tes: %s", got)
 	}
 	st = press(st, Key{Code: KeyBackspace}, Key{Code: KeyBackspace}, Key{Code: KeyBackspace}, runeKey('v'), runeKey('e'), runeKey('t'), Key{Code: KeyEnter})
@@ -311,40 +306,6 @@ func TestFilterAndFailedOnly(t *testing.T) {
 	st = press(st, runeKey('e'), runeKey('/'), runeKey('z'), runeKey('z'), Key{Code: KeyEnter})
 	if len(ids(st)) != 0 || !strings.Contains(View(st, 80, 24)[1], "no task matches") {
 		t.Fatal("an empty filter result is not said")
-	}
-}
-
-func TestSplitStepGroupsItsShards(t *testing.T) {
-	t.Parallel()
-	st := scenario(false)
-	test := st.Task("test")
-	if st.status(test) != StatusRunning {
-		t.Fatalf("group status %s", st.status(test))
-	}
-	if d, n := st.progress(test); d != 1 || n != 3 {
-		t.Fatalf("progress %d/%d", d, n)
-	}
-	st = finished(st)
-	if st.status(st.Task("test")) != schema.StatusSkipped {
-		t.Fatalf("a group with a skipped shard is %s", st.status(st.Task("test")))
-	}
-	st = Update(st, Finished{ID: "test#check", SplitOf: "test", Status: schema.StatusFailed, Reason: "completeness check failed"})
-	if st.status(st.Task("test")) != schema.StatusFailed {
-		t.Fatal("a failed completeness check does not fail the group")
-	}
-	if d, n := st.progress(st.Task("test")); d != 3 || n != 3 {
-		t.Fatalf("the check row counts as a shard: %d/%d", d, n)
-	}
-	cached := New(Options{Start: t0}, []Planned{{ID: "t", Split: true}})
-	cached = Update(cached, Expanded{ID: "t", Shards: []string{"t.1", "t.2"}})
-	cached = Update(cached, Finished{ID: "t.1", SplitOf: "t", Status: StatusCached})
-	cached = Update(cached, Finished{ID: "t.2", SplitOf: "t", Status: StatusCached})
-	if cached.status(cached.Task("t")) != StatusCached {
-		t.Fatal("all-cached shards do not make a cached group")
-	}
-	planFail := Update(New(Options{Start: t0}, []Planned{{ID: "t", Split: true}}), Finished{ID: "t", SplitOf: "t", Status: schema.StatusFailed, Reason: "plan: boom"})
-	if planFail.status(planFail.Task("t")) != schema.StatusFailed || len(planFail.order) != 1 {
-		t.Fatal("a split step whose plan failed is not one failed row")
 	}
 }
 

@@ -142,6 +142,35 @@ func TestKeepGoingRunsEveryIndependentStep(t *testing.T) {
 	}
 }
 
+func TestAlwaysRunsTheDependentsOfAFailedStep(t *testing.T) {
+	g := port.Gate{Name: "check", Steps: []port.Step{step("tools"), step("lint", "tools"), step("report", "lint"), step("docs")}}
+	s := sched.Scheduler{Now: clock(), Run: outcomes(map[string]port.Outcome{"tools": failed(2), "lint": {Status: schema.StatusTimedOut, ExitCode: schema.NoExit}})}
+	res := s.Execute(t.Context(), g, sched.Options{Jobs: 1, Always: true})
+	want := map[string]schema.Status{"tools": schema.StatusFailed, "lint": schema.StatusTimedOut, "report": schema.StatusPassed, "docs": schema.StatusPassed}
+	got := statuses(res)
+	for id, st := range want {
+		if got[id] != st {
+			t.Errorf("%s: %s, want %s", id, got[id], st)
+		}
+	}
+	if res.Status != schema.StatusFailed {
+		t.Errorf("run status %s", res.Status)
+	}
+}
+
+func TestAlwaysStillSkipsWhatAStoppedRunNeverStarted(t *testing.T) {
+	g := port.Gate{Name: "check", Steps: []port.Step{step("a"), step("b", "a")}}
+	ctx, cancel := context.WithCancel(t.Context())
+	run := func(context.Context, port.Step) port.Outcome {
+		cancel()
+		return port.Outcome{Status: schema.StatusCancelled, ExitCode: schema.NoExit}
+	}
+	got := statuses(sched.Scheduler{Now: clock(), Run: run}.Execute(ctx, g, sched.Options{Jobs: 1, Always: true}))
+	if got["a"] != schema.StatusCancelled || got["b"] != schema.StatusSkipped {
+		t.Fatalf("statuses %v", got)
+	}
+}
+
 func TestLocksNeverOverlap(t *testing.T) {
 	var steps []port.Step
 	for i := range 6 {
@@ -231,21 +260,6 @@ func TestJobsBoundConcurrency(t *testing.T) {
 	}
 }
 
-func TestSerialRunsOneAtATimeInFileOrder(t *testing.T) {
-	rec := &recorder{}
-	s := sched.Scheduler{Now: clock(), Run: outcomes(nil), Observer: rec}
-	g := port.Gate{Name: "check", Steps: []port.Step{step("a"), step("b", "d"), step("c"), step("d")}}
-	s.Execute(t.Context(), g, sched.Options{Jobs: 8, Serial: true})
-	var trace []string
-	for _, e := range rec.events {
-		trace = append(trace, e.kind+" "+e.id)
-	}
-	want := []string{"start a", "end a", "start c", "end c", "start d", "end d", "start b", "end b"}
-	if !slices.Equal(trace, want) {
-		t.Fatalf("trace %v, want %v", trace, want)
-	}
-}
-
 func TestCancelledContextStopsTheRun(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	run := func(ctx context.Context, s port.Step) port.Outcome {
@@ -273,71 +287,6 @@ func TestRecordsCarryTimesAndUsage(t *testing.T) {
 	}
 	if !slices.Equal(r.Run, []string{"cmd a"}) {
 		t.Fatalf("run %v", r.Run)
-	}
-}
-
-type splitter struct {
-	mu    sync.Mutex
-	ran   *[]string
-	check error
-}
-
-func (s *splitter) Expand(_ context.Context, st port.Step) ([]port.Step, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	*s.ran = append(*s.ran, "plan "+st.ID)
-	return []port.Step{
-		{ID: st.ID + "#01", Run: []string{"a"}, Needs: st.Needs, SplitOf: st.ID, Splitter: "fake"},
-		{ID: st.ID + "#02", Run: []string{"b"}, Needs: st.Needs, SplitOf: st.ID, Splitter: "fake"},
-	}, nil
-}
-
-func (s *splitter) Check(context.Context, port.Step, []schema.StepRun) error {
-	return s.check
-}
-
-func TestSplitStepIsPlannedOnlyOnceItsNeedsPassedAndDependentsWaitForTheCheck(t *testing.T) {
-	var mu sync.Mutex
-	var ran []string
-	run := func(_ context.Context, s port.Step) port.Outcome {
-		mu.Lock()
-		ran = append(ran, "run "+s.ID)
-		mu.Unlock()
-		return port.Outcome{Status: schema.StatusPassed}
-	}
-	split := step("test", "gen")
-	split.Split = &port.Split{By: "fake", Shards: 2}
-	sp := &splitter{ran: &ran}
-	s := sched.Scheduler{Now: clock(), Run: run, Split: sp}
-	res := s.Execute(t.Context(), port.Gate{Name: "check", Steps: []port.Step{step("gen"), split, step("after", "test")}}, sched.Options{Jobs: 4})
-	if !slices.Equal(ran, []string{"run gen", "plan test", "run test#01", "run test#02", "run after"}) && !slices.Equal(ran, []string{"run gen", "plan test", "run test#02", "run test#01", "run after"}) {
-		t.Fatalf("order %v: the split is planned after gen and after waits for its shards", ran)
-	}
-	var ids []string
-	for _, r := range res.Steps {
-		ids = append(ids, r.ID)
-	}
-	if res.Status != schema.StatusPassed || !slices.Equal(ids, []string{"gen", "test#01", "test#02", "after"}) {
-		t.Fatalf("status %s steps %v", res.Status, ids)
-	}
-
-	ran = nil
-	sp.check = fmt.Errorf("missing m/c")
-	res = s.Execute(t.Context(), port.Gate{Name: "check", Steps: []port.Step{step("gen"), split, step("after", "test")}}, sched.Options{Jobs: 4})
-	got := statuses(res)
-	if res.Status != schema.StatusFailed || got["test#check"] != schema.StatusFailed || got["after"] != schema.StatusSkipped {
-		t.Fatalf("a failed completeness check must fail the split: %s %v", res.Status, got)
-	}
-}
-
-func TestSplitStepSkippedBeforePlanningKeepsItsSplitIdentity(t *testing.T) {
-	split := step("test", "gen")
-	split.Split = &port.Split{By: "fake", Shards: 2}
-	var ran []string
-	s := sched.Scheduler{Now: clock(), Run: outcomes(map[string]port.Outcome{"gen": failed(1)}), Split: &splitter{ran: &ran}}
-	res := s.Execute(t.Context(), port.Gate{Name: "check", Steps: []port.Step{step("gen"), split}}, sched.Options{Jobs: 2})
-	if r := res.Steps[1]; r.ID != "test" || r.Status != schema.StatusSkipped || r.SplitOf != "test" || r.Splitter != "fake" || r.Stopped || len(ran) != 0 {
-		t.Fatalf("record %+v, planned %v", r, ran)
 	}
 }
 

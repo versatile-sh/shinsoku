@@ -33,7 +33,7 @@ func chooseUI(env Env, o runOptions, cfg port.Config, stderr io.Writer) string {
 	if asked == "" {
 		asked = cfg.UI
 	}
-	explicit := o.ui != ""
+	explicit := o.ui != "" && !o.uiFromEnv
 	if asked == "" {
 		asked = term.UITUI
 	}
@@ -55,7 +55,7 @@ func (l *lockedWriter) swap(w io.Writer) {
 	l.w = w
 }
 
-func runInTerminal(ctx context.Context, env Env, s sched.Scheduler, g port.Gate, opts sched.Options, live *lockedWriter, after io.Writer, cfg term.Config) sched.Result {
+func runInTerminal(ctx context.Context, env Env, s sched.Scheduler, g port.Gate, opts sched.Options, tee sched.Observer, live *lockedWriter, after io.Writer, cfg term.Config) sched.Result {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ticker := time.NewTicker(time.Second / term.MaxFrameRate)
@@ -63,11 +63,14 @@ func runInTerminal(ctx context.Context, env Env, s sched.Scheduler, g port.Gate,
 	cfg.In, cfg.Out, cfg.Console = env.Terminal, env.Terminal, term.TTY{Fd: env.Terminal.Fd()}
 	cfg.Now, cfg.Tick, cfg.Resize, cfg.Cancel = env.Now, ticker.C, term.NotifyResize(runCtx), cancel
 	for _, step := range g.Steps {
-		cfg.Steps = append(cfg.Steps, tui.Planned{ID: step.ID, Split: step.Split != nil})
+		cfg.Steps = append(cfg.Steps, tui.Planned{ID: step.ID})
 	}
 	prog := term.New(cfg)
 	live.swap(prog)
-	s.Observer, s.Split = prog, prog.Splitter(s.Split)
+	s.Observer = prog
+	if tee != nil {
+		s.Observer = observers{prog, tee}
+	}
 	done := make(chan sched.Result, 1)
 	go func() {
 		res := s.Execute(runCtx, g, opts)

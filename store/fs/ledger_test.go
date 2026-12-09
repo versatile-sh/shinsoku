@@ -12,14 +12,14 @@ import (
 )
 
 func TestLedgerAppendsWholeLines(t *testing.T) {
-	l := fs.Ledger{Path: filepath.Join(t.TempDir(), "shadow", "ledger.jsonl")}
+	l := fs.CacheLedger{Path: filepath.Join(t.TempDir(), "cache", "ledger.jsonl")}
 	if got, err := l.Load(); err != nil || got != nil {
 		t.Fatalf("missing ledger: %v %v", got, err)
 	}
 	var wg sync.WaitGroup
 	for i := range 20 {
 		wg.Go(func() {
-			if err := l.Append(schema.ShadowEntry{Schema: schema.LedgerSchema, Gate: "check", Commit: strings.Repeat("c", i+1)}); err != nil {
+			if err := l.Append([]schema.CacheCheck{{Schema: schema.CacheLedgerSchema, Gate: "check", Commit: strings.Repeat("c", i+1)}}); err != nil {
 				t.Error(err)
 			}
 		})

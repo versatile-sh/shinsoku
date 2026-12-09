@@ -15,35 +15,35 @@ lefthook install
 mise run check
 ```
 
-It runs gofmt, `go vet`, the generated golangci config drift check, `vlint` with every analyzer, golangci-lint, the race tests and Semgrep on new findings. lefthook runs it before every push. Repository rules for golangci-lint go in `lint/golangci.local.yml`; regenerate the config with `vlint golangci`.
+It runs gofmt, `go vet`, a build and `go vet` of every package for Linux, macOS and Windows, the generated golangci config drift check, `vlint` with every analyzer, golangci-lint, the race tests and Semgrep on new findings. lefthook runs it before every push. Repository rules for golangci-lint go in `lint/golangci.local.yml`; regenerate the config with `vlint golangci`.
 
 ## Layout
 
-Dependencies point inward: adapters import `port`, `schema`, `core` and the standalone libraries (`balance`, `split/...`); `core` imports only `port`, `schema` and other `core` packages; the libraries import nothing of shinsoku but each other; `app` is the only package that sees everything.
+Dependencies point inward: adapters import `port`, `schema`, `core` and `golist`; `core` imports only `port`, `schema` and other `core` packages; `golist` imports nothing of shinsoku; `app` is the only package that sees everything.
 
 | Folder | Role |
 |---|---|
 | `schema/` | `report.json`: the run record every layer shares |
-| `port/` | What the core needs from outside: `StepSource`, `Executor`, `Splitter`, `Selector`, `ConfigFormat`, `Cache`, `Reporter`, `Store`, `Repo`, `Clock`, and the plain types they speak (`Step`, `Gate`, `Outcome`, `SplitPlan`, `Selection`, `Changes`) |
-| `core/plan` | Validation, topological waves, the serial order, task selection with or without dependencies, the gate `env` merge. Pure |
-| `core/shard` | Expands split steps into shards (ids, inheritance, needs fan-in) or into their unsplit form. Pure |
+| `port/` | What the core needs from outside: `StepSource`, `Executor`, `ConfigFormat`, `Cache`, `Reporter`, `Store`, `Repo`, `Clock`, and the plain types they speak (`Step`, `GoTask`, `Gate`, `Outcome`) |
+| `core/plan` | Validation, topological waves, task selection with or without dependencies, the gate `env` merge. Pure |
 | `core/sched` | The scheduler: jobs, needs, locks, fail-fast, cancellation. Pure: the runner and the clock are injected |
-| `core/compare` | The parity verdict of two runs, test by test for a split step. Pure |
-| `core/affect` | Globs, the `always` list, the order of the selection rules, trust, needs and the narrowed gate. Pure: selectors are asked through a callback |
+| `core/affect` | Globs and the `always` list a change is matched against. Pure |
 | `core/cache` | The cache key from its ingredients, which steps may be cached and served, the check of a hit against a real run, and the cache streaks. Pure |
-| `core/shadow` | The shadow verdict of a selected run against a full run, the rerun confirmation, and the streaks of the ledger. Pure |
-| `balance/` | Packs units with estimated costs into shards that finish together, and checks a split is complete. Standalone library |
-| `split/gotest` | Lists Go packages and tests, plans balanced `go test` shards, reads test times, and maps changed files to the packages they reach through `go list -deps -test`. Standalone library |
+| `core/graph` | The task graph and, for a Go task, the packages it covers. Pure |
+| `core/watchloop` | Which tasks a set of changed paths reaches. Pure: the reach rule is a callback |
+| `golist/` | `go list` JSON: package files, imports and the closure of a Go task. Standalone library |
 | `config/yamlfile`, `config/jsonfile` | `ConfigFormat`s: read, write and start `shinsoku.yml` and the `turbo.json`-shaped `shinsoku.json` into one model |
 | `source/mise` | `StepSource` over `mise tasks info` |
-| `splitter/gotest` | `Splitter` over `split/gotest` and the go tool |
-| `selector/gotest` | `Selector` over `split/gotest` and the go tool |
 | `exec/local` | `Executor` on this machine: `sh -c`, process groups, rusage |
-| `report/text`, `report/json` | `Reporter`s, and the live start and end lines |
-| `store/fs` | `Store` under `.shinsoku/runs`, unit times under `.shinsoku/times`, the shadow ledger `.shinsoku/shadow/ledger.jsonl`, the cache ledger `.shinsoku/cache/ledger.jsonl` |
+| `report/text`, `report/json`, `report/graph` | `Reporter`s, the live start and end lines, and the task graph |
+| `store/fs` | `Store` under `.shinsoku/runs` and the cache ledger `.shinsoku/cache/ledger.jsonl` |
+| `artifact/` | Finds a task's declared output files and restores a stored set of them: all or none, inside the project |
 | `cache/fs` | `Cache` of step results under the user cache folder |
+| `cache/remote` | The Turborepo remote cache API: a client, a self-hosted server, the artifact archive and the tier that puts the client behind the local cache |
 | `fingerprint/` | Hashes the ingredients of a cache key from the disk: input globs, the Go closure of a step, the inherited environment, a step definition |
-| `gitrepo/` | `Repo` through the git command line, including the files changed since a merge base and the default branch |
+| `gitrepo/` | `Repo` through the git command line: HEAD, the tree hash and whether the tree is dirty |
+| `prune/` | A copy of the repository with only what named Go packages need |
+| `watch/` | The file poller `shinsoku watch` runs |
 | `app/` | The command table and its help, flag parsing, the registry of adapters, the exit codes |
 | `cmd/shinsoku/` | `main` |
 
@@ -64,33 +64,9 @@ A source turns a foreign task runner (make, just, npm scripts, a CI file) into a
 
 An executor runs one step somewhere: this machine, a container, a remote runner.
 
-1. Implement `port.Executor`: `Execute(ctx, port.Invocation) port.Outcome`. Run `inv.Step.Run` in order and stop at the first failure; write all output to `inv.Log`; set `TMPDIR` to `inv.TmpDir`, and `SHINSOKU_RESULTS` to `inv.Results` when it is set (a split step's commands write their results there); honour `inv.Step.Timeout` and `ctx` cancellation by stopping everything the step started, then report `timed-out` or `cancelled`. Run in `inv.Dir`, which is already the worktree for an isolated step.
+1. Implement `port.Executor`: `Execute(ctx, port.Invocation) port.Outcome`. Run `inv.Step.Run` in order and stop at the first failure; write all output to `inv.Log`; set `TMPDIR` to `inv.TmpDir`; honour `inv.Step.Timeout` and `ctx` cancellation by stopping everything the step started, then report `timed-out` or `cancelled`. Run in `inv.Dir`, which is already the worktree for an isolated step.
 2. Fill `UserCPU`, `SystemCPU` and `PeakRSSKiB` when the platform can measure them; leave them zero otherwise.
 3. Register it under a name in `Executors`; `shinsoku run --executor <name>` selects it.
-
-### A splitter
-
-A splitter cuts one step into shards that finish together and reads back what each shard ran: pytest by file, jest by test file, cargo nextest by binary. `splitter/gotest` is the reference.
-
-1. Create `splitter/<name>/` with a type that implements `port.Splitter`, and keep the planning logic in a standalone library beside it (as `split/gotest` is) so it can be tested without shinsoku. Reuse `balance.Split` to pack units by cost and `balance.Verify` or `balance.Problem` to prove completeness.
-2. `Whole(step)`: validate `step.Split.Options` (refuse an unknown option with a `fix:` wrapping `port.ErrInvalid`), check that `step.Run` is what the options describe, and return the unsplit command. `shinsoku run --serial` runs it, so it is the reference.
-3. `Plan(ctx, req)`: list the units under `req.Root`/`req.Step.Dir`, pack them by `req.Times` (keys are yours, written by `Read`), return one `port.Shard` per command with its estimate. With no times, spread by count over `req.Fallback` shards and return `Balanced: false` with a `Note`. The same inputs must give the same plan.
-4. Every command you return, unsplit or shard, writes its machine-readable results to `"$SHINSOKU_RESULTS"` with a plain redirect or the tool's own report flag, never a pipe (`sh` has no `pipefail`, so a pipe would hide the exit status).
-5. `Read(results, log)`: parse that file; write a readable text of it to `log` when `log` is not nil; return the time of each unit (summed by shinsoku across the shards of a run, then merged into `.shinsoku/times/<step>.json`) and the result of each test (`pass`, `fail`, `skip`), named the same way on every run so `shinsoku compare` can match them.
-6. `Verify(ctx, req)`: plan, then list the units again and fail, wrapping `balance.ErrIncomplete`, when one is in no shard, in two, or was never listed.
-7. Put the external calls behind an injected runner and test with recorded output, as `splitter/gotest` does. Register it: `Splitters: map[string]port.Splitter{"gotest": …, "pytest": …}`. `split: {by: pytest}` now works.
-
-### A selector
-
-A selector maps changed files to the units of a step they reach: pytest by test module, jest by its dependency graph, a monorepo tool by project. `selector/gotest` is the reference.
-
-1. Create `selector/<name>/` with a type that implements `port.Selector`: `Select(ctx, port.SelectRequest) (port.Selection, error)`. `req.Changed` are paths relative to `req.Root` (only those matching the step's `inputs` when it has them); the step runs in `req.Root`/`req.Step.Dir`.
-2. Answer `All` with a `Reason` whenever you cannot be sure: a file you cannot map, a manifest or lockfile, a tool error. Never narrow on a failure. Answer no `Units` only when the change provably reaches none.
-3. Name units the way the splitter of the same name names its units, so `shinsoku run --affected` and `--filter` can plan the shards of a split step over them (`port.SplitRequest.Only`). On a step split by another splitter, the step runs whole.
-4. Return an error only for a configuration that breaks a rule (an unknown option), wrapping `port.ErrInvalid` with a `fix:`.
-5. Keep the mapping in a standalone library and put external calls behind an injected runner, tested with recorded output (`split/gotest/testdata/deps.json` holds a `go list -deps -test -json` stream with `ROOT` for the module folder). Register it: `Selectors: map[string]port.Selector{"gotest": …, "pytest": …}`. `select: pytest` now works.
-
-A selection is never trusted on its word: document that a new selector starts in shadow, and test its widening cases first.
 
 ### A cache store
 
@@ -104,7 +80,7 @@ A store keeps cached step results somewhere: the user cache folder, a shared fol
 
 ### A reporter
 
-1. Implement `port.Reporter`: `Run`, `Plan` and `Compare`, each writing to the given writer.
+1. Implement `port.Reporter`: `Run` and `Plan`, each writing to the given writer.
 2. Register it in `Reporters`. `--json` selects `json`; the default is `text`.
 
 ## Code rules
