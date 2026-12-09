@@ -137,8 +137,6 @@ type keyer struct {
 	haveListed bool
 	always     []cache.File
 	haveAlways bool
-	plainEnv   []string
-	havePlain  bool
 }
 
 func (k *keyer) original(id string) port.Step {
@@ -299,18 +297,10 @@ func (k *keyer) alwaysFiles(tree fingerprint.Tree) ([]cache.File, error) {
 }
 
 func (k *keyer) inherited(def port.Step) []string {
-	if !def.EnvStrict && len(def.Env) == 0 && len(def.PassThrough) == 0 {
-		k.mu.Lock()
-		defer k.mu.Unlock()
-		if !k.havePlain {
-			k.plainEnv, k.havePlain = slices.Sorted(slices.Values(k.keptEnvLocked())), true
-		}
-		return k.plainEnv
+	if len(def.Declared) == 0 {
+		return nil
 	}
-	if def.EnvStrict {
-		return fingerprint.Unset(slices.Sorted(slices.Values(envpat.Strict(k.env.Environ, def.Declared, nil))), def.Env)
-	}
-	return envpat.Without(fingerprint.Unset(k.keptEnv(), def.Env), def.PassThrough)
+	return envpat.Without(fingerprint.Unset(envpat.Declared(k.keptEnv(), def.Declared), def.Env), def.PassThrough)
 }
 
 func (k *keyer) externalDigest(def port.Step) (string, error) {
