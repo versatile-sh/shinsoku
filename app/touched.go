@@ -47,13 +47,13 @@ func touchedTasks(ctx context.Context, env Env, g port.Gate, files []string, loc
 			why[s.ID] = "inputs changed: " + firstMatch(sel, s.ID, files)
 		}
 	}
+	reached := map[string]bool{}
 	for _, id := range slices.Collect(maps.Keys(why)) {
-		reached := map[string]bool{}
 		sel.descend(id, reached)
-		for n := range reached {
-			if why[n] == "" {
-				why[n] = needsAffected
-			}
+	}
+	for _, s := range g.Steps {
+		if reached[s.ID] && why[s.ID] == "" {
+			why[s.ID] = needsAffected
 		}
 	}
 	return why, nil
