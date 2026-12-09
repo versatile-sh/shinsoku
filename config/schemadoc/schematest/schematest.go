@@ -244,19 +244,19 @@ func Decode(t *testing.T, raw []byte) map[string]any {
 }
 
 // CheckLoader holds the loader to the schema: it must take every key the schema lists and refuse any other. build writes the
-// smallest file that holds leaf at path; parse is the loader.
-func CheckLoader(t *testing.T, schema map[string]any, build func(path []string, leaf map[string]any) []byte, parse func([]byte) error) {
+// smallest file that holds leaf at path; parse is the loader and returns its error text, empty when it takes the file.
+func CheckLoader(t *testing.T, schema map[string]any, build func(path []string, leaf map[string]any) []byte, parse func([]byte) string) {
 	t.Helper()
 	const probe = "zzzprobe"
 	for _, loc := range Locations(schema) {
 		where := strings.Join(loc.Path, ".")
 		for _, key := range loc.Keys {
-			if err := parse(build(loc.Path, map[string]any{key: 1})); err != nil && strings.Contains(err.Error(), fmt.Sprintf("unknown key %q", key)) {
-				t.Errorf("the schema lists %q at %q, and the loader refuses it: %v", key, where, err)
+			if msg := parse(build(loc.Path, map[string]any{key: 1})); strings.Contains(msg, fmt.Sprintf("unknown key %q", key)) {
+				t.Errorf("the schema lists %q at %q, and the loader refuses it: %s", key, where, msg)
 			}
 		}
-		if err := parse(build(loc.Path, map[string]any{probe: 1})); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("unknown key %q", probe)) {
-			t.Errorf("the loader takes an unknown key at %q, and the schema forbids it: %v", where, err)
+		if msg := parse(build(loc.Path, map[string]any{probe: 1})); !strings.Contains(msg, fmt.Sprintf("unknown key %q", probe)) {
+			t.Errorf("the loader takes an unknown key at %q, and the schema forbids it: %q", where, msg)
 		}
 	}
 }

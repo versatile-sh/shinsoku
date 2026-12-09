@@ -20,9 +20,11 @@ func TestSchemaListsTheKeysTheLoaderTakesAndNoOthers(t *testing.T) {
 		}
 		return data
 	}
-	parse := func(data []byte) error {
-		_, err := yamlfile.Parse(yamlfile.Name, data)
-		return err
+	parse := func(data []byte) string {
+		if _, err := yamlfile.Parse(yamlfile.Name, data); err != nil {
+			return err.Error()
+		}
+		return ""
 	}
 	schematest.CheckLoader(t, schema, build, parse)
 	if locations := schematest.Locations(schema); len(locations) < 5 {

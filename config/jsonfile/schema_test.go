@@ -29,9 +29,11 @@ func TestSchemaListsTheKeysTheLoaderTakesAndNoOthers(t *testing.T) {
 		}
 		return data
 	}
-	parse := func(data []byte) error {
-		_, err := jsonfile.Parse(jsonfile.Name, data)
-		return err
+	parse := func(data []byte) string {
+		if _, err := jsonfile.Parse(jsonfile.Name, data); err != nil {
+			return err.Error()
+		}
+		return ""
 	}
 	schematest.CheckLoader(t, schema, build, parse)
 	if locations := schematest.Locations(schema); len(locations) < 10 {
