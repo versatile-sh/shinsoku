@@ -117,7 +117,9 @@ shinsoku <command> [flags]
 | `info [--json]` | The version, the executable, the daemon, the package manager, the platform (OS, architecture, CPUs, memory) and the environment (`CI`, `TERM`, `TERM_PROGRAM`, `SHELL`, whether stdin is a terminal). |
 | `bin` | The path of the shinsoku executable that runs. |
 | `docs [words...]` | Prints the address of this README, or of a search of the repository for the words. It opens no browser. |
-| `version`, `help` | The version, and the command list. |
+| `version` (or `--version`), `help` | The version, and the command list. |
+
+On every command, `-v`, `-vv` and `-vvv` (or `--verbosity=1`, `2`, `3`) print shinsoku's own info, debug and trace lines on stderr: for `run`, the tasks selected and the env mode; each task's needs, declared and passed-through names; and the names (never the values) of the inherited variables its key hashes. Arguments after `--` are left to the tasks. `-v` no longer prints the version.
 
 `run` flags:
 
