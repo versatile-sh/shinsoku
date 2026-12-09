@@ -18,6 +18,7 @@ import (
 	"github.com/versatile-sh/shinsoku/core/cache"
 	"github.com/versatile-sh/shinsoku/core/plan"
 	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/schema"
 	"github.com/versatile-sh/shinsoku/tui/term"
 )
 
@@ -32,6 +33,7 @@ type runOptions struct {
 	noCache    bool
 	jobs       int
 	failFast   bool
+	always     bool
 	only       bool
 	filters    []string
 	affected   bool
@@ -109,7 +111,7 @@ func parseRunEnv(args []string, cpus int, lookup lookupFunc) (runOptions, error)
 	jobs := defaultConcurrency(cpus)
 	fs.StringVar(&jobs, "concurrency", jobs, "")
 	fs.StringVar(&jobs, "jobs", jobs, "")
-	fs.Var(continueValue{failFast: &o.failFast}, "continue", "")
+	fs.Var(continueValue{failFast: &o.failFast, always: &o.always}, "continue", "")
 	fs.BoolVar(&o.failFast, "fail-fast", false, "")
 	fs.BoolVar(&o.only, "only", false, "")
 	filterFlag(fs, &o.filters)
@@ -408,7 +410,7 @@ func runRecorded(ctx context.Context, env Env, o runOptions, records *recordLog,
 	}
 	defer stopProxy()
 	spec := runSpec{
-		gate: scoped, jobs: o.jobs, failFast: o.failFast, keepTmp: o.keepTmp, label: o.label, asJSON: o.asJSON && records == nil,
+		gate: scoped, jobs: o.jobs, failFast: o.failFast, always: o.always, keepTmp: o.keepTmp, label: o.label, asJSON: o.asJSON && records == nil,
 		allowDirty: o.allowDirty, executor: executor, logs: o.explicitLogs(), summarize: o.summarize, cache: cached, affected: why,
 		records: records,
 	}
@@ -426,7 +428,7 @@ func runRecorded(ctx context.Context, env Env, o runOptions, records *recordLog,
 		fmt.Fprintf(stderr, "profile: %s.json (trace events) and %s.md\n", base, base)
 	}
 	if !report.Succeeded() {
-		return errFailed
+		return highestExit(report)
 	}
 	rec.keep(env, spec, report, dir)
 	return nil
@@ -532,4 +534,20 @@ func dryRun(ctx context.Context, env Env, g port.Gate, cached *cacheSpec, o runO
 		}
 	}
 	return env.Registry.reporter(asJSON).Plan(stdout, view)
+}
+
+type taskExitError struct{ code int }
+
+func (taskExitError) Error() string { return errFailed.Error() }
+
+func (taskExitError) Is(target error) bool { return target == errFailed }
+
+func highestExit(r schema.Report) error {
+	code := ExitFail
+	for _, s := range r.Steps {
+		if s.Status == schema.StatusFailed && s.ExitCode > code {
+			code = s.ExitCode
+		}
+	}
+	return taskExitError{code: code}
 }

@@ -57,7 +57,7 @@ func logFileRecords(t *testing.T, path string) []record {
 
 func TestJSONPrintsOneRecordPerLineForTheRunAndItsTasks(t *testing.T) {
 	r := cli(t, outputEnv(t), "run", "--json", "--concurrency=1")
-	if r.code != app.ExitFail {
+	if r.code != 3 {
 		t.Fatalf("exit %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 	recs := ndjson(t, r.stdout)
@@ -98,7 +98,7 @@ func TestLogFileHoldsTheRecordsBesideTheTextOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := cli(t, env, "run", "--log-file=out/run.json", "--concurrency=1")
-	if r.code != app.ExitFail || !strings.Contains(r.stdout, "a: one\n") {
+	if r.code != 3 || !strings.Contains(r.stdout, "a: one\n") {
 		t.Fatalf("exit %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 	recs := logFileRecords(t, path)
@@ -113,7 +113,7 @@ func TestLogFileHoldsTheRecordsBesideTheTextOutput(t *testing.T) {
 func TestLogFileCombinesWithJSONAndDefaultsUnderTheStateFolder(t *testing.T) {
 	env := outputEnv(t)
 	r := cli(t, env, "run", "--json", "--log-file")
-	if r.code != app.ExitFail {
+	if r.code != 3 {
 		t.Fatalf("exit %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 	files, err := filepath.Glob(filepath.Join(env.Dir, ".shinsoku", "logs", "*.json"))

@@ -49,13 +49,15 @@ func TestRunFlagsMapToOneSpec(t *testing.T) {
 		"daemon flags": {[]string{"--daemon", "--no-daemon"}, with(func(o *runOptions) {
 			o.notices = []string{"--daemon is deprecated and ignored: run uses no daemon", "--no-daemon is deprecated and ignored: run uses no daemon"}
 		})},
-		"continue":        {[]string{"--continue"}, base},
-		"continue=true":   {[]string{"--continue=true"}, base},
-		"continue=deps":   {[]string{"--continue=dependencies-successful"}, base},
-		"continue=false":  {[]string{"--continue=false"}, with(func(o *runOptions) { o.failFast = true })},
-		"continue=never":  {[]string{"--continue=never"}, with(func(o *runOptions) { o.failFast = true })},
-		"fail-fast alias": {[]string{"--fail-fast"}, with(func(o *runOptions) { o.failFast = true })},
-		"only":            {[]string{"--only", "test"}, with(func(o *runOptions) { o.only, o.tasks = true, []string{"test"} })},
+		"continue":           {[]string{"--continue"}, base},
+		"continue=true":      {[]string{"--continue=true"}, base},
+		"continue=deps":      {[]string{"--continue=dependencies-successful"}, base},
+		"continue=false":     {[]string{"--continue=false"}, with(func(o *runOptions) { o.failFast = true })},
+		"continue=never":     {[]string{"--continue=never"}, with(func(o *runOptions) { o.failFast = true })},
+		"continue=always":    {[]string{"--continue=always"}, with(func(o *runOptions) { o.always = true })},
+		"last continue wins": {[]string{"--continue=always", "--continue=false"}, with(func(o *runOptions) { o.failFast = true })},
+		"fail-fast alias":    {[]string{"--fail-fast"}, with(func(o *runOptions) { o.failFast = true })},
+		"only":               {[]string{"--only", "test"}, with(func(o *runOptions) { o.only, o.tasks = true, []string{"test"} })},
 		"cache read-only": {[]string{"--cache=local:r"}, with(func(o *runOptions) {
 			o.cache, o.sources, o.given.cache = "local:r", cache.Sources{Local: cache.Access{Read: true}}, true
 		})},
@@ -101,7 +103,7 @@ func TestRunFlagsThatCannotGoTogetherAreUsageErrors(t *testing.T) {
 		"bad output-logs":    {[]string{"--output-logs", "some"}, `--output-logs "some"`},
 		"bad concurrency":    {[]string{"--concurrency", "0"}, `--concurrency "0"`},
 		"bad percent":        {[]string{"--concurrency", "x%"}, "a percentage must be above 0"},
-		"continue=always":    {[]string{"--continue=always"}, "never does"},
+		"bad continue":       {[]string{"--continue=sometimes"}, "--continue takes true, false, never"},
 		"bad dry":            {[]string{"--dry=yaml"}, "--dry takes text or json"},
 		"unknown flag":       {[]string{"--banana"}, "see shinsoku run --help"},
 		"remote-only cache":  {[]string{"--remote-only", "--cache=local:rw"}, "give one of them"},
