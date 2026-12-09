@@ -49,6 +49,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Changed
 
+- **Breaking**: `info`, `bin` and `docs` are commands now, so `shinsoku info` no longer runs a task named `info` through the shorthand (fix: `shinsoku run info`, likewise for `bin` and `docs`).
 - **Breaking**: a generator prompt may no longer be named `args` or `root`, which `gen` now reads itself; such a `generator.json` fails to load with the reason.
 - **Breaking**: `run --json` prints NDJSON records instead of the run report at the end; read the report with `shinsoku report --json` after the run. `TURBO_LOG_FILE=<path>` writes the records instead of a copy of `report.json`. `--dry --json` is unchanged.
 - In loose env mode, `TURBO_API`, `TURBO_TOKEN`, `TURBO_TEAM`, `TURBO_REMOTE_CACHE_SIGNATURE_KEY`, `TURBO_SCM_BASE`, `TURBO_SCM_HEAD` and their `SHINSOKU_` forms no longer reach a key, so a token or key rotation keeps the cache. On a machine that exports any of them, every loose-mode key moves once.
