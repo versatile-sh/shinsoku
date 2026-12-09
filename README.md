@@ -176,7 +176,7 @@ Environment variables set the same options as Turborepo's. A flag wins over its 
 | `TURBO_DANGEROUSLY_DISABLE_PACKAGE_MANAGER_CHECK` | `true` reads a workspace that names no package manager and has no lockfile as npm, instead of refusing it |
 | `TURBO_PRINT_VERSION_DISABLED`, `TURBO_NO_UPDATE_NOTIFIER` | Accepted and ignored: shinsoku prints no version line and has no update notifier |
 
-Each task gets `TURBO_HASH`, its cache key (only when the run has a cache and the task has a key: none with `--no-cache` or `--cache=`, or for a task whose key cannot be computed), and `TURBO_IS_TUI`, `true` under `--ui=tui` and `false` otherwise. Neither reaches a key, even when the shell that starts shinsoku already exports them.
+Each task gets `TURBO_HASH`, its cache key (only when the run has a cache and the task has a key: none with `--no-cache` or `--cache=`, or for a task whose key cannot be computed), and `TURBO_IS_TUI`, `true` under `--ui=tui` and `false` otherwise. Neither reaches a key, even when the shell that starts shinsoku already exports them; nor does any variable of the table above, so a variable changes the cache only the way its flag does.
 
 <a id="configuration"></a>
 

@@ -664,14 +664,17 @@ func versioned(m *golist.Module) string {
 }
 
 // Volatile are the inherited variables left out of every key: the terminal, the session, the shell's own bookkeeping, the
-// agents of ssh and gpg, and the TURBO_HASH and TURBO_IS_TUI a run gives its tasks.
+// agents of ssh and gpg, the TURBO_HASH and TURBO_IS_TUI a run gives its tasks, and the TURBO_ run options.
 var Volatile = []string{
 	"_", "PWD", "OLDPWD", "SHLVL", "TERM", "TERM_*", "COLORTERM", "COLUMNS", "LINES", "WINDOWID", "DISPLAY", "WAYLAND_DISPLAY",
 	"SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY", "GPG_AGENT_INFO", "GPG_TTY",
 	"DBUS_SESSION_BUS_ADDRESS", "XDG_SESSION_*", "XDG_VTNR", "XDG_SEAT", "TMUX", "TMUX_PANE", "STY", "LS_COLORS", "LSCOLORS",
 	"HISTFILE", "HISTSIZE", "HISTFILESIZE", "HISTCONTROL", "PS1", "PS2", "PS4", "PROMPT_COMMAND", "MAIL", "VTE_VERSION",
 	"KITTY_*", "ALACRITTY_*", "ITERM_*", "WEZTERM_*", "KONSOLE_*", "GNOME_TERMINAL_*", "TERMINAL_EMULATOR",
-	"TURBO_HASH", "TURBO_IS_TUI",
+	"TURBO_HASH", "TURBO_IS_TUI", "TURBO_FORCE", "TURBO_CACHE", "TURBO_CACHE_DIR", "TURBO_CACHE_MAX_AGE", "TURBO_CACHE_MAX_SIZE",
+	"TURBO_ENV_MODE", "TURBO_CONCURRENCY", "TURBO_UI", "TURBO_RUN_SUMMARY", "TURBO_REMOTE_ONLY", "TURBO_REMOTE_CACHE_READ_ONLY",
+	"TURBO_REMOTE_CACHE_TIMEOUT", "TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT", "TURBO_PREFLIGHT", "TURBO_TEAMID", "TURBO_ROOT_TURBO_JSON",
+	"TURBO_LOG_FILE", "TURBO_LOG_ORDER", "TURBO_PRINT_VERSION_DISABLED", "TURBO_NO_UPDATE_NOTIFIER", "TURBO_DANGEROUSLY_DISABLE_PACKAGE_MANAGER_CHECK",
 }
 
 // Inherited returns the variables of environ that are not in env (the step sets those), Volatile or ignore, as KEY=VALUE.

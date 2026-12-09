@@ -38,12 +38,18 @@ func TestATaskSeesItsKeyAsTurboHashAndTheUIAsTurboIsTUI(t *testing.T) {
 	}
 }
 
-func TestAnInheritedTurboHashOrTurboIsTUINeverMovesAKey(t *testing.T) {
+func TestAnInheritedTurboHashOrARunOptionVariableNeverMovesAKey(t *testing.T) {
 	p := newCacheProject(t, hashProject, map[string]string{"src/a": "a"})
 	before := planKeys(t, p.env)["h"].Key
-	p.setEnviron(append(slices.Clone(os.Environ()), "TURBO_HASH=0123", "TURBO_IS_TUI=true"))
-	if after := planKeys(t, p.env)["h"].Key; before == "" || after != before {
-		t.Fatalf("key %q became %q", before, after)
+	for _, v := range []string{
+		"TURBO_HASH=0123", "TURBO_IS_TUI=true", "TURBO_FORCE=false", "TURBO_CONCURRENCY=2", "TURBO_UI=false", "TURBO_RUN_SUMMARY=false",
+		"TURBO_LOG_FILE=0", "TURBO_CACHE_MAX_AGE=7d", "TURBO_CACHE_MAX_SIZE=1gb", "TURBO_REMOTE_CACHE_TIMEOUT=5", "TURBO_PREFLIGHT=0",
+		"TURBO_TEAMID=team_x", "TURBO_LOG_ORDER=grouped", "TURBO_PRINT_VERSION_DISABLED=1", "TURBO_NO_UPDATE_NOTIFIER=1",
+	} {
+		p.setEnviron(append(slices.Clone(os.Environ()), v))
+		if after := planKeys(t, p.env)["h"].Key; before == "" || after != before {
+			t.Fatalf("%s: key %q became %q", v, before, after)
+		}
 	}
 	p.setEnviron(append(slices.Clone(os.Environ()), "OTHER_VALUE=1"))
 	if other := planKeys(t, p.env)["h"].Key; other == before {
