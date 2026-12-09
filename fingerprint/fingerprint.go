@@ -63,6 +63,8 @@ type Memo struct {
 	folders map[string]iofs.FileInfo
 	reals   map[string]string
 	files   map[fileKey]cache.File
+	kinds   map[string]kind
+	statted int
 }
 
 type fileKey struct {
@@ -72,7 +74,53 @@ type fileKey struct {
 
 // NewMemo returns an empty Memo whose reads all start at start, backed by the digests of earlier runs in disk (nil for none).
 func NewMemo(start time.Time, disk *Digests) *Memo {
-	return &Memo{start: start, disk: disk, walks: map[string][]string{}, digests: map[string]string{}, read: map[string]bool{}, absent: map[string]bool{}, lists: map[string]map[string]iofs.FileMode{}, folders: map[string]iofs.FileInfo{}, reals: map[string]string{}, files: map[fileKey]cache.File{}}
+	return &Memo{start: start, disk: disk, walks: map[string][]string{}, digests: map[string]string{}, read: map[string]bool{}, absent: map[string]bool{}, lists: map[string]map[string]iofs.FileMode{}, folders: map[string]iofs.FileInfo{}, reals: map[string]string{}, files: map[fileKey]cache.File{}, kinds: map[string]kind{}}
+}
+
+type kind uint8
+
+const (
+	kindAbsent kind = iota
+	kindDir
+	kindFile
+)
+
+func (m *Memo) kindOf(abs string) (kind, error) {
+	if m != nil {
+		m.mu.Lock()
+		k, ok := m.kinds[abs]
+		m.mu.Unlock()
+		if ok {
+			return k, nil
+		}
+	}
+	info, err := os.Lstat(abs)
+	k := kindFile
+	switch {
+	case errors.Is(err, iofs.ErrNotExist):
+		k = kindAbsent
+	case err != nil:
+		return kindAbsent, err
+	case info.IsDir():
+		k = kindDir
+	}
+	if m != nil {
+		m.mu.Lock()
+		m.kinds[abs] = k
+		m.statted++
+		m.mu.Unlock()
+	}
+	return k, nil
+}
+
+// Statted is how many paths kindOf has read from disk, each once.
+func (m *Memo) Statted() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.statted
 }
 
 func (m *Memo) note(abs string) {
@@ -339,14 +387,11 @@ func (t Tree) Paths(rels []string) ([]cache.File, error) {
 			continue
 		}
 		abs := filepath.Join(t.Root, filepath.FromSlash(rel))
-		info, err := os.Lstat(abs)
-		if errors.Is(err, iofs.ErrNotExist) {
-			continue
-		}
+		k, err := t.Memo.kindOf(abs)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrUnhashable, err)
 		}
-		if info.IsDir() {
+		if k != kindFile {
 			continue
 		}
 		f, err := t.file(rel)

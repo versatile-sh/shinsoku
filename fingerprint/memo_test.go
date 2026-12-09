@@ -148,3 +148,29 @@ func TestASecondReadOfTheSameFilesInOneRunAllocatesAtMostTwicePerFile(t *testing
 		t.Fatalf("a second read of %d files allocated %.0f times", len(files), allocs)
 	}
 }
+
+func TestPathsStatsEachPathOncePerRunWhateverTheStepCount(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{"a.txt": "a", "b.txt": "b", "dir/c.txt": "c"})
+	memo := fingerprint.NewMemo(time.Now(), nil)
+	tree := fingerprint.Tree{Root: root, Memo: memo}
+	rels := []string{"a.txt", "b.txt", "dir", "missing.txt"}
+	var want []string
+	for step := range 50 {
+		got, err := tree.Paths(rels)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 2 {
+			t.Fatalf("step %d: %d files, want 2", step, len(got))
+		}
+		if want == nil {
+			want = []string{got[0].Digest, got[1].Digest}
+		} else if got[0].Digest != want[0] || got[1].Digest != want[1] {
+			t.Fatalf("step %d: digests changed between steps", step)
+		}
+	}
+	if n := memo.Statted(); n != len(rels) {
+		t.Fatalf("%d paths read from disk across 50 steps, want %d", n, len(rels))
+	}
+}

@@ -58,6 +58,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Changed
 
+- A run stats each input path once however many steps list it, instead of once per step.
 - **Breaking**: `-v` is verbosity, as in Turborepo: `-v`, `-vv`, `-vvv` and `--verbosity=<1|2|3>` print info, debug and trace lines on stderr on every command (names, never variable values). Only `--version` (or `version`) prints the version.
 - **Breaking**: a key hashes only the inherited variables a task declares (`env`, `globalEnv` and the inferred framework prefixes), in both env modes, as Turborepo does. Loose mode no longer hashes every inherited variable, and strict mode no longer hashes `PATH`, `SHELL` and `SYSTEMROOT`; both still reach the task as before. So the same files give the same key on Linux, macOS and Windows, and a changed undeclared variable or `PATH` now serves the old pass (declare it to miss). Framework prefixes are inferred in loose mode too. A strict-mode task also gets Turborepo's default pass-through list (`HOME`, `USER`, `TMP`, `TEMP`, `APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `GITHUB_*`, `RUNNER_*` and the rest), never hashed. Every key changes once, so the first run after the upgrade misses.
 - **Breaking**: `info`, `bin` and `docs` are commands now, so `shinsoku info` no longer runs a task named `info` through the shorthand (fix: `shinsoku run info`, likewise for `bin` and `docs`).
