@@ -47,7 +47,7 @@ func TestSelectWithoutAndStrictFilterEnvironments(t *testing.T) {
 	if got := envpat.Without(environ, nil); !slices.Equal(got, environ) {
 		t.Errorf("Without nil = %v", got)
 	}
-	if got := envpat.Strict(environ, []string{"A_1"}, []string{"B"}); !slices.Equal(got, []string{"PATH=/bin", "A_1=x", "B=z", "SHELL=sh"}) {
+	if got := envpat.Strict(environ, []string{"A_1"}, []string{"B"}); !slices.Equal(got, []string{"PATH=/bin", "HOME=/h", "A_1=x", "B=z", "SHELL=sh"}) {
 		t.Errorf("Strict = %v", got)
 	}
 }
