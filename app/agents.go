@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 )
 
 const (
 	agentsFile       = "AGENTS.md"
 	agentsBlockStart = "<!-- shinsoku agent guidance: start -->"
 	agentsBlockEnd   = "<!-- shinsoku agent guidance: end -->"
+	maxLinkHops      = 8
 )
 
 const agentsBlock = agentsBlockStart + `
@@ -32,7 +34,11 @@ func writeAgentGuidance(dir string) error {
 		return err
 	}
 	defer root.Close()
-	old, err := root.ReadFile(agentsFile)
+	name, err := linkTarget(root, agentsFile)
+	if err != nil {
+		return err
+	}
+	old, err := root.ReadFile(name)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -44,18 +50,42 @@ func writeAgentGuidance(dir string) error {
 		return nil
 	}
 	mode := fs.FileMode(0o644)
-	if st, err := root.Stat(agentsFile); err == nil {
+	if st, err := root.Stat(name); err == nil {
 		mode = st.Mode().Perm()
 	}
-	tmp := agentsFile + ".shinsoku-tmp"
-	if err := root.WriteFile(tmp, next, mode); err != nil {
-		return err
+	tmp := name + ".shinsoku-tmp"
+	err = root.WriteFile(tmp, next, mode)
+	if err == nil {
+		err = root.Rename(tmp, name)
 	}
-	if err := root.Rename(tmp, agentsFile); err != nil {
+	if err != nil {
 		_ = root.Remove(tmp)
-		return err
 	}
-	return nil
+	return err
+}
+
+func linkTarget(root *os.Root, name string) (string, error) {
+	for range maxLinkHops {
+		st, err := root.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			return name, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if st.Mode()&fs.ModeSymlink == 0 {
+			return name, nil
+		}
+		to, err := root.Readlink(name)
+		if err != nil {
+			return "", err
+		}
+		if filepath.IsAbs(to) {
+			return "", fmt.Errorf("%s links to %s (fix: make the link relative to a file in the project, or turn agentGuidance off)", name, to)
+		}
+		name = filepath.Join(filepath.Dir(name), to)
+	}
+	return "", fmt.Errorf("%s: more than %d links in a row (fix: link it to the file directly)", agentsFile, maxLinkHops)
 }
 
 func withAgentBlock(old []byte) ([]byte, error) {
