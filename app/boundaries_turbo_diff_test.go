@@ -61,8 +61,31 @@ func turboBoundaries(t *testing.T, dir string) []string {
 	return got
 }
 
+const edgeSource = "const a = `one \\\ntwo`;\n" +
+	"import { k } from \"kept-one\";\n" +
+	"call(); // @boundaries-ignore trails a statement\n" +
+	"import { r } from \"kept-two\";\n" +
+	"const b = `${ /* } */ 1 } ${ /}/.test(s) } ${ x // }\n}`;\n" +
+	"import { e } from \"kept-three\";\n" +
+	"import { l } from \"@/legacy/x\";\n" +
+	"import { u } from \"@/local\";\n"
+
 func TestBoundariesReportsTheViolationsTurborepoReports(t *testing.T) {
-	dir, extra := boundariesProject(t, nil)
+	for name, files := range map[string]map[string]string{
+		"fixture": nil,
+		"comments, templates and aliases": {
+			"packages/a/src/edge.ts":   edgeSource,
+			"packages/a/tsconfig.json": `{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"],"@/legacy/*":["../../shared/*"]}}}`,
+			"shared/x.ts":              `export const l = 1;`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) { agreeWithTurboBoundaries(t, files) })
+	}
+}
+
+func agreeWithTurboBoundaries(t *testing.T, files map[string]string) {
+	t.Helper()
+	dir, extra := boundariesProject(t, files)
 	gitIn(t, dir, "add", "-A")
 	gitIn(t, dir, "commit", "-q", "-m", "fixture")
 	want := turboBoundaries(t, dir)

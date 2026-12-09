@@ -39,7 +39,7 @@ func TestRunFlagsMapToOneSpec(t *testing.T) {
 		"cache-workers":       {[]string{"--cache-workers", "4"}, with(func(o *runOptions) { o.workers = 4 })},
 		"remote timeout":      {[]string{"--remote-cache-timeout=60"}, with(func(o *runOptions) { o.remoteWait = time.Minute })},
 		"remote-only": {[]string{"--remote-only"}, with(func(o *runOptions) {
-			o.cache, o.sources = "local:,remote:rw", cache.Sources{Remote: cache.Access{Read: true, Write: true}}
+			o.cache, o.sources, o.given.cache = "local:,remote:rw", cache.Sources{Remote: cache.Access{Read: true, Write: true}}, true
 			o.notices = []string{"--remote-only is deprecated and will be removed: use --cache=local:,remote:rw"}
 		})},
 		"parallel": {[]string{"--parallel"}, with(func(o *runOptions) {
@@ -58,22 +58,24 @@ func TestRunFlagsMapToOneSpec(t *testing.T) {
 		"last continue wins": {[]string{"--continue=always", "--continue=false"}, with(func(o *runOptions) { o.failFast = true })},
 		"fail-fast alias":    {[]string{"--fail-fast"}, with(func(o *runOptions) { o.failFast = true })},
 		"only":               {[]string{"--only", "test"}, with(func(o *runOptions) { o.only, o.tasks = true, []string{"test"} })},
-		"cache read-only":    {[]string{"--cache=local:r"}, with(func(o *runOptions) { o.cache, o.sources = "local:r", cache.Sources{Local: cache.Access{Read: true}} })},
-		"cache off":          {[]string{"--cache="}, with(func(o *runOptions) { o.cache, o.sources = "", cache.Sources{} })},
-		"cache dir":          {[]string{"--cache-dir", "c"}, with(func(o *runOptions) { o.cacheDir = "c" })},
-		"output-logs":        {[]string{"--output-logs=errors-only"}, with(func(o *runOptions) { o.outputLogs, o.logsFlag = logsErrorsOnly, true })},
-		"output-logs none":   {[]string{"--output-logs", "none"}, with(func(o *runOptions) { o.outputLogs, o.logsFlag = logsNone, true })},
-		"summarize":          {[]string{"--summarize"}, with(func(o *runOptions) { o.summarize = true })},
-		"graph":              {[]string{"--graph"}, with(func(o *runOptions) { o.graph = true })},
-		"graph file":         {[]string{"--graph=out.mmd"}, with(func(o *runOptions) { o.graph, o.graphFile = true, "out.mmd" })},
-		"ui":                 {[]string{"--ui", "stream"}, with(func(o *runOptions) { o.ui = "stream" })},
-		"cwd":                {[]string{"--cwd", "sub"}, with(func(o *runOptions) { o.cwd = "sub" })},
-		"gate":               {[]string{"--gate", "ci"}, with(func(o *runOptions) { o.gate = "ci" })},
-		"log-order":          {[]string{"--log-order=grouped"}, with(func(o *runOptions) { o.logOrder = orderGrouped })},
-		"log-prefix":         {[]string{"--log-prefix", "none"}, with(func(o *runOptions) { o.logPrefix = prefixNone })},
-		"profile":            {[]string{"--profile"}, with(func(o *runOptions) { o.profile = true })},
-		"profile name":       {[]string{"--profile=p"}, with(func(o *runOptions) { o.profile, o.profName = true, "p" })},
-		"anon-profile":       {[]string{"--anon-profile=a"}, with(func(o *runOptions) { o.profile, o.anon, o.profName = true, true, "a" })},
+		"cache read-only": {[]string{"--cache=local:r"}, with(func(o *runOptions) {
+			o.cache, o.sources, o.given.cache = "local:r", cache.Sources{Local: cache.Access{Read: true}}, true
+		})},
+		"cache off":        {[]string{"--cache="}, with(func(o *runOptions) { o.cache, o.sources, o.given.cache = "", cache.Sources{}, true })},
+		"cache dir":        {[]string{"--cache-dir", "c"}, with(func(o *runOptions) { o.cacheDir = "c" })},
+		"output-logs":      {[]string{"--output-logs=errors-only"}, with(func(o *runOptions) { o.outputLogs, o.logsFlag = logsErrorsOnly, true })},
+		"output-logs none": {[]string{"--output-logs", "none"}, with(func(o *runOptions) { o.outputLogs, o.logsFlag = logsNone, true })},
+		"summarize":        {[]string{"--summarize"}, with(func(o *runOptions) { o.summarize = true })},
+		"graph":            {[]string{"--graph"}, with(func(o *runOptions) { o.graph = true })},
+		"graph file":       {[]string{"--graph=out.mmd"}, with(func(o *runOptions) { o.graph, o.graphFile = true, "out.mmd" })},
+		"ui":               {[]string{"--ui", "stream"}, with(func(o *runOptions) { o.ui = "stream" })},
+		"cwd":              {[]string{"--cwd", "sub"}, with(func(o *runOptions) { o.cwd = "sub" })},
+		"gate":             {[]string{"--gate", "ci"}, with(func(o *runOptions) { o.gate = "ci" })},
+		"log-order":        {[]string{"--log-order=grouped"}, with(func(o *runOptions) { o.logOrder = orderGrouped })},
+		"log-prefix":       {[]string{"--log-prefix", "none"}, with(func(o *runOptions) { o.logPrefix = prefixNone })},
+		"profile":          {[]string{"--profile"}, with(func(o *runOptions) { o.profile = true })},
+		"profile name":     {[]string{"--profile=p"}, with(func(o *runOptions) { o.profile, o.profName = true, "p" })},
+		"anon-profile":     {[]string{"--anon-profile=a"}, with(func(o *runOptions) { o.profile, o.anon, o.profName = true, true, "a" })},
 		"kept flags": {[]string{"--label", "x", "--allow-dirty", "--keep-tmp", "--json", "--executor", "e"}, with(func(o *runOptions) {
 			o.label, o.allowDirty, o.keepTmp, o.asJSON, o.executor = "x", true, true, true, "e"
 		})},

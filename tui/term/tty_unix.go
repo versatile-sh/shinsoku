@@ -55,6 +55,21 @@ func (t TTY) Raw() (func() error, error) {
 	return func() error { return ioctl(t.Fd, setAttr, unsafe.Pointer(&old)) }, nil
 }
 
+// NoEcho stops the terminal fd from echoing what is typed, lines still read whole; it fails when fd is not a terminal.
+func NoEcho(fd uintptr) (func() error, error) {
+	var old syscall.Termios
+	if err := ioctl(fd, getAttr, unsafe.Pointer(&old)); err != nil {
+		return nil, err
+	}
+	quiet := old
+	quiet.Lflag &^= syscall.ECHO
+	quiet.Lflag |= syscall.ECHONL
+	if err := ioctl(fd, setAttr, unsafe.Pointer(&quiet)); err != nil {
+		return nil, err
+	}
+	return func() error { return ioctl(fd, setAttr, unsafe.Pointer(&old)) }, nil
+}
+
 // Size returns the terminal width and height in cells.
 func (t TTY) Size() (int, int, error) {
 	var ws winsize

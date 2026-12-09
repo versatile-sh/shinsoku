@@ -126,12 +126,27 @@ type WorkspaceReader interface {
 	Workspace(root string) (w Workspace, ok bool, err error)
 }
 
-// Config is a whole configuration file, whatever its format: its gates in file order, the run view (UI) it asks for and
-// Notices, one line for each key it holds that shinsoku ignores.
+// Config is a whole configuration file, whatever its format: its gates in file order, the run view (UI) it asks for, its
+// remoteCache key (nil when absent) and Notices, one line for each key it holds that shinsoku ignores.
 type Config struct {
 	Gates   []Gate
 	UI      string
+	Remote  *RemoteCache
 	Notices []string
+}
+
+// RemoteCache is the remoteCache key of the configuration; a nil switch or a zero value is unset, and a flag, a variable
+// or the repository link wins over each field.
+type RemoteCache struct {
+	Enabled       *bool
+	Signature     *bool
+	Preflight     *bool
+	Timeout       time.Duration
+	UploadTimeout time.Duration
+	APIURL        string
+	LoginURL      string
+	TeamID        string
+	TeamSlug      string
 }
 
 // ConfigFormat reads and writes one configuration file format into Config; File is the name it has at the project root.

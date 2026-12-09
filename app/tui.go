@@ -55,7 +55,7 @@ func (l *lockedWriter) swap(w io.Writer) {
 	l.w = w
 }
 
-func runInTerminal(ctx context.Context, env Env, s sched.Scheduler, g port.Gate, opts sched.Options, live *lockedWriter, after io.Writer, cfg term.Config) sched.Result {
+func runInTerminal(ctx context.Context, env Env, s sched.Scheduler, g port.Gate, opts sched.Options, tee sched.Observer, live *lockedWriter, after io.Writer, cfg term.Config) sched.Result {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ticker := time.NewTicker(time.Second / term.MaxFrameRate)
@@ -68,6 +68,9 @@ func runInTerminal(ctx context.Context, env Env, s sched.Scheduler, g port.Gate,
 	prog := term.New(cfg)
 	live.swap(prog)
 	s.Observer = prog
+	if tee != nil {
+		s.Observer = observers{prog, tee}
+	}
 	done := make(chan sched.Result, 1)
 	go func() {
 		res := s.Execute(runCtx, g, opts)

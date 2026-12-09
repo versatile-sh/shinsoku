@@ -253,6 +253,9 @@ func (lx *lexer) template() {
 			lx.at++
 			return
 		case c == '\\':
+			if lx.peek(1) == '\n' {
+				lx.line++
+			}
 			lx.at++
 		case c == '\n':
 			lx.line++
@@ -266,27 +269,20 @@ func (lx *lexer) template() {
 }
 
 func (lx *lexer) expression() {
-	for depth := 1; lx.at < len(lx.src); {
-		c := lx.src[lx.at]
-		switch c {
-		case '{':
+	lx.prev = token{kind: tokPunct, text: "{", line: lx.line}
+	for depth := 1; ; {
+		t, ok := lx.next()
+		switch {
+		case !ok:
+			return
+		case t.kind == tokPunct && t.text == "{":
 			depth++
-		case '}':
+		case t.kind == tokPunct && t.text == "}":
 			depth--
 			if depth == 0 {
-				lx.at++
 				return
 			}
-		case '\n':
-			lx.line++
-		case '\'', '"':
-			lx.quoted(c)
-			continue
-		case '`':
-			lx.template()
-			continue
 		}
-		lx.at++
 	}
 }
 

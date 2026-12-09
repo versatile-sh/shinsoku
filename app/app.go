@@ -32,8 +32,8 @@ const (
 	ExitUsage = 2
 )
 
-// Env is everything shinsoku reads from the process; tests build their own. Temp and Cache: step scratch, empty for the
-// system ones; Terminal: what --ui=tui takes over, or nil; SinglePackage: run --single-package, read as one package.
+// Env is everything shinsoku reads from the process; tests build their own. Temp, Cache and Config: step scratch, cache and
+// login folders, empty for the user's; Stdin: what login reads; Terminal: what --ui=tui takes over, or nil.
 type Env struct {
 	Now           port.Clock
 	Dir           string
@@ -42,6 +42,8 @@ type Env struct {
 	Registry      Registry
 	Temp          string
 	Cache         string
+	Config        string
+	Stdin         io.Reader
 	Terminal      *os.File
 	Session       *daemon.Session
 	SinglePackage bool
@@ -78,7 +80,7 @@ func MainWith(args []string, stdout, stderr io.Writer, session *daemon.Session) 
 		fmt.Fprintln(stderr, "shinsoku:", err)
 		return ExitUsage
 	}
-	env := Env{Now: time.Now, Dir: dir, Environ: os.Environ(), CPUs: runtime.NumCPU(), Session: session}
+	env := Env{Now: time.Now, Dir: dir, Environ: os.Environ(), CPUs: runtime.NumCPU(), Session: session, Stdin: os.Stdin}
 	if term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
 		env.Terminal = os.Stdin
 	}
@@ -113,6 +115,14 @@ func Run(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) 
 		err = pruneCmd(ctx, env, args[1:], stdout, stderr)
 	case "cache":
 		err = cacheCmd(ctx, env, args[1:], stdout, stderr)
+	case "login":
+		err = loginCmd(ctx, env, args[1:], stdout, stderr)
+	case "logout":
+		err = logoutCmd(env, args[1:], stdout)
+	case "link":
+		err = linkCmd(env, args[1:], stdout, stderr)
+	case "unlink":
+		err = unlinkCmd(env, args[1:], stdout)
 	case "gen":
 		err = genCmd(ctx, env, args[1:], stdout, stderr)
 	case "microfrontends":

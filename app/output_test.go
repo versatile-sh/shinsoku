@@ -80,8 +80,8 @@ func TestOutputLogsModesActOnTaskOutput(t *testing.T) {
 			t.Fatalf("%s:\n%s", mode, r.stdout)
 		}
 	}
-	if r := cli(t, outputEnv(t), "run", "--json"); strings.Contains(r.stdout, "a: one") || strings.Contains(r.stderr, "a: one") {
-		t.Fatalf("--json prints no task output:\n%s%s", r.stdout, r.stderr)
+	if r := cli(t, outputEnv(t), "run", "--json"); strings.Contains(r.stdout, "a: one") || strings.Contains(r.stderr, "a: one") || !strings.Contains(r.stdout, `"source":"a","level":"stdout","text":"one"`) {
+		t.Fatalf("--json prints task output only as records:\n%s%s", r.stdout, r.stderr)
 	}
 }
 
