@@ -19,12 +19,16 @@ const (
 func verbosityOf(args []string) ([]string, int, error) {
 	out := make([]string, 0, len(args))
 	level := 0
+	valued := valueFlags()
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
 			return append(out, args[i:]...), level, nil
 		}
 		switch {
+		case valued[a] && i+1 < len(args):
+			out = append(out, a, args[i+1])
+			i++
 		case a == "-v" || a == "-vv" || a == "-vvv":
 			level = max(level, len(a)-1)
 		case a == "--verbosity":
@@ -50,6 +54,21 @@ func verbosityOf(args []string) ([]string, int, error) {
 	return out, level, nil
 }
 
+func valueFlags() map[string]bool {
+	valued := map[string]bool{}
+	for _, c := range commands {
+		for _, o := range c.options {
+			if !strings.HasPrefix(o.arg, "<") {
+				continue
+			}
+			for _, n := range o.names {
+				valued["-"+n], valued["--"+n] = true, true
+			}
+		}
+	}
+	return valued
+}
+
 func verbosityLevel(s string) (int, error) {
 	n, err := strconv.Atoi(s)
 	if err != nil || n < 0 || n > verbosityTrace {
@@ -66,13 +85,9 @@ func (env Env) logf(stderr io.Writer, level int, format string, args ...any) {
 	fmt.Fprintf(stderr, "shinsoku: %s: %s\n", name, fmt.Sprintf(format, args...))
 }
 
-func (env Env) logPlan(stderr io.Writer, g port.Gate) {
+func (env Env) logPlan(stderr io.Writer, g port.Gate, mode string) {
 	if env.Verbosity < verbosityInfo {
 		return
-	}
-	mode := "loose"
-	if len(g.Steps) > 0 && g.Steps[0].EnvStrict {
-		mode = "strict"
 	}
 	env.logf(stderr, verbosityInfo, "%d tasks selected, env mode %s", len(g.Steps), mode)
 	for _, s := range g.Steps {
