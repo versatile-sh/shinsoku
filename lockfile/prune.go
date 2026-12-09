@@ -27,10 +27,11 @@ type Pruned struct {
 }
 
 type selection struct {
-	dirs  map[string]bool
-	drop  map[string]map[string]bool
-	keys  map[string]bool
-	descs map[string]bool
+	dirs   map[string]bool
+	drop   map[string]map[string]bool
+	keys   map[string]bool
+	descs  map[string]bool
+	pinned map[string]bool
 }
 
 var depGroups = []string{"dependencies", "devDependencies", "optionalDependencies", "peerDependencies"}
@@ -69,7 +70,9 @@ func Prune(fsys iofs.FS, manager string, w port.Workspace, keep []string) (Prune
 			patches, err = pnpmPatchFiles(fsys, p.kept)
 		}
 	case kindYarn:
-		out, err = pruneYarn(data, s, false)
+		if s.pinned, err = yarnResolutions(fsys); err == nil {
+			out, err = pruneYarn(data, s, false)
+		}
 	case kindBerry:
 		out, err = pruneYarn(data, s, true)
 	case kindBun:
@@ -83,6 +86,29 @@ func Prune(fsys iofs.FS, manager string, w port.Workspace, keep []string) (Prune
 		return Pruned{}, err
 	}
 	return Pruned{Name: lockName(format), Data: out, Manifests: manifests, Root: root, Patches: patches}, nil
+}
+
+func yarnResolutions(fsys iofs.FS) (map[string]bool, error) {
+	data, err := iofs.ReadFile(fsys, "package.json")
+	if err != nil {
+		return nil, err
+	}
+	var mf struct {
+		Resolutions map[string]string `json:"resolutions"`
+	}
+	if err := json.Unmarshal(data, &mf); err != nil {
+		return nil, fmt.Errorf("package.json: %w", err)
+	}
+	out := map[string]bool{}
+	for pattern, spec := range mf.Resolutions {
+		parts := strings.Split(pattern, "/")
+		name := parts[len(parts)-1]
+		if len(parts) > 1 && strings.HasPrefix(parts[len(parts)-2], "@") {
+			name = parts[len(parts)-2] + "/" + name
+		}
+		out[name+"@"+spec] = true
+	}
+	return out, nil
 }
 
 func patchUsed(g *parsed, s selection) func(key string) bool {
@@ -220,7 +246,11 @@ func selectFor(fsys iofs.FS, g *parsed, w port.Workspace, keep []string) (select
 		starts = append(starts, p)
 	}
 	for _, p := range starts[1:] {
-		for _, d := range p.Deps {
+		peers, err := workspacePeers(fsys, p.Dir, all)
+		if err != nil {
+			return selection{}, err
+		}
+		for _, d := range append(slices.Clone(p.Deps), peers...) {
 			if kept[d] {
 				continue
 			}
@@ -282,6 +312,26 @@ func descOf(g *parsed, d lockDep) string {
 		return berryDesc(d.name, d.spec)
 	}
 	return d.name + "@" + d.spec
+}
+
+func workspacePeers(fsys iofs.FS, dir string, ws map[string]bool) ([]string, error) {
+	var mf struct {
+		Peers map[string]string `json:"peerDependencies"`
+	}
+	data, err := iofs.ReadFile(fsys, path.Join(dir, "package.json"))
+	if err != nil {
+		return nil, fmt.Errorf("%s/package.json: %w", dir, err)
+	}
+	if err := json.Unmarshal(data, &mf); err != nil {
+		return nil, fmt.Errorf("%s/package.json: %w", dir, err)
+	}
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(mf.Peers)) {
+		if ws[name] {
+			out = append(out, name)
+		}
+	}
+	return out, nil
 }
 
 func workspaceRefs(fsys iofs.FS, p port.Package, kept map[string]bool) ([]lockDep, error) {
