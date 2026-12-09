@@ -137,6 +137,10 @@ func Run(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) 
 		err = daemonCmd(ctx, env, args[1:], stdout, stderr)
 	case "report":
 		err = reportCmd(env, args[1:], stdout, stderr)
+	case "config":
+		err = configCmd(env, args[1:], stdout)
+	case "schema":
+		err = schemaCmd(args[1:], stdout)
 	case "info":
 		err = infoCmd(env, args[1:], stdout)
 	case "bin":
@@ -206,6 +210,8 @@ func exitCode(err error, stderr io.Writer) int {
 		return failed.code
 	case errors.Is(err, errFailed):
 		return ExitFail
+	case errors.Is(err, errConfigInvalid):
+		return ExitUsage
 	case errors.Is(err, flag.ErrHelp):
 		return ExitUsage
 	case errors.As(err, &u):

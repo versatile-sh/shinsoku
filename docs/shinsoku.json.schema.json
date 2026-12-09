@@ -1,0 +1,712 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "shinsoku.json: one gate named check, shaped like turbo.json, whose tasks are its steps.",
+  "properties": {
+    "$schema": {
+      "description": "Address of this schema, for editors; the loader does not read its value.",
+      "type": "string"
+    },
+    "agentGuidance": {
+      "description": "true makes run keep shinsoku's own block of AGENTS.md.",
+      "type": "boolean"
+    },
+    "boundaries": {
+      "additionalProperties": false,
+      "description": "Rules for shinsoku boundaries, in Turborepo's shape.",
+      "properties": {
+        "dependencies": {
+          "additionalProperties": false,
+          "description": "Rules for every package's dependencies.",
+          "properties": {
+            "allow": {
+              "description": "Tags or package names allowed; an empty list allows nothing.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "deny": {
+              "description": "Tags or package names denied.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "dependents": {
+          "additionalProperties": false,
+          "description": "Rules for every package's dependents.",
+          "properties": {
+            "allow": {
+              "description": "Tags or package names allowed; an empty list allows nothing.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "deny": {
+              "description": "Tags or package names denied.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "implicitDependencies": {
+          "description": "Packages any package may import without declaring them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tags": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "description": "The rules of one tag.",
+            "properties": {
+              "dependencies": {
+                "additionalProperties": false,
+                "description": "What a package with this tag may depend on.",
+                "properties": {
+                  "allow": {
+                    "description": "Tags or package names allowed; an empty list allows nothing.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "deny": {
+                    "description": "Tags or package names denied.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              "dependents": {
+                "additionalProperties": false,
+                "description": "What may depend on a package with this tag.",
+                "properties": {
+                  "allow": {
+                    "description": "Tags or package names allowed; an empty list allows nothing.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "deny": {
+                    "description": "Tags or package names denied.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "description": "Rules by tag.",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "cache": {
+      "additionalProperties": false,
+      "description": "Turns the result cache on; leave it out to run without a cache.",
+      "properties": {
+        "agreements": {
+          "description": "Matching runs a task must show before its cached result is served instead of running it. At least 1.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "ignore-env": {
+          "description": "Names of inherited variables that never reach a cache key.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "store": {
+          "description": "The cache store to use; leave it out for the local one.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agreements"
+      ],
+      "type": "object"
+    },
+    "cacheDir": {
+      "description": "Keep cache entries in this folder, relative to the project, instead of the user cache folder. Needs cache.",
+      "type": "string"
+    },
+    "cacheMaxAge": {
+      "description": "Entries older than this are evicted, for example 7d. Needs cache.",
+      "type": "string"
+    },
+    "cacheMaxSize": {
+      "description": "The cache is trimmed to this size, for example 2gb. Needs cache.",
+      "type": "string"
+    },
+    "concurrency": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "Tasks running at once: a whole number or a percentage of the CPUs such as 50%."
+    },
+    "daemon": {
+      "deprecated": true,
+      "description": "Accepted and ignored: Turborepo no longer uses it."
+    },
+    "dangerouslyDisablePackageManagerCheck": {
+      "deprecated": true,
+      "description": "Accepted and ignored: shinsoku reads the manager from packageManager, devEngines or the lockfile; TURBO_DANGEROUSLY_DISABLE_PACKAGE_MANAGER_CHECK=true reads a workspace with none as npm."
+    },
+    "env": {
+      "anyOf": [
+        {
+          "description": "Names of variables that reach the cache key and the task, for example NODE_ENV, NEXT_PUBLIC_* or !SECRET.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Variables set to a value for every task.",
+          "type": "object"
+        }
+      ],
+      "description": "Variables every task gets; names, or names with values. The same as globalEnv."
+    },
+    "envMode": {
+      "description": "strict (the default) gives a task only the base environment and what it declares; loose gives it every variable.",
+      "enum": [
+        "loose",
+        "strict"
+      ],
+      "type": "string"
+    },
+    "experimentalObservability": {
+      "additionalProperties": false,
+      "description": "Export run metrics over OTLP; needs futureFlags.experimentalObservability.",
+      "properties": {
+        "otel": {
+          "additionalProperties": false,
+          "description": "The OTLP export of a run.",
+          "properties": {
+            "enabled": {
+              "description": "Export the run's metrics when it ends.",
+              "type": "boolean"
+            },
+            "endpoint": {
+              "description": "The collector, an https URL.",
+              "type": "string"
+            },
+            "headers": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Headers sent with the export, never printed.",
+              "type": "object"
+            },
+            "intervalMs": {
+              "description": "Export interval in milliseconds, kept for parity: a run exports once.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "metrics": {
+              "additionalProperties": false,
+              "description": "Which metrics to send.",
+              "properties": {
+                "runAttributes": {
+                  "additionalProperties": false,
+                  "description": "Attributes of the run metrics.",
+                  "properties": {
+                    "id": {
+                      "description": "Add the run id.",
+                      "type": "boolean"
+                    },
+                    "scmRevision": {
+                      "description": "Add the commit.",
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                },
+                "runSummary": {
+                  "description": "Send the run metrics; default true.",
+                  "type": "boolean"
+                },
+                "taskAttributes": {
+                  "additionalProperties": false,
+                  "description": "Attributes of the task metrics.",
+                  "properties": {
+                    "hashes": {
+                      "description": "Add the task's cache key.",
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "description": "Add the task id.",
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                },
+                "taskDetails": {
+                  "description": "Send the per-task metrics; default false.",
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
+            "protocol": {
+              "description": "The OTLP protocol: http/protobuf; grpc exports nothing and prints the fix.",
+              "type": "string"
+            },
+            "resource": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Resource attributes of the export.",
+              "type": "object"
+            },
+            "timeoutMs": {
+              "description": "Bound of the export in milliseconds.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "useRemoteCacheToken": {
+              "description": "Send the remote cache token as the Bearer authorization of the export.",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "extends": {
+      "deprecated": true,
+      "description": "Accepted and ignored: only a package turbo.json extends, and Turborepo ignores it in the root too."
+    },
+    "futureFlags": {
+      "description": "Turborepo future flags; a flag shinsoku does not know prints one notice.",
+      "properties": {
+        "affectedUsingTaskInputs": {
+          "description": "Turns on the Turborepo future flag affectedUsingTaskInputs.",
+          "type": "boolean"
+        },
+        "errorsOnlyShowHash": {
+          "description": "Turns on the Turborepo future flag errorsOnlyShowHash.",
+          "type": "boolean"
+        },
+        "experimentalObservability": {
+          "description": "Turns on the Turborepo future flag experimentalObservability.",
+          "type": "boolean"
+        },
+        "filterUsingTasks": {
+          "description": "Turns on the Turborepo future flag filterUsingTasks.",
+          "type": "boolean"
+        },
+        "githubActionsRemoteBaseRefFallback": {
+          "description": "Turns on the Turborepo future flag githubActionsRemoteBaseRefFallback.",
+          "type": "boolean"
+        },
+        "globalConfiguration": {
+          "description": "Turns on the Turborepo future flag globalConfiguration.",
+          "type": "boolean"
+        },
+        "hashFilePermissions": {
+          "description": "Turns on the Turborepo future flag hashFilePermissions.",
+          "type": "boolean"
+        },
+        "longerSignatureKey": {
+          "description": "Turns on the Turborepo future flag longerSignatureKey.",
+          "type": "boolean"
+        },
+        "pruneIncludesGlobalFiles": {
+          "description": "Turns on the Turborepo future flag pruneIncludesGlobalFiles.",
+          "type": "boolean"
+        },
+        "strictTaskEntrypointSelection": {
+          "description": "Turns on the Turborepo future flag strictTaskEntrypointSelection.",
+          "type": "boolean"
+        },
+        "watchUsingTaskInputs": {
+          "description": "Turns on the Turborepo future flag watchUsingTaskInputs.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "global": {
+      "additionalProperties": false,
+      "description": "The root keys, moved here when futureFlags.globalConfiguration is on.",
+      "properties": {
+        "cacheDir": {
+          "description": "The root key cacheDir, moved under global by futureFlags.globalConfiguration."
+        },
+        "cacheMaxAge": {
+          "description": "The root key cacheMaxAge, moved under global by futureFlags.globalConfiguration."
+        },
+        "cacheMaxSize": {
+          "description": "The root key cacheMaxSize, moved under global by futureFlags.globalConfiguration."
+        },
+        "concurrency": {
+          "description": "The root key concurrency, moved under global by futureFlags.globalConfiguration."
+        },
+        "daemon": {
+          "description": "The root key daemon, moved under global by futureFlags.globalConfiguration."
+        },
+        "dangerouslyDisablePackageManagerCheck": {
+          "description": "The root key dangerouslyDisablePackageManagerCheck, moved under global by futureFlags.globalConfiguration."
+        },
+        "env": {
+          "description": "The root key env, moved under global by futureFlags.globalConfiguration."
+        },
+        "envMode": {
+          "description": "The root key envMode, moved under global by futureFlags.globalConfiguration."
+        },
+        "experimentalObservability": {
+          "description": "The root key experimentalObservability, moved under global by futureFlags.globalConfiguration."
+        },
+        "inputs": {
+          "description": "The root key inputs, moved under global by futureFlags.globalConfiguration."
+        },
+        "noUpdateNotifier": {
+          "description": "The root key noUpdateNotifier, moved under global by futureFlags.globalConfiguration."
+        },
+        "passThroughEnv": {
+          "description": "The root key passThroughEnv, moved under global by futureFlags.globalConfiguration."
+        },
+        "remoteCache": {
+          "description": "The root key remoteCache, moved under global by futureFlags.globalConfiguration."
+        },
+        "ui": {
+          "description": "The root key ui, moved under global by futureFlags.globalConfiguration."
+        }
+      },
+      "type": "object"
+    },
+    "globalDependencies": {
+      "description": "Globs of files that reach every task's cache key and every --affected selection.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "globalEnv": {
+      "anyOf": [
+        {
+          "description": "Names of variables that reach the cache key and the task, for example NODE_ENV, NEXT_PUBLIC_* or !SECRET.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Variables set to a value for every task.",
+          "type": "object"
+        }
+      ],
+      "description": "Variables every task gets; names, or names with values. The same as env."
+    },
+    "globalPassThroughEnv": {
+      "description": "Names of variables every task gets that do not reach the cache key.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "noUpdateNotifier": {
+      "deprecated": true,
+      "description": "Accepted and ignored: shinsoku has no update notifier."
+    },
+    "remoteCache": {
+      "additionalProperties": false,
+      "description": "The remote cache, in Turborepo's shape.",
+      "properties": {
+        "apiUrl": {
+          "description": "The remote cache API, an http or https URL.",
+          "type": "string"
+        },
+        "enabled": {
+          "description": "false turns the remote cache off.",
+          "type": "boolean"
+        },
+        "loginUrl": {
+          "description": "Ignored: shinsoku login reads a token and opens no login page.",
+          "type": "string"
+        },
+        "preflight": {
+          "description": "Send an OPTIONS request before each remote request.",
+          "type": "boolean"
+        },
+        "signature": {
+          "description": "Sign uploads and require a valid signature on downloads.",
+          "type": "boolean"
+        },
+        "teamId": {
+          "description": "The team id, starting team_.",
+          "type": "string"
+        },
+        "teamSlug": {
+          "description": "The team slug.",
+          "type": "string"
+        },
+        "timeout": {
+          "description": "Bound of every remote request, in whole seconds; 0 is the default.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "uploadTimeout": {
+          "description": "Bound of an upload, in whole seconds; 0 is the default.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "tags": {
+      "deprecated": true,
+      "description": "Accepted and ignored: in the root file they label the root package, which shinsoku boundaries does not check."
+    },
+    "tasks": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "One task: a step of the check.",
+        "properties": {
+          "cache": {
+            "description": "false means this task is never cached.",
+            "type": "boolean"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            ],
+            "description": "A command, or a list of commands run in order through sh -c. A task without one runs the package.json script of its name."
+          },
+          "dependsOn": {
+            "description": "Tasks that must pass first: a name, ^name for the same task of the packages this one depends on, or package#name.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": {
+            "description": "What the task is for, shown by ls and query.",
+            "type": "string"
+          },
+          "dir": {
+            "description": "The directory the task runs in, relative to the project root.",
+            "type": "string"
+          },
+          "env": {
+            "anyOf": [
+              {
+                "description": "Names of variables that reach the cache key and the task, for example NODE_ENV, NEXT_PUBLIC_* or !SECRET.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Variables set to a value for every task.",
+                "type": "object"
+              }
+            ],
+            "description": "Variables the task gets; names, or names with values."
+          },
+          "go": {
+            "additionalProperties": false,
+            "description": "Marks the task as a Go task: its cache key follows the Go packages it covers.",
+            "properties": {
+              "flags": {
+                "description": "One string of build flags passed to go list, for example -tags or -mod.",
+                "type": "string"
+              },
+              "packages": {
+                "description": "go list patterns the task covers; empty means ./...",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "inputs": {
+            "description": "Globs of the files the task reads, and objects that defer the choice to when the task starts.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Files chosen when the task starts.",
+                  "properties": {
+                    "from": {
+                      "description": "With dependencyOutputs: the dependsOn entries to read; leave it out for all of them.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "globs": {
+                      "description": "The globs to hash.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "mode": {
+                      "description": "jit hashes the globs when the task starts; dependencyOutputs hashes the outputs of the tasks it depends on.",
+                      "enum": [
+                        "jit",
+                        "dependencyOutputs"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "mode",
+                    "globs"
+                  ],
+                  "type": "object"
+                }
+              ],
+              "description": "A glob, or an object that picks the files when the task starts."
+            },
+            "type": "array"
+          },
+          "interactive": {
+            "description": "The task reads the terminal.",
+            "type": "boolean"
+          },
+          "interruptible": {
+            "description": "A persistent task that a change may restart.",
+            "type": "boolean"
+          },
+          "isolate": {
+            "description": "worktree runs the task in a fresh detached git worktree of HEAD.",
+            "enum": [
+              "worktree"
+            ],
+            "type": "string"
+          },
+          "locks": {
+            "description": "Named resources: two tasks that share a lock never run together.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "outputLogs": {
+            "description": "What the task shows: full, hash-only, new-only, errors-only or none; the --output-logs flag wins.",
+            "enum": [
+              "full",
+              "hash-only",
+              "new-only",
+              "errors-only",
+              "none"
+            ],
+            "type": "string"
+          },
+          "outputs": {
+            "description": "Globs of the files the task writes, restored on a cache hit; an empty list says it writes none.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "passThroughEnv": {
+            "description": "Names of variables the task gets that do not reach its cache key.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "persistent": {
+            "description": "The task never ends, such as a dev server.",
+            "type": "boolean"
+          },
+          "tags": {
+            "description": "Labels the task answers to in --filter tag:<label>.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "timeout": {
+            "description": "How long the task may run before its process group is killed, for example 90s or 30m.",
+            "type": "string"
+          },
+          "with": {
+            "description": "Persistent tasks started together with this one.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "description": "The tasks, by name. A task is a step of the check.",
+      "type": "object"
+    },
+    "tools": {
+      "description": "Commands whose output is part of every key, for example go version.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "ui": {
+      "description": "What a run shows: stream prints start and end lines, tui is an interactive view.",
+      "enum": [
+        "stream",
+        "tui"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "tasks"
+  ],
+  "title": "shinsoku.json",
+  "type": "object"
+}
