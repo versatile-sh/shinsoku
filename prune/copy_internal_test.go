@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestCopyFilesMakesEachDirectoryOnceAndCopiesEveryFile(t *testing.T) {
+func TestCopyFilesOpensEachDirectoryOnceAndCopiesEveryFile(t *testing.T) {
 	srcDir, dstDir := t.TempDir(), t.TempDir()
 	var files []string
 	for _, dir := range []string{"packages/a/src", "packages/b/src"} {
@@ -29,12 +29,12 @@ func TestCopyFilesMakesEachDirectoryOnceAndCopiesEveryFile(t *testing.T) {
 	}
 	files = append(files, "package.json")
 	src, dst := openRoot(t, srcDir), openRoot(t, dstDir)
-	dirs, err := copyFiles(src, dst, files)
+	opened, err := copyFiles(src, dst, files)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dirs != 2 {
-		t.Fatalf("copyFiles created %d directories for 401 files in 2 directories, want 2", dirs)
+	if opened != 3 {
+		t.Fatalf("copyFiles opened %d directories for 401 files in 3 directories, want 3", opened)
 	}
 	for _, rel := range files {
 		want, _ := os.ReadFile(filepath.Join(srcDir, filepath.FromSlash(rel)))

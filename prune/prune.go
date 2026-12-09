@@ -12,10 +12,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/versatile-sh/shinsoku/golist"
 )
@@ -375,38 +373,61 @@ func write(src *os.Root, out string, files []string) error {
 }
 
 func copyFiles(src, dst *os.Root, files []string) (int, error) {
-	dirs := map[string]bool{}
+	var cur *dirPair
+	defer func() { cur.close() }()
+	opened := 0
 	for _, f := range files {
-		if d := path.Dir(f); d != "." {
-			dirs[d] = true
-		}
-	}
-	for _, d := range slices.Sorted(maps.Keys(dirs)) {
-		if err := dst.MkdirAll(filepath.FromSlash(d), 0o755); err != nil {
-			return 0, err
-		}
-	}
-	errs := make([]error, len(files))
-	next := make(chan int)
-	var wg sync.WaitGroup
-	for range min(runtime.GOMAXPROCS(0), len(files)) {
-		wg.Go(func() {
-			for i := range next {
-				errs[i] = copyFile(src, dst, filepath.FromSlash(files[i]))
+		dir, base := path.Split(f)
+		dir = strings.TrimSuffix(dir, "/")
+		if cur == nil || cur.dir != dir {
+			cur.close()
+			cur = nil
+			p, err := openPair(src, dst, dir)
+			if err != nil {
+				return opened, err
 			}
-		})
-	}
-	for i := range files {
-		next <- i
-	}
-	close(next)
-	wg.Wait()
-	for _, err := range errs {
-		if err != nil {
-			return len(dirs), err
+			cur = p
+			opened++
+		}
+		if err := copyFile(cur.src, cur.dst, base); err != nil {
+			return opened, fmt.Errorf("copy %s: %w", f, err)
 		}
 	}
-	return len(dirs), nil
+	return opened, nil
+}
+
+type dirPair struct {
+	dir      string
+	src, dst *os.Root
+	owned    bool
+}
+
+func openPair(src, dst *os.Root, dir string) (*dirPair, error) {
+	if dir == "" {
+		return &dirPair{src: src, dst: dst}, nil
+	}
+	name := filepath.FromSlash(dir)
+	if err := dst.MkdirAll(name, 0o755); err != nil {
+		return nil, err
+	}
+	s, err := src.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	d, err := dst.OpenRoot(name)
+	if err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	return &dirPair{dir: dir, src: s, dst: d, owned: true}, nil
+}
+
+func (p *dirPair) close() {
+	if p == nil || !p.owned {
+		return
+	}
+	_ = p.src.Close()
+	_ = p.dst.Close()
 }
 
 func copyFile(src, dst *os.Root, rel string) error {
