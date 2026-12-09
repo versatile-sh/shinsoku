@@ -104,6 +104,7 @@ shinsoku <command> [flags]
 | `ls [package...] [--packages] [--output=pretty\|json]` | Lists the tasks and, in a JS workspace, the package manager and every package with its directory. `ls <package...>` prints each named package: directory, the workspace packages it depends on, its dependents and its tasks. With `--packages`, lists the Go packages of each `go:` task. `--output=json` is `--json`. |
 | `report [run]` | Prints a run. The default is the latest. |
 | `query packages\|tasks\|affected` | The workspace packages, the tasks, or what a change affects and why, as a table or stable JSON. See [Query](#query). |
+| `query '<graphql>'\|file.gql [--variables v]`, `query --schema` | A GraphQL query over the same data, printed as `{"data": ...}`; `--schema` prints the schema. See [GraphQL](#graphql). |
 | `cache status` | How many entries each task has, and the agreement streak. |
 | `cache clear [--task id]` | Deletes cached results of one task, or of every task. |
 | `graph [--packages]` | The task graph as DOT, Mermaid, JSON, SVG or a self-contained HTML page (`--format`). `--packages` adds Go packages and their imports. |
@@ -294,6 +295,7 @@ A change never counts when git ignores it, when it is in `.shinsoku/`, `.git/` o
 | `turbo run build` with a `build` task in `turbo.json` | a `shinsoku.json` task `build` without `command` |
 | `turbo query affected [--tasks] [--exit-code]` | `shinsoku query affected [--tasks] [--exit-code]`: [Query](#query) |
 | `turbo query ls` | `shinsoku query packages` (`query ls` works too) |
+| `turbo query "<graphql>" [--variables file]`, `turbo query --schema` | `shinsoku query "<graphql>" [--variables file\|json]`, `shinsoku query --schema`: [GraphQL](#graphql); no playground |
 | `turbo boundaries` | `shinsoku boundaries`: [Boundaries](#boundaries) |
 | `turbo run --graph` | `shinsoku graph` and `shinsoku run --graph` |
 | `turbo watch` | `shinsoku watch` |
@@ -512,6 +514,30 @@ With a persistent `dev` task, `shinsoku run dev` starts `web#dev` and `docs#dev`
 ```
 
 Here `web` depends on `a`, which depends on `b`, so its `dependencies` (every package it depends on, directly or not) are `a` and `b`. `head` is present only when one is set; `affected` only for `query affected` and `--affected`; `packages` (for `query packages` and `query affected`) or `tasks` (for `query tasks` and `query affected --tasks`) is always present and always an array, `[]` when nothing matches. A task carries the reasons of its package. The affected set and the reason of each package agree with `turbo query affected` (checked against Turborepo 2.11.14 with `mise run turbo-diff`); where Turborepo gives one reason, shinsoku lists every one.
+
+<a id="graphql"></a>
+
+#### GraphQL
+
+`shinsoku query '<query>'`, or a `.gql` or `.graphql` file, runs a GraphQL query over the packages, tasks, affected packages and tasks, and the global environment, and prints `{"data": ...}`. `shinsoku query --schema` prints the schema in SDL. `--variables` takes a JSON object, or a file that holds one; `--gate` and `--cwd` apply as above, and the flags of `query packages|tasks|affected` are refused with a query.
+
+```sh
+shinsoku query 'query { packages { items { name path } } }'
+shinsoku query '{ affectedPackages(base: "origin/main") { items { name reason { __typename ... on FileChanged { filePath } } } } }'
+shinsoku query 'query($tasks: [String!]) { affectedTasks(tasks: $tasks) { items { fullName } withDependencies { length items { fullName } } } globalEnvironment { env passThroughEnv } }' --variables '{"tasks": ["build"]}'
+```
+
+| Root field | Returns |
+|---|---|
+| `packages` | Every workspace package. |
+| `package(name)` | One package, or `null`. |
+| `affectedPackages(base, head)` | The affected packages, each with its first `reason`. |
+| `affectedTasks(base, head, tasks)` | The tasks of the affected packages, or only the tasks named. |
+| `globalEnvironment` | `env` (the `globalEnv` names and the names of the values every task gets) and `passThroughEnv` of the root `shinsoku.json` or `turbo.json`; empty for `shinsoku.yml`. |
+
+A collection has `items`, `length` and `count`, and a task collection `withDependencies` (its tasks and every task they need). A package has `name`, `path`, `tasks`, `directDependencies`, `allDependencies`, `directDependents`, `allDependents` and `reason`; a task has `name`, `fullName`, `package`, `script`, `command`, `directDependencies`, `allDependencies`, `withDependencies`, `environment`, `tags`, `inputs`, `outputs`, `cache`, `persistent` and `reason`. A `reason` is one of `FileChanged { filePath }`, `GlobalDepsChanged { filePath }`, `LockfileChanged { detail }`, `DependencyChanged { dependencyName path }` and `ScmError { message }`; select `__typename` and the fields with `... on Type { }`.
+
+The subset is one `query` operation with an optional name and variables (with defaults), fields, aliases, arguments, inline fragments and `__typename`. Named fragments, directives, block strings, mutations and subscriptions are refused, as are an unknown field or argument, a missing required argument, an undeclared variable and a value in `--variables` the query does not declare. Each refusal prints `{"data": null, "errors": [{"message", "locations": [{"line", "column"}]}]}` and exits 2. Turborepo's `packages(filter)`, `taskFilter`, package `tags`, `hash` and `logFile` are not implemented. shinsoku serves no GraphiQL playground: a query is given as an argument, and `shinsoku query` with nothing to ask exits 2 with the usage.
 
 <a id="boundaries"></a>
 
