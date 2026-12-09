@@ -170,7 +170,7 @@ func TestFilterShallowCloneCountsEveryPackageChangedAndSaysSo(t *testing.T) {
 	clone := filepath.Join(t.TempDir(), "clone")
 	gitIn(t, filepath.Dir(clone), "clone", "-q", "--depth", "1", "file://"+src, clone)
 	r := cli(t, newEnv(t, clone, extra...), "run", "build", "--only", "--filter=[HEAD~1]", "--json", "--no-cache")
-	if got := ranSteps(t, r); len(got) != 5 || !strings.Contains(r.stderr, "every package counts as changed") {
-		t.Errorf("ran %v, stderr %s", got, r.stderr)
+	if got := ranSteps(t, r); len(got) != 5 || !strings.Contains(r.stdout, `"level":"warn","text":"shinsoku: `) || !strings.Contains(r.stdout, "every package counts as changed") {
+		t.Errorf("ran %v, records %s", got, r.stdout)
 	}
 }
