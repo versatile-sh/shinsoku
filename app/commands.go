@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/versatile-sh/shinsoku/config/yamlfile"
 	"github.com/versatile-sh/shinsoku/core/plan"
 	"github.com/versatile-sh/shinsoku/core/sched"
 	"github.com/versatile-sh/shinsoku/port"
@@ -55,8 +56,12 @@ func loadConfig(env Env) (port.Config, error) {
 	if cfg, err = expandWorkspace(env, cfg, found[0].File(), data); err != nil {
 		return port.Config{}, err
 	}
+	declares := found[0].File() != yamlfile.Name
 	for i := range cfg.Gates {
 		withGlobalInputs(&cfg.Gates[i])
+		if declares {
+			cfg.Gates[i].EnvMode = cmp.Or(cfg.Gates[i].EnvMode, envStrict)
+		}
 	}
 	return cfg, nil
 }

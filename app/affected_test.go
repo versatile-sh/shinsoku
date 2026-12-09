@@ -134,7 +134,7 @@ func TestAffectedWithDependenciesNamesThoseTasks(t *testing.T) {
 
 func TestAffectedGlobalDependencyReachesEveryPackage(t *testing.T) {
 	dir, extra := filterProject(t)
-	writeFile(t, dir, "shinsoku.json", `{"globalDependencies":["tsconfig.base.json"],"tasks":{"build":{"dependsOn":["^build"]}}}`)
+	writeFile(t, dir, "shinsoku.json", `{"globalDependencies":["tsconfig.base.json"],"globalPassThroughEnv":["ORDER_LOG"],"tasks":{"build":{"dependsOn":["^build"]}}}`)
 	gitIn(t, dir, "add", "-A")
 	gitIn(t, dir, "commit", "-q", "-m", "config")
 	writeFile(t, dir, "tsconfig.base.json", "{}")
@@ -221,9 +221,9 @@ func TestAffectedRootTurboConfigReachesEveryPackage(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir, extra := filterProject(t)
 			gitIn(t, dir, "rm", "-q", "shinsoku.json", "turbo.json")
-			writeFile(t, dir, name, `{"tasks":{"build":{"dependsOn":["^build"],"cache":false}}}`)
+			writeFile(t, dir, name, `{"globalPassThroughEnv":["ORDER_LOG"],"tasks":{"build":{"dependsOn":["^build"],"cache":false}}}`)
 			commitChanges(t, dir, "turbo only")
-			writeFile(t, dir, name, `{"tasks":{"build":{"dependsOn":["^build"],"cache":false,"outputs":[]}}}`)
+			writeFile(t, dir, name, `{"globalPassThroughEnv":["ORDER_LOG"],"tasks":{"build":{"dependsOn":["^build"],"cache":false,"outputs":[]}}}`)
 			commitChanges(t, dir, "edit turbo")
 			steps := stepsOf(t, affectedRun(t, dir, append(extra, "SHINSOKU_SCM_BASE=HEAD~1")))
 			everyPackageFor(t, steps, "global dependency "+name+" changed")

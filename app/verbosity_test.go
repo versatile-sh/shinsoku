@@ -41,3 +41,14 @@ func TestVerbosityLevelsPrintNamesAndNeverValues(t *testing.T) {
 		t.Fatalf("no -v printed info:\n%s", r.stderr)
 	}
 }
+
+func TestTheInfoLineNamesTheModeTheRunResolved(t *testing.T) {
+	p := envProjectWith(t)
+	r := cli(t, p.env, "run", "--dry=json", "--env-mode=strict", "-v")
+	if !strings.Contains(r.stderr, "env mode strict") {
+		t.Fatalf("exit %d, no strict mode named:\n%s", r.code, r.stderr)
+	}
+	if r := cli(t, p.env, "run", "--dry=json", "--env-mode=loose", "-v"); !strings.Contains(r.stderr, "env mode loose") {
+		t.Fatalf("exit %d, no loose mode named:\n%s", r.code, r.stderr)
+	}
+}
