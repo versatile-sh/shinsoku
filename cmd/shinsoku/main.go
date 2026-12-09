@@ -8,6 +8,10 @@ import (
 	"github.com/versatile-sh/shinsoku/cmd/shinsoku/early"
 )
 
+var stopProfiles = func() {}
+
 func main() {
-	os.Exit(app.MainWith(os.Args[1:], os.Stdout, os.Stderr, early.Session))
+	code := app.MainWith(os.Args[1:], os.Stdout, os.Stderr, early.Session)
+	stopProfiles()
+	os.Exit(code)
 }
