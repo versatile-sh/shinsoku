@@ -23,12 +23,17 @@ var genCommand = command{
 	name: "gen", args: "[workspace|<generator>]",
 	summary: "Create files from a generator: a new workspace package, or a folder of templates under generators/.",
 	about: "shinsoku gen lists the generators. shinsoku gen workspace --name <name> [--type package|app] adds an empty\n" +
-		"workspace package. shinsoku gen <generator> [--<prompt> value...] renders generators/<generator>/: its\n" +
-		"generator.json names the prompts, each given as a flag; {{ name }} and {{ name | kebab }} are expanded in\n" +
+		"workspace package, or with --copy <package> a copy of the tracked files of a workspace package under the new name.\n" +
+		"shinsoku gen <generator> [--<prompt> value...] [--args a b...] renders generators/<generator>/: its\n" +
+		"generator.json names the prompts, each given as a flag or in order after --args; {{ name }} and {{ name | kebab }} are expanded in\n" +
 		"paths and in files ending in .tmpl. Nothing is overwritten without --force, and a package.json must land in a workspace folder.",
 	options: []option{
 		{[]string{"name"}, "<name>", "gen workspace: the package name, for example @acme/ui"},
 		{[]string{"type"}, "<package|app>", "gen workspace: the folder kind it goes in (default package)"},
+		{[]string{"copy"}, "<package>", "gen workspace: copy the tracked files of this workspace package and rename it; a URL is refused,\nshinsoku fetches no code from the network"},
+		{[]string{"empty"}, "", "gen workspace: an empty package (the default without --copy)"},
+		{[]string{"args"}, "<answer...>", "gen <generator>: answers to its prompts, in the order generator.json lists them"},
+		{[]string{"root"}, "<dir>", "the root of the repository (the same as --cwd)"},
 		{[]string{"destination"}, "<dir>", "the folder to write in, relative to the project (default: from the workspace, or the generator's destination)"},
 		{[]string{"dry-run"}, "", "print the files that would be written and write nothing"},
 		{[]string{"force"}, "", "overwrite files that already exist"},
@@ -36,12 +41,12 @@ var genCommand = command{
 	},
 }
 
-func genCmd(_ context.Context, env Env, args []string, stdout, stderr io.Writer) error {
+func genCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return genList(env, args, stdout, stderr)
 	}
 	if args[0] == "workspace" {
-		return genWorkspace(env, args[1:], stdout)
+		return genWorkspace(ctx, env, args[1:], stdout)
 	}
 	return genTemplate(env, args[0], args[1:], stdout)
 }
@@ -112,9 +117,10 @@ func loadGenerator(env Env, name string) (generate.Generator, func(), error) {
 }
 
 type genOptions struct {
-	cwd, destination, name, kind string
-	dry, force                   bool
-	values                       map[string]string
+	cwd, destination, name, kind, copy string
+	dry, force, empty                  bool
+	answers                            []string
+	values                             map[string]string
 }
 
 func parseGenFlags(args []string, prompts []generate.Prompt) (genOptions, error) {
@@ -132,15 +138,30 @@ func parseGenFlags(args []string, prompts []generate.Prompt) (genOptions, error)
 		switch key {
 		case "help", "h":
 			return genOptions{}, helpError{genCommand}
-		case "dry-run", "force":
+		case "dry-run", "force", "empty":
 			on := !hasValue || value == "true"
 			if hasValue && value != "true" && value != "false" {
 				return genOptions{}, badUsage(fmt.Sprintf("--%s takes true or false, not %q", key, value))
 			}
-			if key == "force" {
+			switch key {
+			case "force":
 				o.force = on
-			} else {
+			case "empty":
+				o.empty = on
+			default:
 				o.dry = on
+			}
+			continue
+		case "args":
+			if hasValue {
+				o.answers = append(o.answers, value)
+			}
+			for i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+				o.answers = append(o.answers, args[i])
+			}
+			if len(o.answers) == 0 {
+				return genOptions{}, badUsage("--args needs at least one answer")
 			}
 			continue
 		}
@@ -152,7 +173,10 @@ func parseGenFlags(args []string, prompts []generate.Prompt) (genOptions, error)
 			value = args[i]
 		}
 		switch key {
-		case "cwd":
+		case "cwd", "root":
+			if o.cwd != "" && o.cwd != value {
+				return genOptions{}, badUsage(fmt.Sprintf("--cwd and --root both name the root, %q and %q: give one of them", o.cwd, value))
+			}
 			o.cwd = value
 		case "destination":
 			o.destination = value
@@ -169,11 +193,13 @@ func parseGenFlags(args []string, prompts []generate.Prompt) (genOptions, error)
 func cwdOf(args []string) string {
 	for i, a := range args {
 		key := strings.TrimLeft(a, "-")
-		if v, ok := strings.CutPrefix(key, "cwd="); ok && a != key {
-			return v
-		}
-		if key == "cwd" && a != key && i+1 < len(args) {
-			return args[i+1]
+		for _, name := range []string{"cwd", "root"} {
+			if v, ok := strings.CutPrefix(key, name+"="); ok && a != key {
+				return v
+			}
+			if key == name && a != key && i+1 < len(args) {
+				return args[i+1]
+			}
 		}
 	}
 	return ""
@@ -205,6 +231,9 @@ func genTemplate(env Env, name string, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := o.answer(g.Prompts); err != nil {
+		return err
+	}
 	values, err := g.Values(o.values)
 	if err != nil {
 		return badUsage(err.Error())
@@ -218,16 +247,20 @@ func genTemplate(env Env, name string, args []string, stdout io.Writer) error {
 
 var npmName = regexp.MustCompile(`^(@[a-z0-9-~][a-z0-9-._~]*/)?[a-z0-9-~][a-z0-9-._~]*$`)
 
-func genWorkspace(env Env, args []string, stdout io.Writer) error {
-	o, err := parseGenFlags(args, []generate.Prompt{{Name: "name"}, {Name: "type"}})
+func genWorkspace(ctx context.Context, env Env, args []string, stdout io.Writer) error {
+	o, err := parseGenFlags(args, []generate.Prompt{{Name: "name"}, {Name: "type"}, {Name: "copy"}})
 	if err != nil {
 		return err
 	}
-	o.name, o.kind = o.values["name"], o.values["type"]
+	o.name, o.kind, o.copy = o.values["name"], o.values["type"], o.values["copy"]
 	if env, err = env.at(o.cwd); err != nil {
 		return err
 	}
 	switch {
+	case len(o.answers) > 0:
+		return badUsage("--args answers the prompts of a generator under generators/; gen workspace takes --name, --type and --copy")
+	case o.copy != "" && o.empty:
+		return badUsage("--copy and --empty choose how the package starts: give one of them")
 	case o.name == "":
 		return badUsage("gen workspace needs --name, the package name, for example --name @acme/ui")
 	case len(o.name) > 214 || !npmName.MatchString(o.name):
@@ -269,6 +302,11 @@ func genWorkspace(env Env, args []string, stdout io.Writer) error {
 	files := []generate.File{
 		{Path: path.Join(dest, "package.json"), Data: emptyManifest(o.name), Mode: 0o644},
 		{Path: path.Join(dest, "README.md"), Data: []byte("# `" + o.name + "`"), Mode: 0o644},
+	}
+	if o.copy != "" {
+		if files, err = copyPackage(ctx, env, o.copy, o.name, dest); err != nil {
+			return err
+		}
 	}
 	return writePlan(env, files, o, stdout)
 }

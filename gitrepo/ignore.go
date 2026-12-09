@@ -39,6 +39,13 @@ func (Repo) WorktreeFiles(ctx context.Context, root, dir string) ([]string, erro
 	return rels, nil
 }
 
+// TrackedFiles lists the slash-separated paths, relative to dir, of the files git tracks under dir, staged additions included.
+func (Repo) TrackedFiles(ctx context.Context, dir string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "git", "ls-files", "-z", "--cached")
+	cmd.Dir = dir
+	return nulList(cmd, "git ls-files --cached")
+}
+
 // IgnoredTree returns the ignored untracked paths under dir, relative to it; a wholly ignored directory ends in a slash.
 func (Repo) IgnoredTree(ctx context.Context, dir string) ([]string, error) {
 	cmd := exec.CommandContext(ctx, "git", "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
