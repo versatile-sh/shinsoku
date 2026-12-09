@@ -50,6 +50,7 @@ func initCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writ
 	if err != nil {
 		return err
 	}
+	data = withSchemaRef(f, data)
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
@@ -59,6 +60,18 @@ func initCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writ
 	}
 	fmt.Fprintln(stdout, "next: shinsoku run --dry, then shinsoku run")
 	return nil
+}
+
+const schemaBase = "https://raw.githubusercontent.com/versatile-sh/shinsoku/main/docs/"
+
+func schemaURL(file string) string { return schemaBase + file + ".schema.json" }
+
+func withSchemaRef(f port.ConfigFormat, data []byte) []byte {
+	url := schemaURL(f.File())
+	if formatName(f) == "json" {
+		return []byte(strings.Replace(string(data), "{\n", "{\n  \"$schema\": \""+url+"\",\n", 1))
+	}
+	return append([]byte("# yaml-language-server: $schema="+url+"\n"), data...)
 }
 
 func exists(path string) bool {

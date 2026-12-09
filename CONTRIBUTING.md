@@ -33,6 +33,7 @@ Dependencies point inward: adapters import `port`, `schema`, `core` and `golist`
 | `core/watchloop` | Which tasks a set of changed paths reaches. Pure: the reach rule is a callback |
 | `golist/` | `go list` JSON: package files, imports and the closure of a Go task. Standalone library |
 | `config/yamlfile`, `config/jsonfile` | `ConfigFormat`s: read, write and start `shinsoku.yml` and the `turbo.json`-shaped `shinsoku.json` into one model |
+| `config/schemadoc` | The JSON Schema documents of the two configuration files and of the JSON a command prints, built from the keys the loaders check |
 | `source/mise` | `StepSource` over `mise tasks info` |
 | `exec/local` | `Executor` on this machine: `sh -c`, process groups, rusage |
 | `report/text`, `report/json`, `report/graph` | `Reporter`s, the live start and end lines, and the task graph |

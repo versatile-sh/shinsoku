@@ -1,0 +1,213 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "shinsoku.yml: the gates of a project and the steps each one runs.",
+  "properties": {
+    "gates": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "One gate: an ordered set of steps run together.",
+        "properties": {
+          "always": {
+            "description": "Globs of files that reach every step's cache key and every --affected selection.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cache": {
+            "additionalProperties": false,
+            "description": "Turns the result cache on for the gate; leave it out to run without a cache.",
+            "properties": {
+              "agreements": {
+                "description": "Matching runs a step must show before its cached result is served instead of running it. At least 1.",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "ignore-env": {
+                "description": "Names of inherited variables that never reach a cache key.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "store": {
+                "description": "The cache store to use; leave it out for the local one.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "agreements"
+            ],
+            "type": "object"
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Variables every step of the gate gets; a step's own env wins.",
+            "type": "object"
+          },
+          "steps": {
+            "description": "The steps of the gate, run in parallel where their needs and locks allow.",
+            "items": {
+              "additionalProperties": false,
+              "description": "One step: a command or a list of commands run through sh -c, stopping at the first failure.",
+              "properties": {
+                "cache": {
+                  "description": "false means this step is never cached.",
+                  "type": "boolean"
+                },
+                "dir": {
+                  "description": "The directory the step runs in, relative to this file.",
+                  "type": "string"
+                },
+                "env": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "Variables for this step, over the gate's env.",
+                  "type": "object"
+                },
+                "go": {
+                  "additionalProperties": false,
+                  "description": "Marks the step as a Go task: its cache key follows the Go packages it covers.",
+                  "properties": {
+                    "flags": {
+                      "description": "One string of build flags passed to go list, for example -tags or -mod.",
+                      "type": "string"
+                    },
+                    "packages": {
+                      "description": "go list patterns the step covers; empty means ./...",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                "id": {
+                  "description": "The step's name; unique in the gate, without a #.",
+                  "type": "string"
+                },
+                "inputs": {
+                  "description": "Globs of the files the step reads, relative to the project; they key its cached result.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "interactive": {
+                  "description": "The step reads the terminal.",
+                  "type": "boolean"
+                },
+                "interruptible": {
+                  "description": "A persistent step that a change may restart.",
+                  "type": "boolean"
+                },
+                "isolate": {
+                  "description": "worktree runs the step in a fresh detached git worktree of HEAD.",
+                  "enum": [
+                    "worktree"
+                  ],
+                  "type": "string"
+                },
+                "locks": {
+                  "description": "Named resources: two steps that share a lock never run together.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "needs": {
+                  "description": "Ids of steps that must pass first; a step whose need failed is skipped.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "outputs": {
+                  "description": "Globs of the files the step writes, restored on a cache hit; an empty list says it writes none.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "persistent": {
+                  "description": "The step never ends, such as a dev server.",
+                  "type": "boolean"
+                },
+                "run": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "description": "A command, or a list of commands run in order.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ],
+                  "description": "A command, or a list of commands run in order."
+                },
+                "timeout": {
+                  "description": "How long the step may run before its process group is killed, for example 90s or 30m.",
+                  "type": "string"
+                },
+                "with": {
+                  "description": "Persistent steps started together with this one.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "id",
+                "run"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "tools": {
+            "description": "Commands whose output is part of every key, for example go version.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "steps"
+        ],
+        "type": "object"
+      },
+      "description": "The gates, by name. A command runs one gate: the only one, or the one named check, or the one --gate names.",
+      "type": "object"
+    },
+    "ui": {
+      "description": "What a run shows: stream prints start and end lines, tui is an interactive view. Default: tui on a terminal, stream elsewhere.",
+      "enum": [
+        "stream",
+        "tui"
+      ],
+      "type": "string"
+    },
+    "version": {
+      "description": "The file format version; this build reads 1.",
+      "enum": [
+        1
+      ]
+    }
+  },
+  "required": [
+    "version",
+    "gates"
+  ],
+  "title": "shinsoku.yml",
+  "type": "object"
+}
