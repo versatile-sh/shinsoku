@@ -109,7 +109,7 @@ func TestAStrictStepSeesOnlyBaseDeclaredAndPassedVariables(t *testing.T) {
 	if err := os.Remove(filepath.Join(p.dir, "seen.txt")); err != nil {
 		t.Fatal(err)
 	}
-	if r := cli(t, p.env, "run", "--force"); r.code != app.ExitOK {
+	if r := cli(t, p.env, "run", "--force", "--env-mode=loose"); r.code != app.ExitOK {
 		t.Fatalf("%d %s %s", r.code, r.stdout, r.stderr)
 	}
 	seen, _ = os.ReadFile(filepath.Join(p.dir, "seen.txt"))
@@ -213,5 +213,27 @@ func TestHomeReachesAStrictTaskWithoutEnteringItsKey(t *testing.T) {
 	}
 	if runtime.GOOS == "windows" && !strings.Contains(string(seen), "HOME=") {
 		t.Fatalf("a strict task did not get HOME:\n%s", seen)
+	}
+}
+
+func TestAJSONTaskIsStrictByDefaultAndAYAMLStepIsLoose(t *testing.T) {
+	p := envProjectWith(t, "UNDECLARED_ONE=1")
+	if r := cli(t, p.env, "run"); r.code != app.ExitOK {
+		t.Fatalf("%d %s %s", r.code, r.stdout, r.stderr)
+	}
+	seen, err := os.ReadFile(filepath.Join(p.dir, "seen.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(seen), "UNDECLARED_ONE") || !strings.Contains(string(seen), "PATH=") {
+		t.Errorf("a shinsoku.json task without --env-mode is not strict:\n%s", seen)
+	}
+	y := newCacheProject(t, "version: 1\ngates:\n  check:\n    steps:\n      - id: t\n        run: env | sort > seen.txt\n", nil)
+	y.setEnviron(append(slices.Clone(os.Environ()), "UNDECLARED_ONE=1"))
+	if r := cli(t, y.env, "run"); r.code != app.ExitOK {
+		t.Fatalf("%d %s %s", r.code, r.stdout, r.stderr)
+	}
+	if seen, err = os.ReadFile(filepath.Join(y.dir, "seen.txt")); err != nil || !strings.Contains(string(seen), "UNDECLARED_ONE=1") {
+		t.Errorf("a shinsoku.yml step is not loose: %v\n%s", err, seen)
 	}
 }
