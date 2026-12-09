@@ -10,6 +10,7 @@ import (
 
 	"github.com/versatile-sh/shinsoku/artifact"
 	"github.com/versatile-sh/shinsoku/cache/remote"
+	"github.com/versatile-sh/shinsoku/core/cache"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/schema"
 )
@@ -64,7 +65,54 @@ func (rc *resultCache) publish(id string, e port.CacheEntry) error {
 			return err
 		}
 	}
-	return rc.store.Put(e.Key, e)
+	if err := rc.store.Put(e.Key, e); err != nil {
+		return err
+	}
+	rc.keepComponents(id, e)
+	return nil
+}
+
+func (rc *resultCache) keepComponents(id string, e port.CacheEntry) {
+	pt := rc.parts[id]
+	if pt == nil {
+		return
+	}
+	in := rc.pre.ingr[pt.logical]
+	if pt.late != nil {
+		in = *pt.late
+	}
+	if in.Definition == "" {
+		return
+	}
+	c := cache.Summarize(in, goKeyFlags(rc.keyer.original(pt.logical)))
+	c.Gate, c.Step, c.Key, c.Run, c.Time = rc.spec.full.Name, pt.logical, e.Key, e.Run, e.Time
+	if err := rc.env.components().put(c); err != nil {
+		fmt.Fprintf(rc.live, "cache    %s  key components not kept: %v\n", id, err)
+	}
+}
+
+func (rc *resultCache) why(pt *part, in cache.Ingredients, def port.Step) {
+	if in.Definition == "" {
+		return
+	}
+	cur := cache.Summarize(in, goKeyFlags(def))
+	prev, note := previousOf(rc.env, rc.spec.full.Name, pt.logical, pt.key, againstLocal)
+	line := note
+	if prev != nil {
+		diffs := cur.Differences(*prev)
+		switch {
+		case prev.Key == pt.key:
+			line = "its entry is gone from the cache; nothing changed since run " + prev.Run
+		case len(diffs) == 0:
+			line = "the key differs and no stored component does"
+		default:
+			line = diffs[0].Line
+			if len(diffs) > 1 {
+				line += fmt.Sprintf(" (and %d more; shinsoku explain %s lists them)", len(diffs)-1, pt.logical)
+			}
+		}
+	}
+	fmt.Fprintf(rc.live, "why      %s  %s\n", pt.logical, line)
 }
 
 func (rc *resultCache) dropStaged() {

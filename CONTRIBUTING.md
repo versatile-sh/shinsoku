@@ -28,7 +28,7 @@ Dependencies point inward: adapters import `port`, `schema`, `core` and `golist`
 | `core/plan` | Validation, topological waves, task selection with or without dependencies, the gate `env` merge. Pure |
 | `core/sched` | The scheduler: jobs, needs, locks, fail-fast, cancellation. Pure: the runner and the clock are injected |
 | `core/affect` | Globs and the `always` list a change is matched against. Pure |
-| `core/cache` | The cache key from its ingredients, which steps may be cached and served, the check of a hit against a real run, and the cache streaks. Pure |
+| `core/cache` | The key components kept beside an entry and their differences (`Summarize`, `Differences`), the cache key from its ingredients, which steps may be cached and served, the check of a hit against a real run, and the cache streaks. Pure |
 | `core/graph` | The task graph and, for a Go task, the packages it covers. Pure |
 | `core/watchloop` | Which tasks a set of changed paths reaches. Pure: the reach rule is a callback |
 | `golist/` | `go list` JSON: package files, imports and the closure of a Go task. Standalone library |
