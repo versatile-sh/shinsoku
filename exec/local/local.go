@@ -148,3 +148,19 @@ func Output(ctx context.Context, environ []string, dir, name string, args ...str
 	out, err := cmd.Output()
 	return out, stderr.Bytes(), err
 }
+
+// Detached starts name with args in dir under environ, in a session of its own, with its output on out, and returns a
+// channel closed when it exits; cancelling ctx does not stop it.
+func Detached(ctx context.Context, environ []string, dir string, out *os.File, name string, args ...string) (<-chan struct{}, error) {
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), name, args...)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr, cmd.SysProcAttr = dir, environ, out, out, detachedAttr()
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	return exited, nil
+}
