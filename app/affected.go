@@ -29,8 +29,8 @@ func scmRef(env Env, name string) string {
 	return ""
 }
 
-func affectedPackages(ctx context.Context, w port.Workspace, always []string, env Env, changes filter.Changes) (map[string]string, []string, error) {
-	a, err := affectedIn(ctx, w, always, env, changes, false)
+func affectedPackages(ctx context.Context, w port.Workspace, always []string, env Env, changes filter.Changes, future port.FutureFlags) (map[string]string, []string, error) {
+	a, err := affectedIn(ctx, w, always, env, changes, false, future)
 	return a.why, a.notes, err
 }
 
@@ -41,13 +41,19 @@ type affectedSet struct {
 	base    string
 	head    string
 	shallow bool
+	files   []string
+	locked  map[string]string
 }
 
-func affectedIn(ctx context.Context, w port.Workspace, always []string, env Env, changes filter.Changes, withReasons bool) (affectedSet, error) {
+func affectedIn(ctx context.Context, w port.Workspace, always []string, env Env, changes filter.Changes, withReasons bool, future port.FutureFlags) (affectedSet, error) {
 	base, head := scmRef(env, "BASE"), scmRef(env, "HEAD")
 	defaulted := base == ""
+	fallback := fallbackBase
 	if defaulted {
 		base = defaultBase
+		if ref, ok := env.lookup("GITHUB_BASE_REF"); ok && ref != "" && future.GithubActionsRemoteBaseRefFallback {
+			base, fallback = ref, "origin/"+ref
+		}
 	}
 	var files []string
 	var notes []string
@@ -61,7 +67,7 @@ func affectedIn(ctx context.Context, w port.Workspace, always []string, env Env,
 	}
 	err := read(base)
 	if err != nil && defaulted && !errors.Is(err, port.ErrShallow) {
-		err = read(fallbackBase)
+		err = read(fallback)
 	}
 	switch {
 	case errors.Is(err, port.ErrShallow):
@@ -85,6 +91,7 @@ func affectedIn(ctx context.Context, w port.Workspace, always []string, env Env,
 	if err != nil {
 		return affectedSet{}, err
 	}
+	out.files, out.locked = files, locked
 	sel, _, err := filter.Select(w, always, []filter.Selector{{Dependents: true, Range: &filter.Range{From: from, To: head}}},
 		func(filter.Range) ([]string, error) { return files, nil },
 		func(filter.Range, []string) (map[string]string, error) { return locked, nil })
