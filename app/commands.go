@@ -20,6 +20,7 @@ import (
 	"github.com/versatile-sh/shinsoku/schema"
 	"github.com/versatile-sh/shinsoku/store/fs"
 	"github.com/versatile-sh/shinsoku/tui/term"
+	"github.com/versatile-sh/shinsoku/workspace"
 )
 
 const defaultGate = "check"
@@ -89,18 +90,37 @@ func expandWorkspace(env Env, cfg port.Config, file string, data []byte) (port.C
 		}
 		return cfg, nil
 	}
+	if env.SinglePackage {
+		return expandSingle(env, cfg, file, script)
+	}
 	w, ok, err := env.Registry.Workspace.Workspace(env.Dir)
 	if err != nil {
 		return port.Config{}, err
 	}
 	if !ok {
-		return port.Config{}, fmt.Errorf("%s: task %q has no command, so it runs the package.json script %q of each workspace package, and %s holds no JS workspace (fix: give the task a command)", file, script, script, env.Dir)
+		return expandSingle(env, cfg, file, script)
 	}
 	if w, err = packageFiles(env, w, file, data, &cfg); err != nil {
 		return port.Config{}, err
 	}
 	for i, g := range cfg.Gates {
 		if cfg.Gates[i], err = plan.Expand(g, w); err != nil {
+			return port.Config{}, fmt.Errorf("%s: %w", file, err)
+		}
+	}
+	return cfg, nil
+}
+
+func expandSingle(env Env, cfg port.Config, file, script string) (port.Config, error) {
+	manager, scripts, ok, err := workspace.Single(env.Dir)
+	if err != nil {
+		return port.Config{}, err
+	}
+	if !ok {
+		return port.Config{}, fmt.Errorf("%s: task %q has no command, so it runs the package.json script %q, and %s holds no package.json (fix: give the task a command)", file, script, script, env.Dir)
+	}
+	for i, g := range cfg.Gates {
+		if cfg.Gates[i], err = plan.ExpandSingle(g, manager, scripts); err != nil {
 			return port.Config{}, fmt.Errorf("%s: %w", file, err)
 		}
 	}

@@ -31,18 +31,19 @@ const (
 	ExitUsage = 2
 )
 
-// Env is everything shinsoku reads from the process; tests build their own. Temp and Cache hold per-step temporary
-// directories and kept worktrees, empty for the system ones; Terminal is what --ui=tui takes over, nil when none.
+// Env is everything shinsoku reads from the process; tests build their own. Temp and Cache: step scratch, empty for the
+// system ones; Terminal: what --ui=tui takes over, or nil; SinglePackage: run --single-package, read as one package.
 type Env struct {
-	Now      port.Clock
-	Dir      string
-	Environ  []string
-	CPUs     int
-	Registry Registry
-	Temp     string
-	Cache    string
-	Terminal *os.File
-	Session  *daemon.Session
+	Now           port.Clock
+	Dir           string
+	Environ       []string
+	CPUs          int
+	Registry      Registry
+	Temp          string
+	Cache         string
+	Terminal      *os.File
+	Session       *daemon.Session
+	SinglePackage bool
 }
 
 func (env Env) temp() string {
