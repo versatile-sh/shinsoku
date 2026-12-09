@@ -347,8 +347,12 @@ func (c *collector) inputs(o Options) error {
 			return err
 		}
 	}
+	skip := make(map[string]bool, len(ignored))
+	for _, p := range ignored {
+		skip[p] = true
+	}
 	for _, p := range found {
-		if !slices.Contains(ignored, p) {
+		if !skip[p] {
 			c.files[p] = true
 		}
 	}
@@ -364,12 +368,66 @@ func write(src *os.Root, out string, files []string) error {
 		return err
 	}
 	defer dst.Close()
+	_, err = copyFiles(src, dst, files)
+	return err
+}
+
+func copyFiles(src, dst *os.Root, files []string) (int, error) {
+	var cur *dirPair
+	defer func() { cur.close() }()
+	opened := 0
 	for _, f := range files {
-		if err := copyFile(src, dst, filepath.FromSlash(f)); err != nil {
-			return err
+		dir, base := path.Split(f)
+		dir = strings.TrimSuffix(dir, "/")
+		if cur == nil || cur.dir != dir {
+			cur.close()
+			cur = nil
+			p, err := openPair(src, dst, dir)
+			if err != nil {
+				return opened, err
+			}
+			cur = p
+			opened++
+		}
+		if err := copyFile(cur.src, cur.dst, base); err != nil {
+			return opened, fmt.Errorf("copy %s: %w", f, err)
 		}
 	}
-	return nil
+	return opened, nil
+}
+
+type dirPair struct {
+	dir      string
+	src, dst *os.Root
+	owned    bool
+}
+
+func openPair(src, dst *os.Root, dir string) (*dirPair, error) {
+	if dir == "" {
+		return &dirPair{src: src, dst: dst}, nil
+	}
+	name := filepath.FromSlash(dir)
+	if err := dst.MkdirAll(name, 0o755); err != nil {
+		return nil, err
+	}
+	s, err := src.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	d, err := dst.OpenRoot(name)
+	if err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	return &dirPair{dir: dir, src: s, dst: d, owned: true}, nil
+}
+
+func (p *dirPair) close() {
+	if p == nil || !p.owned {
+		return
+	}
+	_ = p.src.Close()
+	_ = p.dst.Close()
 }
 
 func copyFile(src, dst *os.Root, rel string) error {
@@ -380,9 +438,6 @@ func copyFile(src, dst *os.Root, rel string) error {
 	defer in.Close()
 	info, err := in.Stat()
 	if err != nil {
-		return err
-	}
-	if err := dst.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
 		return err
 	}
 	w, err := dst.OpenFile(rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())

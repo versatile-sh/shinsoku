@@ -224,8 +224,12 @@ func jsFiles(fsys iofs.FS, o JSOptions, w port.Workspace, keep []string, pruned 
 		if err != nil {
 			return nil, nil, err
 		}
+		skip := make(map[string]bool, len(ignored))
+		for _, rel := range ignored {
+			skip[rel] = true
+		}
 		found = slices.DeleteFunc(found, func(rel string) bool {
-			return slices.Contains(ignored, rel) && path.Base(rel) != "package.json"
+			return skip[rel] && path.Base(rel) != "package.json"
 		})
 	}
 	full := map[string][]byte{}
@@ -331,13 +335,19 @@ func emit(src *os.Root, out string, files map[string][]byte) error {
 		return err
 	}
 	defer dst.Close()
+	var copies []string
+	for _, rel := range slices.Sorted(maps.Keys(files)) {
+		if files[rel] == nil {
+			copies = append(copies, rel)
+		}
+	}
+	if _, err := copyFiles(src, dst, copies); err != nil {
+		return err
+	}
 	for _, rel := range slices.Sorted(maps.Keys(files)) {
 		name := filepath.FromSlash(rel)
 		data := files[rel]
 		if data == nil {
-			if err := copyFile(src, dst, name); err != nil {
-				return err
-			}
 			continue
 		}
 		if err := dst.MkdirAll(filepath.Dir(name), 0o755); err != nil {
