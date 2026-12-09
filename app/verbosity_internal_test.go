@@ -16,6 +16,9 @@ func TestVerbosityFlagsAreTakenAnywhereBeforeTheDoubleDash(t *testing.T) {
 		{[]string{"run", "-vvv", "--verbosity=1"}, []string{"run"}, 3},
 		{[]string{"run", "--verbosity", "2", "t"}, []string{"run", "t"}, 2},
 		{[]string{"run", "t", "--", "-v", "--verbosity=3"}, []string{"run", "t", "--", "-v", "--verbosity=3"}, 0},
+		{[]string{"run", "--filter", "-v", "t"}, []string{"run", "--filter", "-v", "t"}, 0},
+		{[]string{"run", "--cache-dir", "-v", "-vv"}, []string{"run", "--cache-dir", "-v"}, 2},
+		{[]string{"run", "-F", "-v"}, []string{"run", "-F", "-v"}, 0},
 	}
 	for _, c := range cases {
 		rest, level, err := verbosityOf(c.args)
