@@ -22,7 +22,7 @@ func TestTheRemoteCacheKeysReachTheClientBelowFlagsAndVariables(t *testing.T) {
 		t.Fatalf("client %+v", c)
 	}
 	rc.TeamID = "team_1"
-	o = runOptions{sources: cache.Sources{Remote: cache.Access{Read: true}}, api: "https://flag.test", remoteWait: time.Second, explicit: map[string]bool{"preflight": true}, env: envRest{uploadWait: 2 * time.Second}}
+	o = runOptions{sources: cache.Sources{Remote: cache.Access{Read: true}}, api: "https://flag.test", remoteWait: time.Second, given: remoteGiven{preflight: true}, env: envRest{uploadWait: 2 * time.Second}}
 	env.Environ = append(env.Environ, "TURBO_TEAM=env")
 	c = o.withRemote(env, rc, &strings.Builder{}).remote
 	if c.API != "https://flag.test" || c.Team != "env" || c.Preflight || c.Timeout != time.Second || c.UploadTimeout != 2*time.Second {
@@ -47,7 +47,7 @@ func TestRemoteCacheEnabledFalseTurnsTheLinkedRemoteOffUnlessCacheAsks(t *testin
 	if c := linked.withRemote(env, off, &strings.Builder{}).remote; c != nil {
 		t.Fatalf("enabled false keeps the remote: %+v", c)
 	}
-	asked := runOptions{sources: cache.Sources{Remote: cache.Access{Read: true}}, explicit: map[string]bool{"cache": true}}
+	asked := runOptions{sources: cache.Sources{Remote: cache.Access{Read: true}}, given: remoteGiven{cache: true}}
 	if c := asked.withRemote(env, off, &strings.Builder{}).remote; c == nil {
 		t.Fatal("--cache naming remote wins over enabled false")
 	}

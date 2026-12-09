@@ -69,8 +69,14 @@ type runOptions struct {
 	single     bool
 	preflight  bool
 	uiFromEnv  bool
-	explicit   map[string]bool
+	given      remoteGiven
 	env        envRest
+}
+
+type remoteGiven struct {
+	cache     bool
+	preflight bool
+	signature bool
 }
 
 const (
@@ -157,7 +163,8 @@ func parseRunEnv(args []string, cpus int, lookup lookupFunc) (runOptions, error)
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
-	o.uiFromEnv, o.summarize, o.explicit = fromEnv["ui"], o.summarize || o.env.summarize, set
+	o.uiFromEnv, o.summarize = fromEnv["ui"], o.summarize || o.env.summarize
+	o.given = remoteGiven{cache: set["cache"] || set["remote-only"], preflight: set["preflight"], signature: set["signature"]}
 	o.tasks, o.passArgs = tasks, rest
 	o.logsFlag, o.jobsFlag, o.noInfer = set["output-logs"], set["concurrency"] || set["jobs"], !infer
 	if o.profile && o.anon {

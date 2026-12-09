@@ -33,7 +33,7 @@ func (o runOptions) withRemote(env Env, rc *port.RemoteCache, stderr io.Writer) 
 	if err != nil {
 		fmt.Fprintf(stderr, "shinsoku: %v, so the repository link is ignored\n", err)
 	}
-	if !o.explicit["cache"] && !o.explicit["remote-only"] {
+	if !o.given.cache {
 		switch {
 		case rc.Enabled != nil && !*rc.Enabled:
 			o.sources.Remote = cache.Access{}
@@ -54,7 +54,7 @@ func (o runOptions) withRemote(env Env, rc *port.RemoteCache, stderr io.Writer) 
 		return off("no remote cache is configured (fix: set --api or SHINSOKU_API, or shinsoku link)")
 	}
 	c := &remote.Client{API: api, Token: o.token, Timeout: cmp.Or(o.remoteWait, rc.Timeout), UploadTimeout: cmp.Or(o.env.uploadWait, rc.UploadTimeout), Preflight: o.preflight}
-	if !o.explicit["preflight"] && rc.Preflight != nil {
+	if !o.given.preflight && rc.Preflight != nil {
 		c.Preflight = *rc.Preflight
 	}
 	c.Team = cmp.Or(o.team, env.first("SHINSOKU_TEAM", "TURBO_TEAM", "TURBO_TEAMID"), link.Team, rc.TeamID, rc.TeamSlug)
@@ -66,7 +66,7 @@ func (o runOptions) withRemote(env Env, rc *port.RemoteCache, stderr io.Writer) 
 			fmt.Fprintf(stderr, "shinsoku: %v, so the stored token is not used\n", err)
 		}
 	}
-	signature := o.signature || (!o.explicit["signature"] && rc.Signature != nil && *rc.Signature)
+	signature := o.signature || (!o.given.signature && rc.Signature != nil && *rc.Signature)
 	if signature {
 		key := env.first("SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY", "TURBO_REMOTE_CACHE_SIGNATURE_KEY")
 		if key == "" {
