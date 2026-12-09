@@ -149,6 +149,7 @@ func TestWithArgsQuotesAndPutsDashDashOnlyBeforeAnNpmScript(t *testing.T) {
 		{port.Step{Package: "web", Run: []string{"npm run build"}}, []string{"npm run build -- --watch 'a b' 'x=1'"}},
 		{port.Step{Package: "web", Run: []string{"pnpm run build"}}, []string{"pnpm run build --watch 'a b' 'x=1'"}},
 		{port.Step{Run: []string{"npm run build", "go test ./..."}}, []string{"npm run build --watch 'a b' 'x=1'", "go test ./... --watch 'a b' 'x=1'"}},
+		{port.Step{ID: "build", Run: []string{"npm run build"}}, []string{"npm run build -- --watch 'a b' 'x=1'"}},
 	}
 	for _, tc := range cases {
 		before := slices.Clone(tc.step.Run)
@@ -242,5 +243,35 @@ func TestDependencyOutputsOfCommandTasksUseRootGlobs(t *testing.T) {
 	}
 	if g.Steps[1].Deferred[0].Outputs != nil {
 		t.Fatal("DependencyOutputs changed the gate it was given")
+	}
+}
+
+func TestExpandSingleNamesTasksWithoutAPackageAndRunsTheRootScripts(t *testing.T) {
+	g := port.Gate{Name: "check", Steps: []port.Step{
+		{ID: "build", Script: true, Needs: []string{"^build", "lint", "gen"}, Inputs: []string{"src/**"}, Outputs: []string{"dist/**"}, OutputsSet: true},
+		{ID: "lint", Script: true},
+		{ID: "gen", Script: true, Needs: []string{"lint"}},
+		{ID: "fmt", Run: []string{"gofmt -l ."}, Needs: []string{"build"}},
+	}}
+	out, err := plan.ExpandSingle(g, "pnpm", map[string]string{"build": "b", "lint": "l"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]port.Step{}
+	for _, s := range out.Steps {
+		byID[s.ID] = s
+	}
+	b, ok := byID["build"]
+	if !ok || len(out.Steps) != 3 || b.Package != "" || b.Dir != "." || !slices.Equal(b.Run, []string{"pnpm run build"}) || !slices.Equal(b.Needs, []string{"lint"}) {
+		t.Fatalf("steps %+v", out.Steps)
+	}
+	if !slices.Equal(b.Inputs, []string{"src/**"}) || !slices.Equal(b.Outputs, []string{"dist/**"}) {
+		t.Fatalf("build inputs %q outputs %q", b.Inputs, b.Outputs)
+	}
+	if !slices.Equal(byID["fmt"].Needs, []string{"build"}) || !slices.Equal(out.Tasks["build"], []string{"build"}) {
+		t.Fatalf("fmt %+v tasks %v", byID["fmt"], out.Tasks)
+	}
+	if _, err := plan.ExpandSingle(port.Gate{Name: "check", Steps: []port.Step{{ID: "build", Script: true, Needs: []string{"web#build"}}}}, "npm", map[string]string{"build": "b"}); err == nil || !strings.Contains(err.Error(), "name the task without package#") {
+		t.Fatalf("package task: %v", err)
 	}
 }

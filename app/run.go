@@ -66,6 +66,7 @@ type runOptions struct {
 	profName   string
 	logOrder   string
 	logPrefix  string
+	single     bool
 	preflight  bool
 	uiFromEnv  bool
 	env        envRest
@@ -138,6 +139,7 @@ func parseRunEnv(args []string, cpus int, lookup lookupFunc) (runOptions, error)
 	fs.Var(graphValue{on: &o.anon, file: &anonName}, "anon-profile", "")
 	fs.StringVar(&o.logOrder, "log-order", "", "")
 	fs.StringVar(&o.logPrefix, "log-prefix", prefixAuto, "")
+	fs.BoolVar(&o.single, "single-package", false, "")
 	fs.BoolVar(&o.preflight, "preflight", false, "")
 	tasks, rest, err := parseArgsRest(runCommand, fs, args)
 	cli := map[string]bool{}
@@ -242,6 +244,8 @@ func (o runOptions) check() error {
 		return badUsage("--graph prints the task graph and --dry the plan: use one of them")
 	case o.only && len(o.tasks) == 0:
 		return badUsage("--only runs the tasks named without the tasks they need: name at least one task")
+	case o.single && (len(o.filters) > 0 || o.affected):
+		return badUsage("--single-package reads the repository as one package, so --filter and --affected have no packages to choose (fix: drop one of them)")
 	case len(o.passArgs) > 0 && len(o.tasks) == 0:
 		return badUsage("the arguments after -- go to the tasks named on the command line: name at least one task")
 	}
@@ -277,6 +281,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	if env, err = env.at(o.cwd); err != nil {
 		return err
 	}
+	env.SinglePackage = o.single
 	order, err := env.logOrder(o.logOrder)
 	if err != nil {
 		return err

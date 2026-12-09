@@ -56,6 +56,7 @@ var runCommand = command{
 		{[]string{"framework-inference"}, "[=false]", "in strict env mode, declare the public variable prefixes of a task's framework (default true)"},
 		cacheDirRunOption,
 		{[]string{"concurrency", "jobs"}, "<n|N%>", "tasks running at once (default half the CPUs, or concurrency in the configuration); 1 runs one at a time\n(or TURBO_CONCURRENCY, which wins over the configuration)"},
+		{[]string{"single-package"}, "", "read the repository as one package: a task without command runs the root package.json script of its\nname and is named without a package, even when package.json names workspaces (a project with a package.json and\nno workspaces is read this way without the flag)"},
 		{[]string{"parallel"}, "", "deprecated: run the tasks selected at once, ignoring their needs and --concurrency"},
 		{[]string{"daemon", "no-daemon"}, "", "deprecated and ignored"},
 		{[]string{"continue"}, "[=false]", "keep going after a failure, skipping only the tasks that need it (default true);\n--continue=false stops everything at the first failure"},

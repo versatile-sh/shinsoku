@@ -132,10 +132,10 @@ func TestLsPackagesListsTheWorkspace(t *testing.T) {
 	}
 }
 
-func TestATaskWithoutCommandNeedsAWorkspace(t *testing.T) {
+func TestATaskWithoutCommandNeedsAPackageJSON(t *testing.T) {
 	dir, extra := jsProject(t, map[string]string{"shinsoku.json": `{"tasks":{"build":{}}}`})
 	r := cli(t, newEnv(t, dir, extra...), "run")
-	if r.code != 2 || !strings.Contains(r.stderr, "holds no JS workspace") || !strings.Contains(r.stderr, "fix: give the task a command") {
+	if r.code != 2 || !strings.Contains(r.stderr, "holds no package.json") || !strings.Contains(r.stderr, "fix: give the task a command") {
 		t.Errorf("exit %d %s", r.code, r.stderr)
 	}
 }
