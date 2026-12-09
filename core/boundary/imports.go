@@ -155,7 +155,7 @@ func (lx *lexer) next() (token, bool) {
 			for end < len(lx.src) && lx.src[end] != '\n' {
 				end++
 			}
-			lx.comment(lx.src[lx.at:end], lx.line)
+			lx.comment(lx.src[lx.at:end])
 			lx.at = end
 		case c == '/' && lx.peek(1) == '*':
 			lx.blockComment()
@@ -199,17 +199,14 @@ func (lx *lexer) peek(n int) byte {
 	return 0
 }
 
-func (lx *lexer) comment(text []byte, line int) {
-	if lx.prev.kind != 0 && lx.prev.line == line {
-		return
-	}
+func (lx *lexer) comment(text []byte) {
 	if strings.Contains(string(text), IgnoreMarker) {
 		lx.ignored = lx.line
 	}
 }
 
 func (lx *lexer) blockComment() {
-	start, line := lx.at, lx.line
+	start := lx.at
 	lx.at += 2
 	for lx.at < len(lx.src) && !(lx.src[lx.at] == '*' && lx.peek(1) == '/') {
 		if lx.src[lx.at] == '\n' {
@@ -218,7 +215,7 @@ func (lx *lexer) blockComment() {
 		lx.at++
 	}
 	lx.at = min(lx.at+2, len(lx.src))
-	lx.comment(lx.src[start:lx.at], line)
+	lx.comment(lx.src[start:lx.at])
 }
 
 func (lx *lexer) quoted(q byte) token {

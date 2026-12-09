@@ -113,11 +113,11 @@ func TestScanCountsLinesAndCommentsTheWayTurborepoDoes(t *testing.T) {
 	src := "const a = `one \\\ntwo`;\n" +
 		"import { k } from \"kept\";\n" +
 		"call(); // @boundaries-ignore trails a statement\n" +
-		"import { r } from \"reported\";\n" +
+		"import { r } from \"silenced\";\n" +
 		"const b = `${ /* } */ 1 } ${ /}/.test(s) } ${ x // }\n}`;\n" +
 		"import { e } from \"after-expression\";\n"
 	got := boundary.Scan([]byte(src))
-	want := []boundary.Import{{Spec: "kept", Line: 3}, {Spec: "reported", Line: 5}, {Spec: "after-expression", Line: 8}}
+	want := []boundary.Import{{Spec: "kept", Line: 3}, {Spec: "silenced", Line: 5, Ignored: true}, {Spec: "after-expression", Line: 8}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("scan\n got %+v\nwant %+v", got, want)
 	}
