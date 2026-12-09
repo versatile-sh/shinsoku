@@ -12,6 +12,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Added
 
+- CI (`portability` label or a full run): one fixture is keyed by shinsoku (with `cache.ignore-env` set to `["*"]`) and by Turborepo `2.11.14` on Linux, macOS and Windows, and each tool must give the same keys on the three systems; on macOS, the peak memory of a task must agree with `/usr/bin/time -l` within 10%.
 - `watch --filter` (`-F`): package selectors and the task selectors `tag:<label>` and `<package>#<task>`, with every modifier, choose the tasks watch runs and reruns; a filter that keeps no task exits 2 with the fix.
 - `shinsoku info [--json]` prints the version, the executable, the daemon state, the package manager, the platform and the environment; `shinsoku bin` prints the executable path; `shinsoku docs [words]` prints the README address or a search address, without opening a browser. `daemon start`, `restart`, `clean` (stop, then remove the socket, lock, log and replay records) and `logs [--path]`; `daemon start` runs the daemon in the background with a log next to its socket. The root key `agentGuidance: true` makes `run` keep shinsoku's own block of `AGENTS.md`, leaving the rest of the file as it is. `turbo scan` and `turbo telemetry` are not implemented.
 - `--continue=always` runs a task even when a task it needs failed or timed out, as Turborepo does; `--continue` alone keeps its meaning (skip only the dependents of a failure).
