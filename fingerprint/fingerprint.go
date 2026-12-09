@@ -63,6 +63,8 @@ type Memo struct {
 	folders map[string]iofs.FileInfo
 	reals   map[string]string
 	files   map[fileKey]cache.File
+	lstats  map[string]lstatted
+	statted int
 }
 
 type fileKey struct {
@@ -72,7 +74,40 @@ type fileKey struct {
 
 // NewMemo returns an empty Memo whose reads all start at start, backed by the digests of earlier runs in disk (nil for none).
 func NewMemo(start time.Time, disk *Digests) *Memo {
-	return &Memo{start: start, disk: disk, walks: map[string][]string{}, digests: map[string]string{}, read: map[string]bool{}, absent: map[string]bool{}, lists: map[string]map[string]iofs.FileMode{}, folders: map[string]iofs.FileInfo{}, reals: map[string]string{}, files: map[fileKey]cache.File{}}
+	return &Memo{start: start, disk: disk, walks: map[string][]string{}, digests: map[string]string{}, read: map[string]bool{}, absent: map[string]bool{}, lists: map[string]map[string]iofs.FileMode{}, folders: map[string]iofs.FileInfo{}, reals: map[string]string{}, files: map[fileKey]cache.File{}, lstats: map[string]lstatted{}}
+}
+
+type lstatted struct {
+	info iofs.FileInfo
+	err  error
+}
+
+func (m *Memo) lstat(abs string) (iofs.FileInfo, error) {
+	if m == nil {
+		return os.Lstat(abs)
+	}
+	m.mu.Lock()
+	e, ok := m.lstats[abs]
+	m.mu.Unlock()
+	if ok {
+		return e.info, e.err
+	}
+	info, err := os.Lstat(abs)
+	m.mu.Lock()
+	m.lstats[abs] = lstatted{info, err}
+	m.statted++
+	m.mu.Unlock()
+	return info, err
+}
+
+// Statted is how many paths lstat has read from disk, each once.
+func (m *Memo) Statted() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.statted
 }
 
 func (m *Memo) note(abs string) {
@@ -339,7 +374,7 @@ func (t Tree) Paths(rels []string) ([]cache.File, error) {
 			continue
 		}
 		abs := filepath.Join(t.Root, filepath.FromSlash(rel))
-		info, err := os.Lstat(abs)
+		info, err := t.Memo.lstat(abs)
 		if errors.Is(err, iofs.ErrNotExist) {
 			continue
 		}
@@ -434,7 +469,7 @@ func (t Tree) file(rel string) (cache.File, error) {
 func (t Tree) readFile(rel string) (cache.File, error) {
 	abs := filepath.Join(t.Root, filepath.FromSlash(rel))
 	t.Memo.note(abs)
-	info, err := os.Lstat(abs)
+	info, err := t.Memo.lstat(abs)
 	if err != nil {
 		return cache.File{}, fmt.Errorf("%w: %w", ErrUnhashable, err)
 	}
