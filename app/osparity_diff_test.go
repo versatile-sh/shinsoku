@@ -23,7 +23,7 @@ var parityFixture = map[string]string{
 	"package.json":                `{"name":"root","private":true,"packageManager":"npm@10.9.0","workspaces":["packages/*","apps/*"]}`,
 	"package-lock.json":           `{"name":"root","lockfileVersion":3,"requires":true,"packages":{}}`,
 	"turbo.json":                  `{"tasks":{"build":{"dependsOn":["^build"],"outputs":["dist/**"]},"lint":{"inputs":["src/**"]}}}`,
-	"shinsoku.json":               `{"envMode":"strict","cache":{"agreements":1},"tasks":{"build":{"dependsOn":["^build"],"outputs":["dist/**"]},"lint":{"inputs":["src/**"]}}}`,
+	"shinsoku.json":               `{"cache":{"agreements":1,"ignore-env":["*"]},"tasks":{"build":{"dependsOn":["^build"],"outputs":["dist/**"]},"lint":{"inputs":["src/**"]}}}`,
 	"packages/ui/package.json":    `{"name":"ui","version":"1.0.0","scripts":{"build":"node build.js","lint":"node lint.js"}}`,
 	"packages/ui/src/index.ts":    "export const ui = 1\n",
 	"packages/ui/src/deep/a.ts":   "export const a = \"a\"\n",
