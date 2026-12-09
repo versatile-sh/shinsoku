@@ -6,17 +6,17 @@ import (
 	"testing"
 )
 
-func TestSortedInputsAreKeyedWithoutACopy(t *testing.T) {
+func TestKeyHashesSortedInputsWithoutACopy(t *testing.T) {
 	files := make([]File, 300)
 	for i := range files {
 		files[i] = File{Path: fmt.Sprintf("src/f%04d.go", i), Digest: "d"}
 	}
 	names := []string{"a", "b", "c"}
-	if got := sortedFiles(files); &got[0] != &files[0] {
-		t.Fatal("sorted files were copied")
+	if got := canonical(Ingredients{Inputs: files, Always: files[:5]}); &got.Inputs[0] != &files[0] || &got.Always[0] != &files[0] {
+		t.Fatal("Key hashes a copy of sorted files")
 	}
-	if got := sortedStrings(names); &got[0] != &names[0] {
-		t.Fatal("sorted strings were copied")
+	if got := canonical(Ingredients{Inherited: names, Modules: names, Units: names}); &got.Inherited[0] != &names[0] || &got.Modules[0] != &names[0] || &got.Units[0] != &names[0] {
+		t.Fatal("Key hashes a copy of sorted strings")
 	}
 	if n := testing.AllocsPerRun(50, func() {
 		_ = sortedFiles(files)
