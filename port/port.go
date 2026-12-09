@@ -148,12 +148,14 @@ type StepSource interface {
 }
 
 // Invocation is one step to execute, with the absolute paths it runs in and writes to; Stdin is the terminal an interactive step reads, nil for none.
+// Env is set over the step's own variables and never reaches its key.
 type Invocation struct {
 	Step   Step
 	Dir    string
 	Log    string
 	TmpDir string
 	Stdin  *os.File
+	Env    map[string]string
 }
 
 // Outcome is how one execution ended and what the kernel accounted for it.

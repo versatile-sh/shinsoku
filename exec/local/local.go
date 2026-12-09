@@ -110,6 +110,9 @@ func (e Executor) env(inv port.Invocation) []string {
 	for k, v := range inv.Step.Env {
 		env = setEnv(env, k, v)
 	}
+	for k, v := range inv.Env {
+		env = setEnv(env, k, v)
+	}
 	return env
 }
 

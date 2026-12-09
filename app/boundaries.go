@@ -119,7 +119,7 @@ func rootRules(env Env) (boundary.Rules, error) {
 		if !strings.HasSuffix(f.File(), ".json") && !strings.HasSuffix(f.File(), ".jsonc") {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(env.Dir, f.File()))
+		data, err := os.ReadFile(env.file(f.File()))
 		if errors.Is(err, iofs.ErrNotExist) {
 			continue
 		}

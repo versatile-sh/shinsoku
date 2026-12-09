@@ -75,7 +75,7 @@ func pruneCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 		}
 		return pruneJS(prune.JSOptions{
 			Root: env.Dir, Out: filepath.Clean(dir), Targets: targets, ConfigFiles: formatFiles(env), Ignored: ignored,
-			Docker: *docker, Production: *production,
+			Docker: *docker, Production: *production, Workspace: env.workspaceFiles(),
 		}, *out, stdout)
 	}
 	if *production {

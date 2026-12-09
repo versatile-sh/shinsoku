@@ -2,6 +2,7 @@ package remote
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -32,25 +33,44 @@ const (
 	signContext   = "artifact-signature:v2"
 )
 
-// Client talks to a remote cache at API. A Team starting with team_ is sent as teamId, any other as slug; a non-empty SignKey
-// signs what is sent and requires a valid tag on what is read.
+// Client talks to a remote cache at API; Team team_... is sent as teamId, any other as slug; SignKey signs and verifies artifacts.
+// UploadTimeout bounds Put (Timeout when zero); Preflight asks OPTIONS first, goes to its Location and follows redirects.
 type Client struct {
-	API     string
-	Token   string
-	Team    string
-	SignKey []byte
-	Timeout time.Duration
-	HTTP    *http.Client
+	API           string
+	Token         string
+	Team          string
+	SignKey       []byte
+	Timeout       time.Duration
+	UploadTimeout time.Duration
+	Preflight     bool
+	HTTP          *http.Client
 }
+
+const maxRedirects = 10
 
 func (c *Client) http() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
 	}
-	return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if !c.Preflight {
+		return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	}
+	return &http.Client{CheckRedirect: func(r *http.Request, via []*http.Request) error {
+		if len(via) >= maxRedirects {
+			return fmt.Errorf("the remote cache redirected more than %d times", maxRedirects)
+		}
+		if r.Header.Get("Authorization") != "" && insecure(r.URL) {
+			return fmt.Errorf("the remote cache redirected to %s, plain http to a host that is not loopback, so the token is not sent", r.URL.Redacted())
+		}
+		return nil
+	}}
 }
 
-func (c *Client) request(ctx context.Context, method, hash string, body []byte) (*http.Request, context.CancelFunc, error) {
+func insecure(u *url.URL) bool {
+	return u.Scheme == "http" && !LoopbackHost(u.Hostname())
+}
+
+func (c *Client) request(ctx context.Context, method, hash string, body []byte, timeout time.Duration) (*http.Request, context.CancelFunc, error) {
 	u, err := url.Parse(strings.TrimRight(c.API, "/") + pathArtifacts + url.PathEscape(hash))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, nil, fmt.Errorf("the remote cache address %q is not an http or https URL", c.API)
@@ -66,11 +86,17 @@ func (c *Client) request(ctx context.Context, method, hash string, body []byte) 
 		q.Set("slug", c.Team)
 	}
 	u.RawQuery = q.Encode()
-	timeout := c.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
+	auth := c.Token != ""
+	if c.Preflight {
+		if u, auth, err = c.preflight(ctx, method, u); err != nil {
+			cancel()
+			return nil, nil, err
+		}
+	}
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -80,11 +106,55 @@ func (c *Client) request(ctx context.Context, method, hash string, body []byte) 
 		cancel()
 		return nil, nil, err
 	}
-	if c.Token != "" {
+	if auth {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
 	req.Header.Set("User-Agent", "shinsoku")
 	return req, cancel, nil
+}
+
+const preflightHeaders = "Authorization, Content-Type, User-Agent, " + headerTag + ", " + headerTime
+
+func (c *Client) preflight(ctx context.Context, method string, u *url.URL) (*url.URL, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodOptions, u.String(), nil)
+	if err != nil {
+		return nil, false, err
+	}
+	req.Header.Set("Access-Control-Request-Method", method)
+	req.Header.Set("Access-Control-Request-Headers", preflightHeaders)
+	req.Header.Set("User-Agent", "shinsoku")
+	resp, err := c.http().Do(req)
+	if err != nil {
+		return nil, false, fmt.Errorf("preflight: %w", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+	if err := status(resp); err != nil {
+		return nil, false, fmt.Errorf("preflight: %w", err)
+	}
+	next := u
+	if loc := resp.Header.Get("Location"); loc != "" {
+		if next, err = u.Parse(loc); err != nil || (next.Scheme != "http" && next.Scheme != "https") || next.Host == "" {
+			return nil, false, fmt.Errorf("preflight: the Location %q is not an http or https URL", loc)
+		}
+	}
+	auth := c.Token != "" && allows(resp.Header.Values("Access-Control-Allow-Headers"), "authorization")
+	if auth && insecure(next) {
+		return nil, false, fmt.Errorf("preflight: %s is plain http to a host that is not loopback, so the token is not sent (fix: use https)", next.Redacted())
+	}
+	return next, auth, nil
+}
+
+func allows(values []string, header string) bool {
+	for _, v := range values {
+		for name := range strings.SplitSeq(v, ",") {
+			name = strings.TrimSpace(name)
+			if name == "*" || strings.EqualFold(name, header) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func status(resp *http.Response) error {
@@ -142,7 +212,7 @@ func (c *Client) verify(hash string, size int64, body io.Reader, tag string) err
 }
 
 func (c *Client) fetch(ctx context.Context, hash string, dst io.Writer) (int64, string, bool, error) {
-	req, cancel, err := c.request(ctx, http.MethodGet, hash, nil)
+	req, cancel, err := c.request(ctx, http.MethodGet, hash, nil, c.Timeout)
 	if err != nil {
 		return 0, "", false, err
 	}
@@ -199,7 +269,7 @@ func (c *Client) Fetch(ctx context.Context, hash string, dst *os.File) (bool, er
 
 // Exists reports whether the remote cache holds hash.
 func (c *Client) Exists(ctx context.Context, hash string) (bool, error) {
-	req, cancel, err := c.request(ctx, http.MethodHead, hash, nil)
+	req, cancel, err := c.request(ctx, http.MethodHead, hash, nil, c.Timeout)
 	if err != nil {
 		return false, err
 	}
@@ -220,7 +290,7 @@ func (c *Client) Put(ctx context.Context, hash string, body []byte, durationMS i
 	if len(body) > MaxArtifact {
 		return fmt.Errorf("the artifact is over %d bytes", MaxArtifact)
 	}
-	req, cancel, err := c.request(ctx, http.MethodPut, hash, body)
+	req, cancel, err := c.request(ctx, http.MethodPut, hash, body, cmp.Or(c.UploadTimeout, c.Timeout))
 	if err != nil {
 		return err
 	}

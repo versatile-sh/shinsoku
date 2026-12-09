@@ -220,7 +220,7 @@ func TestGoFindsTheModuleFilesAboveTheTaskWhenTheRootIsASymlink(t *testing.T) {
 }
 
 func TestInheritedDropsWhatTheStepSetsTheVolatileAndTheIgnored(t *testing.T) {
-	environ := []string{"PATH=/bin", "TERM=xterm", "TERM_PROGRAM=x", "SHLVL=2", "CI_RUN=42", "GOFLAGS=-tags=x", "STEP=outer", "INJECT_FAIL=1"}
+	environ := []string{"PATH=/bin", "TERM=xterm", "TERM_PROGRAM=x", "SHLVL=2", "CI_RUN=42", "GOFLAGS=-tags=x", "STEP=outer", "INJECT_FAIL=1", "TURBO_HASH=abc", "TURBO_IS_TUI=true"}
 	got := fingerprint.Inherited(environ, map[string]string{"STEP": "inner"}, []string{"CI_*"})
 	if want := []string{"GOFLAGS=-tags=x", "INJECT_FAIL=1", "PATH=/bin"}; !slices.Equal(got, want) {
 		t.Fatalf("%v", got)

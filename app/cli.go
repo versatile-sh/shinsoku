@@ -39,22 +39,23 @@ var runCommand = command{
 	options: []option{
 		{[]string{"dry", "dry-run"}, "[=json]", "print the plan (waves, and the cache when one is configured) instead of running it"},
 		{[]string{"graph"}, "[=file]", "print the task graph of the named tasks instead of running: DOT on stdout, or written to a file\nending in .dot, .mmd (or .mermaid), .json, .svg or .html (a self-contained page)"},
-		{[]string{"force"}, "", "read no cached result: every task runs; passing results are still stored"},
+		{[]string{"force"}, "", "read no cached result: every task runs; passing results are still stored (or TURBO_FORCE=true)"},
 		{[]string{"no-cache"}, "", "neither read nor store cached results"},
-		{[]string{"env-mode"}, "<loose|strict>", "loose (default) gives a task every variable and hashes all but those it passes through;\nstrict gives it only PATH, SHELL, SYSTEMROOT and the env and passThroughEnv it declares, and hashes the declared ones"},
-		{[]string{"cache"}, "<local:rw,remote:r>", "what the cache may do, per source: local and remote take rw, r, w or nothing (default local:rw);\n--cache= turns the cache off; remote needs --api (see below)"},
+		{[]string{"env-mode"}, "<loose|strict>", "loose (default) gives a task every variable and hashes all but those it passes through;\nstrict gives it only PATH, SHELL, SYSTEMROOT and the env and passThroughEnv it declares, and hashes the declared ones\n(or TURBO_ENV_MODE)"},
+		{[]string{"cache"}, "<local:rw,remote:r>", "what the cache may do, per source: local and remote take rw, r, w or nothing (default local:rw);\n--cache= turns the cache off; remote needs --api (see below) (or TURBO_CACHE; TURBO_REMOTE_ONLY=true is local:,remote:rw;\nTURBO_REMOTE_CACHE_READ_ONLY=true drops remote writes)"},
 		{[]string{"api"}, "<url>", "remote cache API, Turborepo compatible (or SHINSOKU_API, TURBO_API); remote is ignored with a warning when it is not set"},
 		{[]string{"token"}, "<token>", "Bearer token of the remote cache (or SHINSOKU_TOKEN, TURBO_TOKEN); never printed"},
 		{[]string{"team"}, "<id|slug>", "team of the remote cache: an id starting team_ is sent as teamId, anything else as slug (or SHINSOKU_TEAM, TURBO_TEAM)"},
 		{[]string{"signature"}, "", "sign uploads and require a valid tag on downloads, with the key in SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY or TURBO_REMOTE_CACHE_SIGNATURE_KEY"},
 		{[]string{"remote-timeout"}, "<duration>", "bound of every remote request (default 30s); a remote failure never fails the run"},
-		{[]string{"remote-cache-timeout"}, "<seconds>", "the same bound in whole seconds"},
+		{[]string{"remote-cache-timeout"}, "<seconds>", "the same bound in whole seconds (or TURBO_REMOTE_CACHE_TIMEOUT; TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT bounds uploads)"},
+		{[]string{"preflight"}, "", "send an OPTIONS request before each remote cache request and follow its Location and redirects;\nthe token goes only where the preflight allows Authorization (or TURBO_PREFLIGHT=true)"},
 		{[]string{"remote-only"}, "", "deprecated: same as --cache=local:,remote:rw"},
 		{[]string{"cache-workers"}, "<n>", "cache restores and stores running at once (default 10)"},
 		{[]string{"global-deps"}, "<glob>", "files that reach every task's key and every package for --affected, as globalDependencies; repeatable"},
 		{[]string{"framework-inference"}, "[=false]", "in strict env mode, declare the public variable prefixes of a task's framework (default true)"},
 		cacheDirRunOption,
-		{[]string{"concurrency", "jobs"}, "<n|N%>", "tasks running at once (default half the CPUs, or concurrency in the configuration); 1 runs one at a time"},
+		{[]string{"concurrency", "jobs"}, "<n|N%>", "tasks running at once (default half the CPUs, or concurrency in the configuration); 1 runs one at a time\n(or TURBO_CONCURRENCY, which wins over the configuration)"},
 		{[]string{"parallel"}, "", "deprecated: run the tasks selected at once, ignoring their needs and --concurrency"},
 		{[]string{"daemon", "no-daemon"}, "", "deprecated and ignored"},
 		{[]string{"continue"}, "[=false]", "keep going after a failure, skipping only the tasks that need it (default true);\n--continue=false stops everything at the first failure"},
@@ -65,8 +66,8 @@ var runCommand = command{
 		{[]string{"output-logs"}, "<mode>", "what a task shows: full (its output, cached output replayed, its start and end), hash-only (one line with the key),\nnew-only (output only of tasks that ran, not of those served from the cache), errors-only (output and end of tasks that\nfailed), none; a task may set outputLogs, and the flag wins"},
 		{[]string{"log-order"}, "<stream|grouped|auto>", "stream prints each output line as it comes; grouped prints a task's output together when it ends;\nauto (default) is grouped when CI is set, else stream (or TURBO_LOG_ORDER); the TUI ignores it"},
 		{[]string{"log-prefix"}, "<task|none|auto>", "task and auto (default) put <package>:<task>: before each output line; none prints the lines bare"},
-		{[]string{"ui"}, "<tui|stream>", "what the run shows: tui, an interactive view of the tasks and their logs (default on a terminal), or stream, the start and\nend lines (default when stdout is not a terminal or CI is set); tui on a non-terminal falls back to stream with one warning;\nshinsoku.yml and shinsoku.json may set it as ui"},
-		{[]string{"summarize"}, "", "print the path of the run summary, report.json, which every run writes"},
+		{[]string{"ui"}, "<tui|stream>", "what the run shows: tui, an interactive view of the tasks and their logs (default on a terminal), or stream, the start and\nend lines (default when stdout is not a terminal or CI is set); tui on a non-terminal falls back to stream with one warning;\nshinsoku.yml and shinsoku.json may set it as ui; TURBO_UI=true or false wins over the file"},
+		{[]string{"summarize"}, "", "print the path of the run summary, report.json, which every run writes (or TURBO_RUN_SUMMARY=true);\nTURBO_LOG_FILE=<path> also copies report.json to <path>"},
 		{[]string{"profile"}, "[=name]", "write <name>.json, a Chrome trace of each task's hash, cache read, execute and cache write, and <name>.md,\na summary table, under .shinsoku/profiles unless the name is absolute (default profile-<UTC time>; nothing with --dry)"},
 		{[]string{"anon-profile"}, "[=name]", "the same with task names replaced by task-1, task-2...; no paths, commands or variables are written either way"},
 		gateOption,
@@ -293,4 +294,4 @@ func defaultConcurrency(cpus int) string {
 	return strconv.Itoa(max(1, cpus/2))
 }
 
-var cacheDirRunOption = option{[]string{"cache-dir"}, "<dir>", "keep cache entries in <dir> (relative to the project) instead of the user cache folder; runs that share a dir share entries"}
+var cacheDirRunOption = option{[]string{"cache-dir"}, "<dir>", "keep cache entries in <dir> (relative to the project) instead of the user cache folder; runs that share a dir share entries\n(or TURBO_CACHE_DIR; TURBO_CACHE_MAX_AGE and TURBO_CACHE_MAX_SIZE win over cacheMaxAge and cacheMaxSize)"}
