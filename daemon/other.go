@@ -38,6 +38,9 @@ func Stop(string, string) error { return ErrUnsupported }
 // Query reports that this system has no daemon.
 func Query(string, string) (Status, error) { return Status{}, ErrUnsupported }
 
+// Held is false: no daemon runs on this system.
+func Held(string) bool { return false }
+
 // Session is the daemon side of one run; on this system there is none.
 type Session struct{}
 

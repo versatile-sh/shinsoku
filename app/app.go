@@ -31,8 +31,8 @@ const (
 	ExitUsage = 2
 )
 
-// Env is everything shinsoku reads from the process; tests build their own. Temp, Cache and Config: step scratch, cache and
-// login folders, empty for the user's; Stdin: what login reads; Terminal: what --ui=tui takes over, or nil.
+// Env is everything shinsoku reads from the process; tests build their own. Temp, Cache, Config: scratch, cache, login
+// folders (empty: the user's); Stdin: what login reads; Terminal: the --ui=tui terminal or nil; Self: the shinsoku command.
 type Env struct {
 	Now           port.Clock
 	Dir           string
@@ -46,6 +46,7 @@ type Env struct {
 	Terminal      *os.File
 	Session       *daemon.Session
 	SinglePackage bool
+	Self          []string
 }
 
 func (env Env) temp() string {
@@ -130,6 +131,12 @@ func Run(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) 
 		err = daemonCmd(ctx, env, args[1:], stdout, stderr)
 	case "report":
 		err = reportCmd(env, args[1:], stdout, stderr)
+	case "info":
+		err = infoCmd(env, args[1:], stdout)
+	case "bin":
+		err = binCmd(args[1:], stdout)
+	case "docs":
+		err = docsCmd(args[1:], stdout)
 	case "version", "--version", "-v":
 		fmt.Fprintln(stdout, "shinsoku", Version)
 	case "help", "-h", "--help":

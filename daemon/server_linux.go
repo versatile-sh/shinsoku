@@ -330,6 +330,20 @@ func Stop(sock, version string) error {
 	return err
 }
 
+// Held reports whether a live daemon holds the lock of sock; it is false once that daemon has exited.
+func Held(sock string) bool {
+	f, err := os.OpenFile(filepath.Clean(sock+".lock"), os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return errors.Is(err, syscall.EWOULDBLOCK)
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
+}
+
 // Query returns the status of the daemon of sock.
 func Query(sock, version string) (Status, error) {
 	b, err := call(sock, opStatus, Executable(version))
