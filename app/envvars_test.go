@@ -50,9 +50,9 @@ func TestAnInheritedTurboHashOrARunOptionVariableNeverMovesAKey(t *testing.T) {
 			t.Fatalf("%s: key %q became %q", v, before, after)
 		}
 	}
-	p.setEnviron(append(slices.Clone(os.Environ()), "OTHER_VALUE=1"))
+	writeFiles(t, p.dir, map[string]string{"src/a": "changed"})
 	if other := planKeys(t, p.env)["h"].Key; other == before {
-		t.Fatal("an ordinary variable did not move the key, so this test proves nothing")
+		t.Fatal("a changed input did not move the key, so this test proves nothing")
 	}
 }
 
@@ -69,9 +69,9 @@ func TestARemoteCacheOrAffectedVariableNeverMovesAKey(t *testing.T) {
 			t.Fatalf("%s: key %q became %q", v, before, after)
 		}
 	}
-	p.setEnviron(append(slices.Clone(os.Environ()), "OTHER_VALUE=1"))
+	writeFiles(t, p.dir, map[string]string{"src/a": "changed"})
 	if other := planKeys(t, p.env)["h"].Key; other == before {
-		t.Fatal("an ordinary variable did not move the key, so this test proves nothing")
+		t.Fatal("a changed input did not move the key, so this test proves nothing")
 	}
 }
 

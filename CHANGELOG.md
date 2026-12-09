@@ -57,6 +57,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Changed
 
+- **Breaking**: a key hashes only the inherited variables a task declares (`env`, `globalEnv` and the inferred framework prefixes), in both env modes, as Turborepo does. Loose mode no longer hashes every inherited variable, and strict mode no longer hashes `PATH`, `SHELL` and `SYSTEMROOT`; both still reach the task as before. So the same files give the same key on Linux, macOS and Windows, and a changed undeclared variable or `PATH` now serves the old pass (declare it to miss). Framework prefixes are inferred in loose mode too. Every key changes once, so the first run after the upgrade misses.
 - **Breaking**: `info`, `bin` and `docs` are commands now, so `shinsoku info` no longer runs a task named `info` through the shorthand (fix: `shinsoku run info`, likewise for `bin` and `docs`).
 - `run` exits with the highest exit code of its failed tasks, as Turborepo does, instead of 1; a run whose failed tasks exited 1 or never exited (a timeout) still exits 1.
 - **Breaking**: a generator prompt may no longer be named `args` or `root`, which `gen` now reads itself; such a `generator.json` fails to load with the reason.

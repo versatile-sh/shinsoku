@@ -25,11 +25,11 @@ A **stale pass** is a task served from the cache whose task output, exit code or
 | Id | Mutation | Turbo | shinsoku untrusted | shinsoku trusted |
 |---|---|---|---|---|
 | S1 | a file read outside the declared `inputs` changes | stale | runs, checked | stale (inputs are the contract) |
-| S2 | an undeclared variable with an uninferred prefix changes | stale in loose mode | miss: inherited variables are hashed | miss |
+| S2 | an undeclared variable with an uninferred prefix changes | stale in loose mode | stale: only declared variables are hashed | stale |
 | S3 | a gitignored file the task reads changes | stale | runs, checked | stale |
 | S5 | the output folder held a leftover file when the task first ran, then is removed | the artifact restores the leftover | not stored: a leftover in the output set blocks the store | not stored |
 | S6 | the executable bit of a file the task tests is cleared | stale (mode not hashed) | runs, checked | stale |
-| S7 | the node version on `PATH` changes (a shim answers `node -v`) | stale | miss: `PATH` is hashed | miss |
+| S7 | the node version on `PATH` changes (a shim answers `node -v`) | stale | stale: `PATH` is not hashed unless declared | stale |
 | S8 | a package the task reads changes and there is no `^` edge | the reader is stale | runs, checked | the reader is stale |
 | S9 | nothing changes; the task prints the time and appends to a file | served | runs, checked | served |
 | S10 | the repository `.npmrc` changes | stale | runs, checked | stale (`.npmrc` is not an input, as the README says) |
@@ -48,7 +48,7 @@ The last three columns are what the README and the issue lead to expect. The mea
 
 ## Measured
 
-Run 48021565367 on `ubuntu-latest`, turbo 2.11.14, one sample per row. `stale` marks a stale pass.
+Run 48021565367 on `ubuntu-latest`, turbo 2.11.14, one sample per row. `stale` marks a stale pass. It predates declared-only keys: S2 and S7 ran for shinsoku then, and are stale now, as for Turborepo.
 
 | Id | Turbo | shinsoku untrusted | shinsoku trusted |
 |---|---|---|---|

@@ -92,10 +92,16 @@ func Without(kept []string, patterns []string) []string {
 // Strict returns the variables of environ a strict-mode step gets: StrictBase and what the declared and passed patterns
 // select, matched without case on Windows.
 func Strict(environ []string, declared, passed []string) []string {
-	return strict(environ, declared, passed, runtime.GOOS == "windows")
+	return strict(environ, StrictBase, declared, passed, runtime.GOOS == "windows")
 }
 
-func strict(environ []string, declared, passed []string, fold bool) []string {
+// Declared returns the variables of environ that the declared patterns select, in order, matched without case on
+// Windows: the inherited variables a key hashes.
+func Declared(environ []string, declared []string) []string {
+	return strict(environ, nil, declared, nil, runtime.GOOS == "windows")
+}
+
+func strict(environ []string, base, declared, passed []string, fold bool) []string {
 	if fold {
 		declared, passed = upper(declared), upper(passed)
 	}
@@ -109,7 +115,7 @@ func strict(environ []string, declared, passed []string, fold bool) []string {
 		if fold {
 			key = strings.ToUpper(name)
 		}
-		if baseName(StrictBase, name, fold) || Match(declared, key) || Match(passed, key) {
+		if baseName(base, name, fold) || Match(declared, key) || Match(passed, key) {
 			out = append(out, kv)
 		}
 	}
