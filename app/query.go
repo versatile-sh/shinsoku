@@ -27,7 +27,8 @@ var queryCommand = command{
 		"the changed file, the global file, the lockfile, or the chain of dependency edges to a changed package.\n" +
 		"The base and head are those of run --affected. The table is for people; --json prints the stable schema of the README.\n" +
 		"shinsoku query '<graphql>' (or a .gql or .graphql file) runs a GraphQL query and prints {\"data\": ...};\n" +
-		"shinsoku query --schema prints the schema it answers. shinsoku serves no GraphQL playground.",
+		"shinsoku query --schema prints the schema it answers. shinsoku query --playground serves a page to try queries\n" +
+		"on a loopback address until Ctrl-C; nothing is served without it.",
 	options: []option{
 		{[]string{"json"}, "", "print the stable JSON (schema 1) instead of the table"},
 		{[]string{"tasks"}, "", "query affected: list the tasks of the affected packages, or only the named tasks"},
@@ -37,6 +38,8 @@ var queryCommand = command{
 		{[]string{"head"}, "<ref>", "the ref to compare to, committed changes only (default SHINSOKU_SCM_HEAD or TURBO_SCM_HEAD, else the working tree)"},
 		{[]string{"schema"}, "", "print the GraphQL schema the query answers, in SDL; takes no query"},
 		{[]string{"variables"}, "<file|json>", "the variables of a GraphQL query: a JSON object, or a file that holds one"},
+		{[]string{"playground"}, "", "serve a page to run GraphQL queries in a browser, on --addr, until Ctrl-C"},
+		{[]string{"addr"}, "<host:port>", "query --playground: a loopback address to listen on (default 127.0.0.1 on a free port)"},
 		filterOption,
 		gateOption,
 		cwdOption,
@@ -126,9 +129,14 @@ func queryCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	cwd := fs.String("cwd", "", "")
 	schema := fs.Bool("schema", false, "")
 	variables := fs.String("variables", "", "")
+	playground := fs.Bool("playground", false, "")
+	addr := fs.String("addr", "", "")
 	positional, err := parseArgs(queryCommand, fs, args)
 	if err != nil {
 		return err
+	}
+	if *playground || *addr != "" {
+		return queryPlayground(ctx, env, fs, positional, *cwd, f.gate, *addr, *playground, stdout)
 	}
 	if *schema || *variables != "" || len(positional) > 0 && graphQLArg(positional[0]) {
 		set := map[string]bool{}
@@ -136,7 +144,7 @@ func queryCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 		return graphQLCmd(ctx, env, graphQLRequest{positional: positional, schema: *schema, variables: *variables, cwd: *cwd, gate: f.gate, set: set}, stdout, stderr)
 	}
 	if len(positional) == 0 {
-		return badUsage("query needs what to ask: packages, tasks, affected or a GraphQL query; shinsoku serves no GraphQL playground (see shinsoku query --help)")
+		return badUsage("query needs what to ask: packages, tasks, affected or a GraphQL query; --playground serves a page to try queries (see shinsoku query --help)")
 	}
 	what := positional[0]
 	f.names = positional[1:]
