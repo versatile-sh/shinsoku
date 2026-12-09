@@ -176,7 +176,7 @@ jobs:
           cache: true
       - name: Turborepo at the pinned version
         run: |
-          npm install --prefix "$RUNNER_TEMP/turbo" --no-fund --no-audit turbo@2.11.14
+          npm install --prefix "$RUNNER_TEMP/turbo" --no-fund --no-audit --ignore-scripts turbo@2.11.14
           echo "SHINSOKU_TURBO=$RUNNER_TEMP/turbo/node_modules/@turbo/linux-64/bin/turbo" >> "$GITHUB_ENV"
       - name: The boundaries parity test against Turborepo
         run: go test -tags turbodiff -count=1 -run 'TestBoundariesReportsTheViolationsTurborepoReports' ./app/
