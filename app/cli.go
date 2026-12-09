@@ -204,7 +204,7 @@ func usageText() string {
 	for _, c := range commands {
 		fmt.Fprintf(&b, "  %-*s %s\n", width, c.name, c.summary)
 	}
-	b.WriteString("\nshinsoku <task...> [flags] [-- args] is shinsoku run <task...>.\nshinsoku <command> --help prints the flags of a command; shinsoku --version prints the version.\n\n")
+	b.WriteString("\nshinsoku <task...> [flags] [-- args] is shinsoku run <task...>.\nshinsoku <command> --help prints the flags of a command; shinsoku --version prints the version;\n-v, -vv, -vvv or --verbosity=<1|2|3> print info, debug or trace lines on stderr.\n\n")
 	b.WriteString("exit status: 0 passed or all cached; 1 a task failed; 2 usage or configuration error")
 	return b.String()
 }

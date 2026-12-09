@@ -48,6 +48,7 @@ type Env struct {
 	Session       *daemon.Session
 	SinglePackage bool
 	Self          []string
+	Verbosity     int
 }
 
 func (env Env) temp() string {
@@ -92,11 +93,15 @@ func MainWith(args []string, stdout, stderr io.Writer, session *daemon.Session) 
 
 // Run dispatches one command line and returns the exit code.
 func Run(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) int {
+	args, level, err := verbosityOf(args)
+	if err != nil {
+		return exitCode(err, stderr)
+	}
+	env.Verbosity = max(env.Verbosity, level)
 	if len(args) == 0 {
 		fmt.Fprintln(stdout, usageText())
 		return ExitOK
 	}
-	var err error
 	switch args[0] {
 	case "init":
 		err = initCmd(ctx, env, args[1:], stdout, stderr)
@@ -138,7 +143,7 @@ func Run(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) 
 		err = binCmd(args[1:], stdout)
 	case "docs":
 		err = docsCmd(args[1:], stdout)
-	case "version", "--version", "-v":
+	case "version", "--version":
 		fmt.Fprintln(stdout, "shinsoku", Version)
 	case "help", "-h", "--help":
 		err = helpCmd(args[1:], stdout)
