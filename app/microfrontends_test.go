@@ -58,7 +58,7 @@ func mfeProject(t *testing.T) (string, []string, string, string) {
 		"package-lock.json":      `{"name":"root","lockfileVersion":3,"requires":true,"packages":{}}`,
 		"apps/web/package.json":  `{"name":"web","version":"1.0.0","scripts":{"dev":"serve"}}`,
 		"apps/docs/package.json": `{"name":"docs","version":"1.0.0","scripts":{"dev":"serve"}}`,
-		"shinsoku.json":          `{"tasks":{"dev":{"persistent":true,"cache":false}}}`,
+		"shinsoku.json":          `{"globalPassThroughEnv":["MFE_*","SHINSOKU_MFE_HELPER"],"tasks":{"dev":{"persistent":true,"cache":false}}}`,
 		"apps/web/microfrontends.json": `{"applications":{` +
 			`"web":{"development":{"local":"127.0.0.1:` + web + `"}},` +
 			`"docs":{"routing":[{"paths":["/docs","/docs/:path*"]}],"development":{"local":"127.0.0.1:` + docs + `"}}},` +
@@ -201,7 +201,7 @@ func brokenMFEProject(t *testing.T) (string, []string) {
 		"package-lock.json":       `{"name":"root","lockfileVersion":3,"requires":true,"packages":{}}`,
 		"apps/web/package.json":   `{"name":"web","version":"1.0.0","scripts":{"dev":"x","storybook":"x"}}`,
 		"apps/other/package.json": `{"name":"other","version":"1.0.0","scripts":{"dev":"x"}}`,
-		"shinsoku.json":           `{"tasks":{"dev":{"persistent":true,"cache":false},"storybook":{"persistent":true,"cache":false}}}`,
+		"shinsoku.json":           `{"globalPassThroughEnv":["RAN"],"tasks":{"dev":{"persistent":true,"cache":false},"storybook":{"persistent":true,"cache":false}}}`,
 		"apps/web/microfrontends.json": `{"applications":{"web":{"development":{"local":3000}},` +
 			`"marketing-site":{"routing":[{"paths":["/m/:x?"]}],"development":{"local":3001}}}}`,
 	})

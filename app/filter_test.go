@@ -151,7 +151,7 @@ func TestFilterNeedsAWorkspace(t *testing.T) {
 
 func TestFilterGlobalDependencyReachesEveryPackage(t *testing.T) {
 	dir, extra := filterProject(t)
-	if err := os.WriteFile(filepath.Join(dir, "shinsoku.json"), []byte(`{"globalDependencies":["tsconfig.base.json"],"tasks":{"build":{"dependsOn":["^build"]}}}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "shinsoku.json"), []byte(`{"globalDependencies":["tsconfig.base.json"],"globalPassThroughEnv":["ORDER_LOG"],"tasks":{"build":{"dependsOn":["^build"]}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "tsconfig.base.json"), []byte("{}"), 0o644); err != nil {
