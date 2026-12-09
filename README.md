@@ -257,7 +257,7 @@ Keys shinsoku does not act on, by what happens:
 
 A task `description` only documents it: `ls` and `query tasks` show it.
 
-`agentGuidance: true` makes `run` keep a block in the root `AGENTS.md` (created when missing) that points agents at `shinsoku help` and this README. Only the text between `<!-- shinsoku agent guidance: start -->` and `<!-- shinsoku agent guidance: end -->` is rewritten, and only when it differs; a file with a missing or repeated marker is left as it is, with one line on stderr. `false`, the default, never touches the file.
+`agentGuidance: true` makes `run` keep a block in the root `AGENTS.md` (created when missing) that points agents at `shinsoku help` and this README. Only the text between `<!-- shinsoku agent guidance: start -->` and `<!-- shinsoku agent guidance: end -->` is rewritten, and only when it differs; a file with a missing or repeated marker is left as it is, with one line on stderr. When `AGENTS.md` is a relative symbolic link to a file in the project, the block goes into that file and the link stays; a link out of the project, or an absolute one, is left as it is, with one line on stderr. A failed write leaves no temporary file. `false`, the default, never touches the file.
 
 A key that would change what a run does is refused rather than ignored. `concurrency` (`"4"`, `4` or `"50%"`) sets how many tasks `run` starts at once; `--concurrency` wins over it, and `--parallel` over both.
 
@@ -302,7 +302,7 @@ A change never counts when git ignores it, when it is in `.shinsoku/`, `.git/` o
 - It answers "unknown" whenever it cannot be sure: an overflowed event queue, the watch limit (100000 folders) reached, a folder moved, a folder on another device, a symlink out of the tree or into `.shinsoku`, `.vtc` or the git objects, a hard link, a clock jump, a file system other than ext4, xfs, btrfs or tmpfs, or a changed binary.
 - `SHINSOKU_DAEMON=off` turns it off. It is off when `CI` is set, unless `SHINSOKU_DAEMON=on`. It never starts by itself.
 - `shinsoku daemon status` prints the pid, the root, the version, the change counter and the number of folders watched.
-- `shinsoku daemon start` runs it in the background, in its own session, and returns once it answers; its output goes to a log file next to its socket, mode 0600. `daemon logs` prints the last 50 lines of that log and `daemon logs --path` its path. `daemon restart` stops it, waits until it has exited and starts it. `daemon clean` stops it and removes its socket, lock file, log and the replay records under `.shinsoku/cache/replay/`.
+- `shinsoku daemon start` runs it in the background, in its own session, and returns once it answers; its output goes to a log file next to its socket, mode 0600. `daemon logs` prints the last 50 lines of that log and `daemon logs --path` its path. `daemon restart` stops it, waits until it has exited and starts it. `daemon clean` stops it and removes its socket, lock file, log and the replay records under `.shinsoku/cache/replay/`, never following a link out of the project on the way there.
 - An error in the daemon, the socket or the record never changes a result: the run scans.
 
 <a id="coming-from-turborepo"></a>
