@@ -132,11 +132,12 @@ type WorkspaceReader interface {
 // Config is a whole configuration file, whatever its format: its gates in file order, the run view (UI) it asks for, its
 // remoteCache key (nil when absent) and Notices, one line for each key it holds that shinsoku ignores.
 type Config struct {
-	Gates   []Gate
-	UI      string
-	Remote  *RemoteCache
-	Notices []string
-	Otel    *Otel
+	Gates         []Gate
+	UI            string
+	Remote        *RemoteCache
+	Notices       []string
+	Otel          *Otel
+	AgentGuidance bool
 }
 
 // FutureFlags are the futureFlags of the root configuration that shinsoku acts on.

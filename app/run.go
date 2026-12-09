@@ -364,6 +364,11 @@ func runRecorded(ctx context.Context, env Env, o runOptions, records *recordLog,
 	for _, n := range cfg.Notices {
 		fmt.Fprintf(stderr, "shinsoku: %s\n", n)
 	}
+	if cfg.AgentGuidance {
+		if err := writeAgentGuidance(env.Dir); err != nil {
+			fmt.Fprintf(stderr, "shinsoku: agentGuidance: %v\n", err)
+		}
+	}
 	o = o.withRemote(env, cfg.Remote, stderr)
 	g, err := pickGate(cfg, o.gate)
 	if err != nil {

@@ -113,7 +113,10 @@ shinsoku <command> [flags]
 | `prune <package pattern...>`, `prune <workspace package...>` | A copy of the repository with only what those Go packages need, or a JS workspace cut down to those packages with a pruned lockfile: [Pruning a JS workspace](#prune-js). |
 | `gen [workspace\|<generator>]` | Creates a workspace package, or renders a folder of templates. See [Generators](#generators). |
 | `microfrontends [--json]` | The routing table of the workspace's `microfrontends.json`. See [Microfrontends](#microfrontends). |
-| `daemon [status\|stop] [--idle d]` | Watches the project tree so a run whose every task is served skips the scan. Opt in, Linux. |
+| `daemon [status\|start\|stop\|restart\|clean\|logs] [--idle d]` | Watches the project tree so a run whose every task is served skips the scan. Opt in, Linux. With no argument it runs in the foreground; `start` runs it in the background. |
+| `info [--json]` | The version, the executable, the daemon, the package manager, the platform (OS, architecture, CPUs, memory) and the environment (`CI`, `TERM`, `TERM_PROGRAM`, `SHELL`, whether stdin is a terminal). |
+| `bin` | The path of the shinsoku executable that runs. |
+| `docs [words...]` | Prints the address of this README, or of a search of the repository for the words. It opens no browser. |
 | `version`, `help` | The version, and the command list. |
 
 `run` flags:
@@ -230,7 +233,7 @@ Keys shinsoku does not act on, by what happens:
 
 | Key | Result |
 |---|---|
-| `$schema`, `tasks`, `globalDependencies`, `globalEnv`, `globalPassThroughEnv`, `envMode`, `concurrency`, `ui`, `boundaries`, `futureFlags`, `global`, `experimentalObservability`; package `tags`; task `dependsOn`, `inputs`, `outputs`, `outputLogs`, `cache`, `env`, `passThroughEnv`, `persistent`, `interactive`, `interruptible`, `with`, `tags`, `description` | supported |
+| `$schema`, `tasks`, `globalDependencies`, `globalEnv`, `globalPassThroughEnv`, `envMode`, `concurrency`, `ui`, `boundaries`, `futureFlags`, `global`, `experimentalObservability`, `agentGuidance`; package `tags`; task `dependsOn`, `inputs`, `outputs`, `outputLogs`, `cache`, `env`, `passThroughEnv`, `persistent`, `interactive`, `interruptible`, `with`, `tags`, `description` | supported |
 | `extends` at the root, a `futureFlags` entry shinsoku does not know, root `tags` (they label the root package), `daemon`, `noUpdateNotifier`, `dangerouslyDisablePackageManagerCheck` | ignored: `run` prints one line on stderr naming each |
 | `pipeline`, an unknown key, `extends` on a root task, a root key that `globalConfiguration` moved under `global` | refused at load, naming the key and the fix |
 
@@ -253,6 +256,8 @@ Keys shinsoku does not act on, by what happens:
 `experimentalObservability.otel` exports the run's metrics once, when it ends, over OTLP `http/protobuf` to `endpoint` (https only; `/v1/metrics` is added when the URL has no path). Keys: `enabled`, `protocol`, `endpoint`, `headers`, `timeoutMs` (default 10000), `intervalMs` (kept for parity: a run exports once), `resource`, `useRemoteCacheToken` (send the remote cache token as `Authorization: Bearer`), `metrics.runSummary` (default true: `turbo.run.duration_ms`, `turbo.run.tasks.attempted`, `.failed`, `.cached`), `metrics.taskDetails` (default false: `turbo.task.duration_ms`, `turbo.task.cache.events`), `metrics.runAttributes.{id,scmRevision}` and `metrics.taskAttributes.{id,hashes}`. Each key has a variable: `TURBO_EXPERIMENTAL_OTEL_ENABLED`, `_PROTOCOL`, `_ENDPOINT`, `_HEADERS`, `_TIMEOUT_MS`, `_INTERVAL_MS`, `_RESOURCE`, `_METRICS_RUN_SUMMARY`, `_METRICS_TASK_DETAILS`, `_METRICS_RUN_ATTRIBUTES_ID`, `_METRICS_RUN_ATTRIBUTES_SCM_REVISION`, `_METRICS_TASK_ATTRIBUTES_ID`, `_METRICS_TASK_ATTRIBUTES_HASHES` and `_USE_REMOTE_CACHE_TOKEN`. Most also have a `run --experimental-otel-*` flag. A flag wins over its variable, and a variable over the file. Headers and resources are `key=value` pairs separated by commas. `grpc` (the default protocol) and an unknown protocol print one warning with the fix and export nothing, as shinsoku sends no gRPC. The export never follows a redirect, so headers and the token reach only the endpoint. `turbo.run.exit_code` is the exit code of the run, the highest exit code of its failed tasks. Task commands are not exported, as they may carry secrets. An export that fails prints one line on stderr, never a header value, and the run keeps its exit code.
 
 A task `description` only documents it: `ls` and `query tasks` show it.
+
+`agentGuidance: true` makes `run` keep a block in the root `AGENTS.md` (created when missing) that points agents at `shinsoku help` and this README. Only the text between `<!-- shinsoku agent guidance: start -->` and `<!-- shinsoku agent guidance: end -->` is rewritten, and only when it differs; a file with a missing or repeated marker is left as it is, with one line on stderr. `false`, the default, never touches the file.
 
 A key that would change what a run does is refused rather than ignored. `concurrency` (`"4"`, `4` or `"50%"`) sets how many tasks `run` starts at once; `--concurrency` wins over it, and `--parallel` over both.
 
@@ -297,6 +302,7 @@ A change never counts when git ignores it, when it is in `.shinsoku/`, `.git/` o
 - It answers "unknown" whenever it cannot be sure: an overflowed event queue, the watch limit (100000 folders) reached, a folder moved, a folder on another device, a symlink out of the tree or into `.shinsoku`, `.vtc` or the git objects, a hard link, a clock jump, a file system other than ext4, xfs, btrfs or tmpfs, or a changed binary.
 - `SHINSOKU_DAEMON=off` turns it off. It is off when `CI` is set, unless `SHINSOKU_DAEMON=on`. It never starts by itself.
 - `shinsoku daemon status` prints the pid, the root, the version, the change counter and the number of folders watched.
+- `shinsoku daemon start` runs it in the background, in its own session, and returns once it answers; its output goes to a log file next to its socket, mode 0600. `daemon logs` prints the last 50 lines of that log and `daemon logs --path` its path. `daemon restart` stops it, waits until it has exited and starts it. `daemon clean` stops it and removes its socket, lock file, log and the replay records under `.shinsoku/cache/replay/`.
 - An error in the daemon, the socket or the record never changes a result: the run scans.
 
 <a id="coming-from-turborepo"></a>
@@ -327,6 +333,9 @@ A change never counts when git ignores it, when it is in `.shinsoku/`, `.git/` o
 | `turbo gen <generator>` | `shinsoku gen <generator>`, with a folder of templates in place of a plop file |
 | `turbo dev` with a `microfrontends.json` | `shinsoku run dev`: the same local proxy, [Microfrontends](#microfrontends) |
 | `turbo run --filter`, `turbo ls --filter` | `shinsoku run --filter`, `ls`, `graph` and `prune --filter`: [Filtering packages](#filter) |
+| `turbo info`, `turbo bin`, `turbo docs` | `shinsoku info`, `shinsoku bin`, `shinsoku docs` (prints the address; no browser) |
+| `turbo daemon start\|stop\|status\|restart\|clean\|logs` | the same `shinsoku daemon` subcommands; `logs` prints the last lines instead of following the file |
+| `turbo scan`, `turbo telemetry` | not implemented: `scan` is deprecated in Turborepo, and shinsoku sends no telemetry to manage |
 
 `shinsoku.json` reads the task fields Turborepo uses (`command`, `dependsOn`, `inputs`, `outputs`, `env`, `cache`) and adds `go`.
 
@@ -356,9 +365,10 @@ RUN pnpm --filter web build
 - `--filter` chooses the packages to prune instead of, or as well as, the names.
 - The root `package.json` and `pnpm-workspace.yaml` keep their globs: a directory left out simply matches nothing.
 - Patches survive the prune. yarn 2 and later keep a `patch:` entry and the entry it patches, including a patch applied through the root `resolutions`. pnpm keeps in `patchedDependencies` only the patches of kept packages, drops the others from the lockfile, the root `package.json` and `pnpm-workspace.yaml`, and copies only the patch files it keeps. The patch file paths come from `patchedDependencies` in `pnpm-workspace.yaml` or the root `package.json`, so a pnpm 11 lockfile, which stores only the patch hash, prunes too.
+- A yarn 1 entry keeps the `<name>@<version>` descriptor a root `resolutions` entry adds to its key, so `yarn install --frozen-lockfile` accepts the pruned lockfile.
 - A missing lockfile, a missing patch file the pruned lockfile names, an unknown package or an `--out-dir` that is not empty exits with the fix. In a root with no `go.mod` or `go.work`, a name no workspace package has exits 2 instead of falling through to the Go prune.
 
-Checked in CI (`.github/workflows/prune.yml`, `go test -tags prunediff ./prune/`): for each package manager the pruned `json/` installs with `npm ci`, `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`, `yarn install --immutable` and `bun install --frozen-lockfile`, the target runs after `full/` is copied over it, and the file tree of `out/` equals the one `turbo prune web --docker` (Turborepo 2.11.14) writes for the same fixture, with and without `--production`. A second test patches `ms` (kept) and `is-number` (left out) with `pnpm patch` and `pnpm patch-commit`, and `ms` with `yarn patch` and `yarn patch-commit -s`; the pruned `json/` installs frozen and `packages/b` loads the patched `ms`.
+Checked in CI (`.github/workflows/prune.yml`, `go test -tags prunediff ./prune/`): for each package manager the pruned `json/` installs with `npm ci`, `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`, `yarn install --immutable` and `bun install --frozen-lockfile`, the target runs after `full/` is copied over it, and the file tree of `out/` equals the one `turbo prune web --docker` (Turborepo 2.11.14) writes for the same fixture, with and without `--production`. A second test patches `ms` (kept) and `is-number` (left out) with `pnpm patch` and `pnpm patch-commit`, and `ms` with `yarn patch` and `yarn patch-commit -s`; the pruned `json/` installs frozen and `packages/b` loads the patched `ms`. A third test changes what the workspace resolves before it prunes: npm `overrides`, yarn 1 `resolutions`, pnpm `overrides` with a `catalog:` dependency, a workspace package reached only as a `peerDependency` (npm and pnpm, with and without `--production`), and `bun patch` of a kept and a dropped package; each pruned `json/` installs frozen, the target runs, and `packages/b` resolves the pinned or patched `ms`.
 
 <a id="filter"></a>
 

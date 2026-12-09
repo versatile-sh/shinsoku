@@ -39,7 +39,7 @@ func (Format) Encode(cfg port.Config) ([]byte, error) { return Encode(cfg) }
 // Starter implements port.ConfigFormat.
 func (Format) Starter() []byte { return Starter() }
 
-var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "globalPassThroughEnv", "envMode", "concurrency", "cache", "cacheDir", "cacheMaxAge", "cacheMaxSize", "tools", "ui", "boundaries", "remoteCache", "futureFlags", "global", "experimentalObservability"}
+var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "globalPassThroughEnv", "envMode", "concurrency", "cache", "cacheDir", "cacheMaxAge", "cacheMaxSize", "tools", "ui", "boundaries", "remoteCache", "futureFlags", "global", "experimentalObservability", "agentGuidance"}
 
 var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "outputLogs", "env", "passThroughEnv", "dir", "locks", "isolate", "timeout", "go", "persistent", "interactive", "interruptible", "with", "tags", "description"}
 
@@ -52,7 +52,7 @@ func Parse(path string, data []byte) (port.Config, error) {
 	for i, n := range d.notices {
 		d.notices[i] = path + ": " + n
 	}
-	return port.Config{Gates: []port.Gate{d.gate}, UI: d.ui, Remote: d.remote, Notices: d.notices, Otel: d.otel}, nil
+	return port.Config{Gates: []port.Gate{d.gate}, UI: d.ui, Remote: d.remote, Notices: d.notices, Otel: d.otel, AgentGuidance: d.agents}, nil
 }
 
 type document struct {
@@ -67,6 +67,7 @@ type document struct {
 	remote   *port.RemoteCache
 	future   port.FutureFlags
 	otel     *port.Otel
+	agents   bool
 }
 
 func parse(data []byte) (document, error) {
@@ -121,6 +122,9 @@ func read(data []byte) (document, error) {
 		return document{}, err
 	}
 	d.notices = append(d.notices, notes...)
+	if err := decode(top["agentGuidance"], &d.agents, "agentGuidance", "true or false"); err != nil {
+		return document{}, err
+	}
 	if err := decode(top["ui"], &d.ui, "ui", "stream or tui"); err != nil {
 		return document{}, err
 	}
@@ -517,6 +521,9 @@ func Encode(cfg port.Config) ([]byte, error) {
 	}
 	if cfg.Remote != nil {
 		doc = append(doc, pair{"remoteCache", remoteCacheDoc(*cfg.Remote)})
+	}
+	if cfg.AgentGuidance {
+		doc = append(doc, pair{"agentGuidance", true})
 	}
 	tasks := ordered{}
 	for _, s := range g.Steps {

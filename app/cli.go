@@ -127,6 +127,9 @@ var commands = []command{
 	watchCommand,
 	pruneCommand,
 	daemonCommand,
+	infoCommand,
+	binCommand,
+	docsCommand,
 	genCommand,
 	microfrontendsCommand,
 }

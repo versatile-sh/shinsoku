@@ -12,6 +12,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Added
 
+- `shinsoku info [--json]` prints the version, the executable, the daemon state, the package manager, the platform and the environment; `shinsoku bin` prints the executable path; `shinsoku docs [words]` prints the README address or a search address, without opening a browser. `daemon start`, `restart`, `clean` (stop, then remove the socket, lock, log and replay records) and `logs [--path]`; `daemon start` runs the daemon in the background with a log next to its socket. The root key `agentGuidance: true` makes `run` keep shinsoku's own block of `AGENTS.md`, leaving the rest of the file as it is. `turbo scan` and `turbo telemetry` are not implemented.
 - `--continue=always` runs a task even when a task it needs failed or timed out, as Turborepo does; `--continue` alone keeps its meaning (skip only the dependents of a failure).
 - `futureFlags` are read and act: `hashFilePermissions`, `errorsOnlyShowHash`, `longerSignatureKey`, `affectedUsingTaskInputs`, `githubActionsRemoteBaseRefFallback`, `watchUsingTaskInputs`, `pruneIncludesGlobalFiles`, `filterUsingTasks`, `strictTaskEntrypointSelection`, `globalConfiguration` (the `global` key) and `experimentalObservability`; an unknown flag prints one notice. Before, a flag that changes task resolution was refused and the others ignored.
 - `experimentalObservability.otel`, its `TURBO_EXPERIMENTAL_OTEL_*` variables and the `run --experimental-otel-*` flags export the run metrics once at its end over OTLP `http/protobuf`; `grpc` prints a warning with the fix and exports nothing, a redirect is never followed, task commands are not exported, and a failed export never fails the run.
@@ -55,6 +56,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Changed
 
+- **Breaking**: `info`, `bin` and `docs` are commands now, so `shinsoku info` no longer runs a task named `info` through the shorthand (fix: `shinsoku run info`, likewise for `bin` and `docs`).
 - `run` exits with the highest exit code of its failed tasks, as Turborepo does, instead of 1; a run whose failed tasks exited 1 or never exited (a timeout) still exits 1.
 - **Breaking**: a generator prompt may no longer be named `args` or `root`, which `gen` now reads itself; such a `generator.json` fails to load with the reason.
 - **Breaking**: `run --json` prints NDJSON records instead of the run report at the end; read the report with `shinsoku report --json` after the run. `TURBO_LOG_FILE=<path>` writes the records instead of a copy of `report.json`. `--dry --json` is unchanged.
@@ -120,6 +122,8 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Fixed
 
+- `prune` of a yarn 1 workspace keeps the descriptor a root `resolutions` entry adds to a lockfile key, so `yarn install --frozen-lockfile` accepts the pruned lockfile; it dropped it before.
+- `prune` drops the `peerDependencies` reference of a kept package to a workspace package the prune leaves out, as it does for the other dependency groups, so `npm ci` on the pruned output no longer asks the registry for that name and rejects the lockfile.
 - `boundaries`: a backslash-newline in a template literal counts as a line, so later imports are reported on their own line; a comment or regular expression holding `}` inside `${...}` no longer ends the expression; a tsconfig `paths` import resolves through the longest matching prefix, as TypeScript does; with `shinsoku.yml`, a `turbo.json` that declares `boundaries` exits 2 with the fix instead of lending its rules. CI runs the Turborepo parity test of `boundaries` against `turbo@2.11.14` (label `turbodiff`, or a full run).
 - `boundaries` with `shinsoku.yml`: a fallback `turbo.json` or `turbo.jsonc` that does not parse now fails the command (exit 2, naming the file) instead of being skipped.
 - `watch`: a run that needs a step the persistent run of another watched task holds, such as a `with` sibling of a running dev server, fails at once naming the step and its holder, instead of waiting until watch stops. Each run takes the locks of all its steps at once.
