@@ -32,11 +32,12 @@ const (
 	Bun   = "bun"
 )
 
-// Reader is the port.WorkspaceReader of the files on disk.
-type Reader struct{}
+// Reader is the port.WorkspaceReader of the files on disk; AnyManager reads a workspace that names no package manager and
+// has no lockfile as npm, instead of refusing it.
+type Reader struct{ AnyManager bool }
 
 // Workspace implements port.WorkspaceReader.
-func (Reader) Workspace(root string) (port.Workspace, bool, error) { return Load(root) }
+func (r Reader) Workspace(root string) (port.Workspace, bool, error) { return r.Load(root) }
 
 type manifest struct {
 	Name       string          `json:"name"`
@@ -52,17 +53,20 @@ type manifest struct {
 
 // Load reads the workspace rooted at root. ok is false when root has no package.json, or one that names no
 // workspace packages and no pnpm-workspace.yaml is there.
-func Load(root string) (port.Workspace, bool, error) {
-	r, err := os.OpenRoot(root)
+func Load(root string) (port.Workspace, bool, error) { return Reader{}.Load(root) }
+
+// Load is the package Load under the options of r.
+func (r Reader) Load(root string) (port.Workspace, bool, error) {
+	dir, err := os.OpenRoot(root)
 	if err != nil {
 		return port.Workspace{}, false, err
 	}
-	defer r.Close()
-	return load(r.FS())
+	defer dir.Close()
+	return r.load(dir.FS())
 }
 
-func load(fsys iofs.FS) (port.Workspace, bool, error) {
-	layout, ok, err := readLayout(fsys)
+func (r Reader) load(fsys iofs.FS) (port.Workspace, bool, error) {
+	layout, ok, err := r.readLayout(fsys)
 	if err != nil || !ok {
 		return port.Workspace{}, false, err
 	}
@@ -77,7 +81,7 @@ func load(fsys iofs.FS) (port.Workspace, bool, error) {
 	return port.Workspace{Manager: layout.Manager, Packages: pkgs}, true, nil
 }
 
-func detect(fsys iofs.FS, top manifest, pnpmFile bool) (string, error) {
+func (r Reader) detect(fsys iofs.FS, top manifest, pnpmFile bool) (string, error) {
 	name, version := splitManager(top.Manager)
 	if name == "" {
 		name, version = devEngines(top.DevEngines)
@@ -94,6 +98,9 @@ func detect(fsys iofs.FS, top manifest, pnpmFile bool) (string, error) {
 		}
 		return Yarn, nil
 	case "":
+		if r.AnyManager {
+			return NPM, nil
+		}
 		return "", errors.New(`package.json names workspace packages and no package manager (fix: add "packageManager": "npm@10.9.0", or the manager and version you use)`)
 	}
 	return "", fmt.Errorf("package.json names the package manager %q (fix: use npm, pnpm, yarn or bun)", name)

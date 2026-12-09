@@ -64,6 +64,12 @@ func newCacheSpec(g port.Gate, o runOptions) *cacheSpec {
 	if o.cacheDir != "" {
 		cfg.Dir = o.cacheDir
 	}
+	if o.env.maxAge > 0 {
+		cfg.MaxAge = o.env.maxAge
+	}
+	if o.env.maxSize > 0 {
+		cfg.MaxSize = o.env.maxSize
+	}
 	read := o.sources.Local.Read || o.sources.Remote.Read
 	return &cacheSpec{full: g, cfg: cfg, save: o.sources.Local.Write || o.sources.Remote.Write, mode: cache.Mode{Read: read && !o.force, Agreements: g.Cache.Agreements}, remote: o.remote, access: o.sources, workers: o.workers}
 }
@@ -982,7 +988,7 @@ func (r *stepRunner) realOf(out port.Outcome) cache.Real {
 
 func (r *stepRunner) rerun(ctx context.Context, step port.Step) cache.Real {
 	id := step.ID + ".confirm"
-	inv := port.Invocation{Step: step, Dir: filepath.Join(r.env.Dir, step.Dir), Log: r.log(id), TmpDir: r.tmpDir(id)}
+	inv := port.Invocation{Step: step, Dir: filepath.Join(r.env.Dir, step.Dir), Log: r.log(id), TmpDir: r.tmpDir(id), Env: r.taskEnv(step.ID)}
 	r.note(inv.Log, "the cache entry disagreed with the real run, so the step runs once more to confirm it")
 	if step.Isolate == port.IsolateWorktree {
 		tree, err := r.addTree(ctx, id)
