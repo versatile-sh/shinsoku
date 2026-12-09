@@ -39,6 +39,7 @@ type result struct {
 	code   int
 	stdout string
 	stderr string
+	report string
 }
 
 func newEnv(t *testing.T, dir string, extra ...string) app.Env {
@@ -51,7 +52,41 @@ func cli(t *testing.T, env app.Env, args ...string) result {
 	t.Helper()
 	var out, errOut bytes.Buffer
 	code := app.Run(t.Context(), env, args, &out, &errOut)
-	return result{code: code, stdout: out.String(), stderr: errOut.String()}
+	r := result{code: code, stdout: out.String(), stderr: errOut.String()}
+	if strings.HasPrefix(r.stdout, `{"timestamp":`) {
+		r.stderr = ownLines(t, r.stdout) + r.stderr
+		var rep bytes.Buffer
+		app.Run(t.Context(), env, append([]string{"report", "--json"}, cwdArgs(args)...), &rep, &bytes.Buffer{})
+		r.report = rep.String()
+	}
+	return r
+}
+
+func ownLines(t *testing.T, ndjson string) string {
+	t.Helper()
+	var b strings.Builder
+	for line := range strings.SplitSeq(strings.TrimSuffix(ndjson, "\n"), "\n") {
+		var rec struct{ Source, Text string }
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("run --json printed a line that is not a record: %q: %v", line, err)
+		}
+		if rec.Source == "turbo" {
+			b.WriteString(rec.Text + "\n")
+		}
+	}
+	return b.String()
+}
+
+func cwdArgs(args []string) []string {
+	for i, a := range args {
+		switch {
+		case strings.HasPrefix(a, "--cwd="):
+			return []string{a}
+		case a == "--cwd" && i+1 < len(args):
+			return args[i : i+2]
+		}
+	}
+	return nil
 }
 
 func setup(t *testing.T) string {
@@ -74,7 +109,11 @@ type runJSON struct {
 func runReport(t *testing.T, r result) runJSON {
 	t.Helper()
 	var rep runJSON
-	if err := json.Unmarshal([]byte(r.stdout), &rep); err != nil {
+	doc := r.stdout
+	if r.report != "" {
+		doc = r.report
+	}
+	if err := json.Unmarshal([]byte(doc), &rep); err != nil {
 		t.Fatalf("run --json output: %v\n%s\n%s", err, r.stdout, r.stderr)
 	}
 	return rep

@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/versatile-sh/shinsoku/app"
-	"github.com/versatile-sh/shinsoku/schema"
 )
 
 const hashProject = `version: 1
@@ -102,20 +101,22 @@ func TestTheConcurrencyVariableWinsOverTheFileAndLosesToTheFlag(t *testing.T) {
 	}
 }
 
-func TestTheLogFileVariableCopiesTheReportAlsoWhenTheRunFails(t *testing.T) {
-	file := map[string]string{"shinsoku.json": `{"tasks": {"bad": {"command": "exit 3"}}}`}
+func TestTheLogFileVariableWritesTheRecordsAlsoWhenTheRunFails(t *testing.T) {
+	file := map[string]string{"shinsoku.json": `{"tasks": {"bad": {"command": "echo broke && exit 3"}}}`}
 	env := flagsEnv(t, file)
 	env.Environ = append(env.Environ, "TURBO_LOG_FILE=logs/run.json")
-	if r := cli(t, env, "run"); r.code != app.ExitFail {
+	if r := cli(t, env, "run"); r.code != app.ExitFail || !strings.Contains(r.stdout, "bad: broke") {
 		t.Fatalf("%d %s %s", r.code, r.stdout, r.stderr)
 	}
 	data, err := os.ReadFile(filepath.Join(env.Dir, "logs", "run.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var rep schema.Report
-	if err := json.Unmarshal(data, &rep); err != nil || rep.Status != schema.StatusFailed || len(rep.Steps) != 1 {
-		t.Fatalf("report %+v (%v)", rep, err)
+	var recs []struct{ Source, Level, Text string }
+	if err := json.Unmarshal(data, &recs); err != nil || !slices.ContainsFunc(recs, func(r struct{ Source, Level, Text string }) bool {
+		return r.Source == "bad" && r.Level == "stdout" && r.Text == "broke"
+	}) {
+		t.Fatalf("records %+v (%v)\n%s", recs, err, data)
 	}
 	if err := os.Remove(filepath.Join(env.Dir, "logs", "run.json")); err != nil {
 		t.Fatal(err)

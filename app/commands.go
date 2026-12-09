@@ -188,6 +188,7 @@ type runSpec struct {
 	affected   map[string]string
 	logOrder   string
 	logPrefix  bool
+	records    *recordLog
 }
 
 func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Writer) (schema.Report, port.RunDir, error) {
@@ -251,15 +252,25 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 			}
 		}
 		var output *taskOutput
-		if spec.ui != term.UITUI && !spec.asJSON {
+		switch {
+		case spec.ui != term.UITUI && !spec.asJSON:
 			output = newTaskOutput(live, spec.logOrder, spec.logPrefix, runner.log)
+		case spec.records != nil:
+			output = newTaskOutput(&lockedWriter{w: io.Discard}, orderStream, false, runner.log)
+		}
+		if output != nil {
+			output.rec = spec.records
 		}
 		lines := liveLines{inner: cacheObserver{inner: textreport.Live{W: live, Log: func(id string) string { return shown(runner.log(id)) }}, rc: runner.cache, w: live}, w: live, flag: spec.logs, per: perTaskLogs(g), served: runner.cache.plannedServed, servedNow: runner.cache.servedNow, key: runner.cache.keyOf, out: output}
 		s := sched.Scheduler{Now: env.Now, Observer: lines, Run: runner.run}
 		opts := sched.Options{Jobs: jobs, FailFast: spec.failFast}
 		var res sched.Result
 		if spec.ui == term.UITUI {
-			res = runInTerminal(ctx, env, s, g, opts, live, liveOut(spec.asJSON, stdout, stderr), term.Config{Color: useColor(env), RunPath: shown(dir.Path), LogPath: runner.log, Shown: shown})
+			var tee sched.Observer
+			if spec.records != nil {
+				tee = outputObserver{out: output}
+			}
+			res = runInTerminal(ctx, env, s, g, opts, tee, live, liveOut(spec.asJSON, stdout, stderr), term.Config{Color: useColor(env), RunPath: shown(dir.Path), LogPath: runner.log, Shown: shown})
 		} else {
 			res = s.Execute(ctx, g, opts)
 		}
