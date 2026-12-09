@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -35,6 +36,7 @@ var watchCommand = command{
 		{[]string{"by"}, "package|inputs", "what a workspace package task reruns on: any file of its package (default) or its inputs"},
 		{[]string{"interval"}, "<duration>", "how often the tree is scanned for changes where inotify is not used (default 500ms)"},
 		{[]string{"debounce"}, "<duration>", "how long the tree must stay quiet before tasks rerun (default 200ms)"},
+		filterOption,
 		gateOption,
 		cwdOption,
 	},
@@ -47,6 +49,8 @@ func watchCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	debounce := fs.Duration("debounce", watchloop.DefaultDebounce, "")
 	name := fs.String("gate", "", "")
 	cwd := fs.String("cwd", "", "")
+	var filters []string
+	filterFlag(fs, &filters)
 	tasks, err := parseArgs(watchCommand, fs, args)
 	if err != nil {
 		return err
@@ -65,7 +69,7 @@ func watchCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	hashes := newContentHashes(env.Dir)
 	var gate atomic.Pointer[port.Gate]
 	load := func(ctx context.Context) (watchloop.Config, error) {
-		return watchConfig(ctx, env, *name, tasks, *debounce, *by, hashes, &gate)
+		return watchConfig(ctx, env, watchSpec{gate: *name, tasks: tasks, filters: filters, debounce: *debounce, by: *by, notes: out}, hashes, &gate)
 	}
 	if _, err := load(ctx); err != nil {
 		return err
@@ -103,15 +107,36 @@ func watchCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	return session.Watch(ctx)
 }
 
-func watchConfig(ctx context.Context, env Env, name string, tasks []string, debounce time.Duration, by string, hashes *contentHashes, gate *atomic.Pointer[port.Gate]) (watchloop.Config, error) {
+type watchSpec struct {
+	gate     string
+	tasks    []string
+	filters  []string
+	debounce time.Duration
+	by       string
+	notes    io.Writer
+}
+
+func watchConfig(ctx context.Context, env Env, spec watchSpec, hashes *contentHashes, gate *atomic.Pointer[port.Gate]) (watchloop.Config, error) {
 	hashes.reset()
+	debounce, by := spec.debounce, spec.by
 	cfg, err := loadConfig(env)
 	if err != nil {
 		return watchloop.Config{}, err
 	}
-	g, err := pickGate(cfg, name)
+	g, err := pickGate(cfg, spec.gate)
 	if err != nil {
 		return watchloop.Config{}, err
+	}
+	tasks := spec.tasks
+	for _, t := range tasks {
+		if err := knownTask(g, cfg, t); err != nil {
+			return watchloop.Config{}, err
+		}
+	}
+	if len(spec.filters) > 0 {
+		if tasks, err = filteredRoots(ctx, env, g, tasks, spec.filters, spec.notes); err != nil {
+			return watchloop.Config{}, err
+		}
 	}
 	if len(tasks) == 0 {
 		tasks = sinks(g)
@@ -121,9 +146,6 @@ func watchConfig(ctx context.Context, env Env, name string, tasks []string, debo
 	}
 	closures := map[string][]string{}
 	for _, t := range tasks {
-		if err := knownTask(g, cfg, t); err != nil {
-			return watchloop.Config{}, err
-		}
 		sub, err := plan.Select(g, plan.Named(g, t))
 		if err != nil {
 			return watchloop.Config{}, err
@@ -167,6 +189,45 @@ func restartable(g port.Gate, closure []string) bool {
 		}
 	}
 	return true
+}
+
+func filteredRoots(ctx context.Context, env Env, g port.Gate, tasks, filters []string, notes io.Writer) ([]string, error) {
+	keep, _, err := filteredTasks(ctx, env, g, filters, false, notes)
+	if err != nil {
+		return nil, err
+	}
+	kept := map[string]bool{}
+	for _, id := range keep {
+		kept[id] = true
+	}
+	var roots []string
+	if len(tasks) > 0 {
+		for _, t := range tasks {
+			for _, id := range plan.Named(g, t) {
+				if kept[id] && !slices.Contains(roots, id) {
+					roots = append(roots, id)
+				}
+			}
+		}
+	} else {
+		needed := map[string]bool{}
+		for _, s := range g.Steps {
+			if kept[s.ID] {
+				for _, n := range slices.Concat(s.Needs, s.With) {
+					needed[n] = true
+				}
+			}
+		}
+		for _, s := range g.Steps {
+			if kept[s.ID] && !needed[s.ID] {
+				roots = append(roots, s.ID)
+			}
+		}
+	}
+	if len(roots) == 0 {
+		return nil, badUsage(fmt.Sprintf("watch: --filter %s selects no task to watch (fix: loosen the selectors, or name a task the selected packages have)", strings.Join(filters, " --filter ")))
+	}
+	return roots, nil
 }
 
 func sinks(g port.Gate) []string {
