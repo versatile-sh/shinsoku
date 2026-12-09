@@ -42,6 +42,7 @@ var KeyHelp = [][2]string{
 	{"e", "show only failed tasks"},
 	{"o", "show the path of the full log"},
 	{"c", "cancel the run, after y"},
+	{"i / ctrl-z", "type into the selected interactive task / give the keys back to the view"},
 	{"q, ctrl-c", "quit; a running run is cancelled first"},
 	{"?", "this help"},
 }
@@ -151,6 +152,8 @@ func (st *State) footer() string {
 		return "filter: " + st.filter + "_  (enter keeps, esc clears)"
 	case st.mode == modeConfirm:
 		return st.paint("33", "cancel the run? y cancels, any other key keeps it running")
+	case st.mode == modeInteract:
+		return st.paint("33", "typing into "+st.selected+"; ctrl-z gives the keys back to the view")
 	case st.message != "":
 		return prefix + st.message
 	case st.ended:

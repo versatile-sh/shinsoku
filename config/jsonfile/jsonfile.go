@@ -39,9 +39,9 @@ func (Format) Encode(cfg port.Config) ([]byte, error) { return Encode(cfg) }
 // Starter implements port.ConfigFormat.
 func (Format) Starter() []byte { return Starter() }
 
-var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "globalPassThroughEnv", "envMode", "concurrency", "cache", "cacheDir", "cacheMaxAge", "cacheMaxSize", "tools", "ui", "boundaries", "remoteCache", "agentGuidance"}
+var topKeys = []string{"$schema", "tasks", "globalDependencies", "globalEnv", "env", "globalPassThroughEnv", "envMode", "concurrency", "cache", "cacheDir", "cacheMaxAge", "cacheMaxSize", "tools", "ui", "boundaries", "remoteCache", "futureFlags", "global", "experimentalObservability", "agentGuidance"}
 
-var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "outputLogs", "env", "passThroughEnv", "dir", "locks", "isolate", "timeout", "go", "persistent", "interactive", "interruptible", "with", "tags"}
+var taskKeys = []string{"command", "dependsOn", "inputs", "outputs", "cache", "outputLogs", "env", "passThroughEnv", "dir", "locks", "isolate", "timeout", "go", "persistent", "interactive", "interruptible", "with", "tags", "description"}
 
 // Parse reads shinsoku.json content, comments and trailing commas allowed; path is only used in messages. Any broken rule fails the whole file.
 func Parse(path string, data []byte) (port.Config, error) {
@@ -52,7 +52,7 @@ func Parse(path string, data []byte) (port.Config, error) {
 	for i, n := range d.notices {
 		d.notices[i] = path + ": " + n
 	}
-	return port.Config{Gates: []port.Gate{d.gate}, UI: d.ui, Remote: d.remote, Notices: d.notices, AgentGuidance: d.agents}, nil
+	return port.Config{Gates: []port.Gate{d.gate}, UI: d.ui, Remote: d.remote, Notices: d.notices, Otel: d.otel, AgentGuidance: d.agents}, nil
 }
 
 type document struct {
@@ -65,6 +65,8 @@ type document struct {
 	order    []string
 	notices  []string
 	remote   *port.RemoteCache
+	future   port.FutureFlags
+	otel     *port.Otel
 	agents   bool
 }
 
@@ -96,13 +98,26 @@ func read(data []byte) (document, error) {
 		return document{}, err
 	}
 	d := document{gate: port.Gate{Name: Gate}}
+	var notes []string
+	if d.future, notes, err = futureFlagsOf(top["futureFlags"]); err != nil {
+		return document{}, err
+	}
+	if top, d.gate.Inputs, err = liftGlobal(top, d.future.GlobalConfiguration); err != nil {
+		return document{}, err
+	}
+	d.gate.Future = d.future
+	if raw := top["experimentalObservability"]; raw != nil {
+		if d.otel, err = observabilityOf(raw, d.future.ExperimentalObservability); err != nil {
+			return document{}, err
+		}
+	}
 	if d.notices, err = ignoredKeys(top); err != nil {
 		return document{}, err
 	}
+	d.notices = append(d.notices, notes...)
 	if _, err := boundariesOf(top["boundaries"]); err != nil {
 		return document{}, err
 	}
-	var notes []string
 	if d.remote, notes, err = remoteCacheOf(top["remoteCache"]); err != nil {
 		return document{}, err
 	}
@@ -238,6 +253,9 @@ func task(id string, raw json.RawMessage) (port.Step, error) {
 		return port.Step{}, err
 	}
 	if s.Inputs, s.Deferred, err = inputsOf(fields["inputs"], where+" inputs"); err != nil {
+		return port.Step{}, err
+	}
+	if err := decode(fields["description"], &s.Description, where+" description", "a string"); err != nil {
 		return port.Step{}, err
 	}
 	if err := decode(fields["tags"], &s.Tags, where+" tags", "a list of strings"); err != nil {
@@ -566,6 +584,9 @@ func taskOf(s port.Step) ordered {
 	}
 	if len(s.Tags) > 0 {
 		t = append(t, pair{"tags", s.Tags})
+	}
+	if s.Description != "" {
+		t = append(t, pair{"description", s.Description})
 	}
 	if s.OutputsSet {
 		t = append(t, pair{"outputs", s.Outputs})

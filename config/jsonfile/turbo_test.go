@@ -34,7 +34,10 @@ func TestARealTurboJSONLoadsAndNamesTheKeysItIgnores(t *testing.T) {
 	if len(g.Steps) != 3 || !g.Steps[0].Script || !reflect.DeepEqual(g.Steps[0].Outputs, []string{"dist/**"}) || !reflect.DeepEqual(g.Steps[2].Declared, []string{"CI"}) {
 		t.Fatalf("steps %+v", g.Steps)
 	}
-	want := []string{"turbo.json: key tags", `turbo.json: task "build" key description`}
+	if g.Steps[0].Description != "compile" {
+		t.Errorf("description %q", g.Steps[0].Description)
+	}
+	want := []string{"turbo.json: key tags"}
 	for _, w := range want {
 		if !slices.ContainsFunc(cfg.Notices, func(n string) bool { return strings.HasPrefix(n, w) && strings.Contains(n, "is ignored: ") }) {
 			t.Errorf("no notice starting %q in %q", w, cfg.Notices)
@@ -51,7 +54,7 @@ func TestARealTurboJSONLoadsAndNamesTheKeysItIgnores(t *testing.T) {
 func TestKeysThatChangeBehaviourAreErrorsNotWarnings(t *testing.T) {
 	cases := map[string]struct{ file, want string }{
 		"pipeline":     {`{"pipeline": {"build": {}}}`, `renamed tasks in Turborepo 2 (fix: rename the key to "tasks")`},
-		"futureFlags":  {`{"futureFlags": {"filterUsingTasks": true, "x": 1}, "tasks": {"b": {}}}`, "futureFlags filterUsingTasks changes how Turborepo resolves tasks"},
+		"futureFlags":  {`{"futureFlags": {"filterUsingTasks": 1}, "tasks": {"b": {}}}`, "futureFlags filterUsingTasks must be true or false"},
 		"envMode":      {`{"envMode": "paranoid", "tasks": {"b": {}}}`, `envMode "paranoid" is not loose or strict`},
 		"unknown":      {`{"banana": 1, "tasks": {"b": {}}}`, `unknown key "banana"`},
 		"task extends": {`{"tasks": {"b": {"extends": false}}}`, `unknown key "extends" in task "b"`},
@@ -64,13 +67,13 @@ func TestKeysThatChangeBehaviourAreErrorsNotWarnings(t *testing.T) {
 	}
 }
 
-func TestFutureFlagsThatDoNotChangeTasksWarnByName(t *testing.T) {
-	cfg, err := jsonfile.Parse("turbo.json", []byte(`{"futureFlags": {"zeta": true, "longerSignatureKey": true}, "tasks": {"b": {}}}`))
+func TestUnknownFutureFlagsWarnByName(t *testing.T) {
+	cfg, err := jsonfile.Parse("turbo.json", []byte(`{"futureFlags": {"zeta": true, "alpha": false, "longerSignatureKey": true}, "tasks": {"b": {}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Notices) != 1 || cfg.Notices[0] != "turbo.json: futureFlags longerSignatureKey, zeta are ignored: they do not change how shinsoku resolves tasks" {
-		t.Errorf("notices %q", cfg.Notices)
+	if len(cfg.Notices) != 1 || cfg.Notices[0] != "turbo.json: futureFlags alpha, zeta are ignored: shinsoku does not know them" || !cfg.Gates[0].Future.LongerSignatureKey {
+		t.Errorf("notices %q, flags %+v", cfg.Notices, cfg.Gates[0].Future)
 	}
 	if _, err := jsonfile.Parse("turbo.json", []byte(`{"futureFlags": {}, "tasks": {"b": {}}}`)); err != nil {
 		t.Fatal(err)

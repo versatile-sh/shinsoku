@@ -69,12 +69,17 @@ func pruneCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	if err != nil {
 		return err
 	}
+	configGate, _ := gate()
+	configFiles, err := withGlobalFiles(ctx, env, configGate)
+	if err != nil {
+		return err
+	}
 	if js {
 		if !*gitignore || !inGitRepo(env.Dir) {
 			ignored = nil
 		}
 		return pruneJS(prune.JSOptions{
-			Root: env.Dir, Out: filepath.Clean(dir), Targets: targets, ConfigFiles: formatFiles(env), Ignored: ignored,
+			Root: env.Dir, Out: filepath.Clean(dir), Targets: targets, ConfigFiles: configFiles, Ignored: ignored,
 			Docker: *docker, Production: *production, Workspace: env.workspaceFiles(),
 		}, *out, stdout)
 	}
@@ -95,7 +100,7 @@ func pruneCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 		}
 	}
 	opts := prune.Options{
-		Root: env.Dir, Out: filepath.Clean(dir), ConfigFiles: formatFiles(env), Skip: []string{".git", stateDir}, Docker: *docker,
+		Root: env.Dir, Out: filepath.Clean(dir), ConfigFiles: configFiles, Skip: []string{".git", stateDir}, Docker: *docker,
 		Tasks: []prune.Task{{ID: "prune", Dir: ".", Packages: patterns, Test: true}},
 	}
 	match, hasInputs, err := inputMatcher(g)

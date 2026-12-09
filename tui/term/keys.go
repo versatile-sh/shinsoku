@@ -47,6 +47,10 @@ func decode(b []byte) (tui.Key, int, bool) {
 		return tui.Key{Code: tui.KeyBackspace}, 1, true
 	case c == 0x03:
 		return tui.Key{Code: tui.KeyCtrlC}, 1, true
+	case c == 0x1a:
+		return tui.Key{Code: tui.KeyCtrlZ}, 1, true
+	case c == '\t':
+		return tui.Key{Code: tui.KeyTab}, 1, true
 	case c < 0x20:
 		return tui.Key{}, 1, false
 	case c < 0x80:

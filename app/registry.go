@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -21,7 +22,7 @@ import (
 )
 
 // Registry holds the adapters by name; Fallbacks are the config formats read only when no Formats file exists.
-// Commands runs the go listings and tool commands a cache key reads.
+// Commands runs the go listings and tool commands a cache key reads; HTTP posts the OpenTelemetry export (nil: default).
 type Registry struct {
 	Sources   map[string]port.StepSource
 	Executors map[string]port.Executor
@@ -32,6 +33,7 @@ type Registry struct {
 	Caches    map[string]func(root string) port.Cache
 	Commands  golist.Runner
 	Workspace port.WorkspaceReader
+	HTTP      *http.Client
 }
 
 // DefaultRegistry wires the adapters this build ships; environ is what every step inherits.

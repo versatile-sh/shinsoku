@@ -111,7 +111,8 @@ func (x *taskPicker) tagsOf(pkg string) ([]string, error) {
 
 func (x *taskPicker) one(ctx context.Context, s filter.Selector) ([]string, error) {
 	s.Exclude = false
-	if !s.TaskLevel() {
+	byTasks := x.g.Future.FilterUsingTasks && !s.TaskLevel()
+	if !s.TaskLevel() && !byTasks {
 		set, err := x.packages(ctx, s)
 		if err != nil {
 			return nil, err
@@ -119,6 +120,9 @@ func (x *taskPicker) one(ctx context.Context, s filter.Selector) ([]string, erro
 		return inPackages(x.g, set), nil
 	}
 	base, err := x.base(ctx, s)
+	if byTasks {
+		base, err = x.inputBase(ctx, s)
+	}
 	if err != nil {
 		return nil, err
 	}

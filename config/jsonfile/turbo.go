@@ -5,16 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
 	"github.com/versatile-sh/shinsoku/port"
 )
 
-const topFix = "$schema, tasks, globalDependencies, globalEnv (or env), globalPassThroughEnv, envMode, concurrency, cache, cacheDir, cacheMaxAge, cacheMaxSize, tools, ui, boundaries, remoteCache and agentGuidance; the keys of the turbo.json table in the README are accepted and ignored or refused by name"
+const topFix = "$schema, tasks, globalDependencies, globalEnv (or env), globalPassThroughEnv, envMode, concurrency, cache, cacheDir, cacheMaxAge, cacheMaxSize, tools, ui, boundaries, remoteCache, futureFlags, global (with futureFlags.globalConfiguration), experimentalObservability and agentGuidance; the keys of the turbo.json table in the README are accepted and ignored or refused by name"
 
-const taskFix = "command, dependsOn, inputs, outputs, outputLogs, cache, env, passThroughEnv, dir, locks, isolate, timeout, go, persistent, interactive, interruptible, with and tags; description is accepted and ignored"
+const taskFix = "command, dependsOn, inputs, outputs, outputLogs, cache, env, passThroughEnv, dir, locks, isolate, timeout, go, persistent, interactive, interruptible, with, tags and description"
 
 type reason struct{ key, why string }
 
@@ -26,17 +25,13 @@ var ignoredTopTable = []reason{
 	{"dangerouslyDisablePackageManagerCheck", "shinsoku reads the manager from packageManager, devEngines or the lockfile; TURBO_DANGEROUSLY_DISABLE_PACKAGE_MANAGER_CHECK=true reads a workspace with none as npm"},
 }
 
-var ignoredTaskTable = []reason{
-	{"description", "it only documents the task"},
-}
-
-var semanticFlags = []string{"affectedUsingTaskInputs", "filterUsingTasks", "globalConfiguration"}
+var ignoredTaskTable = []reason{}
 
 func ignoredTop() []string { return keysOf(ignoredTopTable) }
 
 func ignoredTask() []string { return keysOf(ignoredTaskTable) }
 
-func rejectedTop() []string { return []string{"pipeline", "futureFlags"} }
+func rejectedTop() []string { return []string{"pipeline"} }
 
 func keysOf(t []reason) []string {
 	out := make([]string, len(t))
@@ -51,21 +46,6 @@ func ignoredKeys(top map[string]json.RawMessage) ([]string, error) {
 		return nil, errors.New(`pipeline was renamed tasks in Turborepo 2 (fix: rename the key to "tasks")`)
 	}
 	var out []string
-	if raw := top["futureFlags"]; raw != nil {
-		var flags map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &flags); err != nil {
-			return nil, errors.New("futureFlags must be a JSON object")
-		}
-		names := slices.Sorted(maps.Keys(flags))
-		for _, name := range names {
-			if slices.Contains(semanticFlags, name) {
-				return nil, fmt.Errorf("futureFlags %s changes how Turborepo resolves tasks, and shinsoku does not implement it (fix: remove the flag, or run turbo)", name)
-			}
-		}
-		if len(names) > 0 {
-			out = append(out, fmt.Sprintf("futureFlags %s are ignored: they do not change how shinsoku resolves tasks", strings.Join(names, ", ")))
-		}
-	}
 	for _, r := range ignoredTopTable {
 		if top[r.key] != nil {
 			out = append(out, fmt.Sprintf("key %s is ignored: %s", r.key, r.why))

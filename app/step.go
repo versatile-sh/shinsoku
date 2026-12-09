@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -34,6 +35,7 @@ type stepRunner struct {
 	tty       *os.File
 	ttyHeld   bool
 	tui       bool
+	inputs    map[string]*os.File
 }
 
 func newStepRunner(env Env, executor port.Executor, dir port.RunDir) *stepRunner {
@@ -111,7 +113,44 @@ func (r *stepRunner) run(ctx context.Context, step port.Step) port.Outcome {
 		defer r.releaseTerminal()
 		inv.Stdin = r.tty
 	}
+	if step.Interactive && r.tui {
+		in, done, err := r.openInput(step.ID)
+		if err != nil {
+			return port.Outcome{Status: schema.StatusFailed, Reason: "open the input of an interactive task: " + err.Error(), ExitCode: schema.NoExit}
+		}
+		defer done()
+		inv.Stdin = in
+	}
 	return r.execute(ctx, step, inv)
+}
+
+func (r *stepRunner) openInput(id string) (*os.File, func(), error) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	r.mu.Lock()
+	if r.inputs == nil {
+		r.inputs = map[string]*os.File{}
+	}
+	r.inputs[id] = write
+	r.mu.Unlock()
+	return read, func() {
+		r.mu.Lock()
+		delete(r.inputs, id)
+		r.mu.Unlock()
+		_ = write.Close()
+		_ = read.Close()
+	}, nil
+}
+
+func (r *stepRunner) input(id string) io.Writer {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if w, ok := r.inputs[id]; ok {
+		return w
+	}
+	return nil
 }
 
 func (r *stepRunner) taskEnv(id string) map[string]string {
