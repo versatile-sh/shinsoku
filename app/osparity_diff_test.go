@@ -23,6 +23,7 @@ var parityFixture = map[string]string{
 	"package.json":                `{"name":"root","private":true,"packageManager":"npm@10.9.0","workspaces":["packages/*","apps/*"]}`,
 	"package-lock.json":           `{"name":"root","lockfileVersion":3,"requires":true,"packages":{}}`,
 	"turbo.json":                  `{"tasks":{"build":{"dependsOn":["^build"],"outputs":["dist/**"]},"lint":{"inputs":["src/**"]}}}`,
+	"shinsoku.json":               `{"cache":{"agreements":1},"tasks":{"build":{"dependsOn":["^build"],"outputs":["dist/**"]},"lint":{"inputs":["src/**"]}}}`,
 	"packages/ui/package.json":    `{"name":"ui","version":"1.0.0","scripts":{"build":"node build.js","lint":"node lint.js"}}`,
 	"packages/ui/src/index.ts":    "export const ui = 1\n",
 	"packages/ui/src/deep/a.ts":   "export const a = \"a\"\n",
@@ -90,7 +91,11 @@ func turboBinary(t *testing.T) string {
 	if prefix == "" {
 		t.Fatal("SHINSOKU_TURBO_PREFIX names the npm prefix that holds turbo")
 	}
-	found, err := filepath.Glob(filepath.Join(prefix, "node_modules", "@turbo", "*", "bin", "turbo*"))
+	name := "turbo"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	found, err := filepath.Glob(filepath.Join(prefix, "node_modules", "@turbo", "*", "bin", name))
 	if err != nil || len(found) != 1 {
 		t.Fatalf("turbo under %s: %v %v", prefix, found, err)
 	}
