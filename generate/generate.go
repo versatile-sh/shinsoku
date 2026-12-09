@@ -46,7 +46,7 @@ type File struct {
 }
 
 // Reserved are the flag names a prompt may not take, because gen reads them itself.
-var Reserved = []string{"cwd", "destination", "dry-run", "force", "help", "h"}
+var Reserved = []string{"cwd", "root", "args", "destination", "dry-run", "force", "help", "h"}
 
 var promptName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
 
