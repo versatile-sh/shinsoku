@@ -246,7 +246,11 @@ func selectFor(fsys iofs.FS, g *parsed, w port.Workspace, keep []string) (select
 		starts = append(starts, p)
 	}
 	for _, p := range starts[1:] {
-		for _, d := range p.Deps {
+		peers, err := workspacePeers(fsys, p.Dir, all)
+		if err != nil {
+			return selection{}, err
+		}
+		for _, d := range append(slices.Clone(p.Deps), peers...) {
 			if kept[d] {
 				continue
 			}
@@ -308,6 +312,26 @@ func descOf(g *parsed, d lockDep) string {
 		return berryDesc(d.name, d.spec)
 	}
 	return d.name + "@" + d.spec
+}
+
+func workspacePeers(fsys iofs.FS, dir string, ws map[string]bool) ([]string, error) {
+	var mf struct {
+		Peers map[string]string `json:"peerDependencies"`
+	}
+	data, err := iofs.ReadFile(fsys, path.Join(dir, "package.json"))
+	if err != nil {
+		return nil, fmt.Errorf("%s/package.json: %w", dir, err)
+	}
+	if err := json.Unmarshal(data, &mf); err != nil {
+		return nil, fmt.Errorf("%s/package.json: %w", dir, err)
+	}
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(mf.Peers)) {
+		if ws[name] {
+			out = append(out, name)
+		}
+	}
+	return out, nil
 }
 
 func workspaceRefs(fsys iofs.FS, p port.Package, kept map[string]bool) ([]lockDep, error) {

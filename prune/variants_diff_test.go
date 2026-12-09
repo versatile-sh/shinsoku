@@ -27,6 +27,8 @@ type variant struct {
 
 const versionOfMS = "process.stdout.write(require(require.resolve('ms/package.json', {paths: ['packages/b']})).version)"
 
+const pinnedVersions = "const v = (n, from) => require(require.resolve(n + '/package.json', {paths: [from]})); const at = (n, from) => require('path').dirname(require.resolve(n + '/package.json', {paths: [from]})); process.stdout.write([v('ms', at('debug', 'apps/web')).version, v('ms', 'packages/b').version, v('wrappy', at('once', 'packages/a')).version].join(' '))"
+
 const patchedMS = "process.stdout.write(String(require(require.resolve('ms', {paths: ['packages/b']})).patched))"
 
 var npmInstall = []string{"npm", "install", "--ignore-scripts", "--no-audit", "--no-fund"}
@@ -35,10 +37,10 @@ var variants = map[string]variant{
 	"npm overrides": {
 		fixture: "npm",
 		edit: func(t *testing.T, dir string) {
-			setJSON(t, dir, "package.json", "overrides", map[string]any{"ms": "2.1.2"})
+			setJSON(t, dir, "package.json", "overrides", map[string]any{"debug": map[string]any{"ms": "2.1.1"}, "wrappy": "1.0.1"})
 		},
 		regen: [][]string{npmInstall},
-		probe: versionOfMS, want: "2.1.2",
+		probe: pinnedVersions, want: "2.1.1 2.1.3 1.0.1",
 	},
 	"yarn 1 resolutions": {
 		fixture: "yarn",
@@ -52,11 +54,11 @@ var variants = map[string]variant{
 		fixture: "pnpm",
 		edit: func(t *testing.T, dir string) {
 			appendFile(t, filepath.Join(dir, "pnpm-workspace.yaml"), "catalog:\n  ms: 2.1.3\n")
-			setJSON(t, dir, "packages/b/package.json", "dependencies", map[string]any{"d": "*", "ms": "catalog:"})
-			setJSON(t, dir, "package.json", "pnpm", map[string]any{"overrides": map[string]any{"once": "1.4.0"}})
+			setJSON(t, dir, "packages/b/package.json", "dependencies", map[string]any{"d": "workspace:*", "ms": "catalog:"})
+			setJSON(t, dir, "package.json", "pnpm", map[string]any{"overrides": map[string]any{"wrappy": "1.0.1"}})
 		},
 		regen: [][]string{{"pnpm", "install", "--no-frozen-lockfile", "--ignore-scripts"}},
-		probe: versionOfMS, want: "2.1.3",
+		probe: pinnedVersions, want: "2.1.2 2.1.3 1.0.1",
 	},
 	"npm workspace peer": {
 		fixture: "npm",

@@ -116,6 +116,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 ### Fixed
 
 - `prune` of a yarn 1 workspace keeps the descriptor a root `resolutions` entry adds to a lockfile key, so `yarn install --frozen-lockfile` accepts the pruned lockfile; it dropped it before.
+- `prune` drops the `peerDependencies` reference of a kept package to a workspace package the prune leaves out, as it does for the other dependency groups, so `npm ci` on the pruned output no longer asks the registry for that name and rejects the lockfile.
 - `boundaries`: a backslash-newline in a template literal counts as a line, so later imports are reported on their own line; a comment or regular expression holding `}` inside `${...}` no longer ends the expression; a tsconfig `paths` import resolves through the longest matching prefix, as TypeScript does; with `shinsoku.yml`, a `turbo.json` that declares `boundaries` exits 2 with the fix instead of lending its rules. CI runs the Turborepo parity test of `boundaries` against `turbo@2.11.14` (label `turbodiff`, or a full run).
 - `boundaries` with `shinsoku.yml`: a fallback `turbo.json` or `turbo.jsonc` that does not parse now fails the command (exit 2, naming the file) instead of being skipped.
 - `watch`: a run that needs a step the persistent run of another watched task holds, such as a `with` sibling of a running dev server, fails at once naming the step and its holder, instead of waiting until watch stops. Each run takes the locks of all its steps at once.
