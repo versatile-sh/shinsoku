@@ -155,7 +155,7 @@ func (lx *lexer) next() (token, bool) {
 			for end < len(lx.src) && lx.src[end] != '\n' {
 				end++
 			}
-			lx.comment(lx.src[lx.at:end])
+			lx.comment(lx.src[lx.at:end], lx.line)
 			lx.at = end
 		case c == '/' && lx.peek(1) == '*':
 			lx.blockComment()
@@ -199,14 +199,17 @@ func (lx *lexer) peek(n int) byte {
 	return 0
 }
 
-func (lx *lexer) comment(text []byte) {
+func (lx *lexer) comment(text []byte, line int) {
+	if lx.prev.kind != 0 && lx.prev.line == line {
+		return
+	}
 	if strings.Contains(string(text), IgnoreMarker) {
 		lx.ignored = lx.line
 	}
 }
 
 func (lx *lexer) blockComment() {
-	start := lx.at
+	start, line := lx.at, lx.line
 	lx.at += 2
 	for lx.at < len(lx.src) && !(lx.src[lx.at] == '*' && lx.peek(1) == '/') {
 		if lx.src[lx.at] == '\n' {
@@ -215,7 +218,7 @@ func (lx *lexer) blockComment() {
 		lx.at++
 	}
 	lx.at = min(lx.at+2, len(lx.src))
-	lx.comment(lx.src[start:lx.at])
+	lx.comment(lx.src[start:lx.at], line)
 }
 
 func (lx *lexer) quoted(q byte) token {
@@ -253,6 +256,9 @@ func (lx *lexer) template() {
 			lx.at++
 			return
 		case c == '\\':
+			if lx.peek(1) == '\n' {
+				lx.line++
+			}
 			lx.at++
 		case c == '\n':
 			lx.line++
@@ -266,27 +272,20 @@ func (lx *lexer) template() {
 }
 
 func (lx *lexer) expression() {
-	for depth := 1; lx.at < len(lx.src); {
-		c := lx.src[lx.at]
-		switch c {
-		case '{':
+	lx.prev = token{kind: tokPunct, text: "{", line: lx.line}
+	for depth := 1; ; {
+		t, ok := lx.next()
+		switch {
+		case !ok:
+			return
+		case t.kind == tokPunct && t.text == "{":
 			depth++
-		case '}':
+		case t.kind == tokPunct && t.text == "}":
 			depth--
 			if depth == 0 {
-				lx.at++
 				return
 			}
-		case '\n':
-			lx.line++
-		case '\'', '"':
-			lx.quoted(c)
-			continue
-		case '`':
-			lx.template()
-			continue
 		}
-		lx.at++
 	}
 }
 

@@ -518,7 +518,7 @@ Here `web` depends on `a`, which depends on `b`, so its `dependencies` (every pa
 | `tag-denied` | A package with a tag has a dependency (or dependent), directly or through others, whose tag or name the tag's `deny` lists. `path` is the shortest chain of workspace edges, importer first. |
 | `tag-not-allowed` | The same, for a package that matches nothing in the tag's `allow`; a package without tags matches nothing. |
 
-A comment holding `@boundaries-ignore` that ends on the line before an import, or before it on its own line, skips that import. Tags are the `tags` of a package `turbo.json` (or `turbo.jsonc`). The rules are the `boundaries` key of the root `shinsoku.json` or `turbo.json`, in Turborepo's shape:
+A comment holding `@boundaries-ignore` that ends on the line before an import, or comes before it on the import's line, skips that import; a comment that follows code on its own line skips nothing, as in Turborepo. A tsconfig `paths` import takes the pattern TypeScript takes: an exact one, else the one with the longest prefix before `*`. Tags are the `tags` of a package `turbo.json` (or `turbo.jsonc`). The rules are the `boundaries` key of the configuration file shinsoku reads, the root `shinsoku.json` or `turbo.json`, in Turborepo's shape. `shinsoku.yml` cannot declare them, and a `turbo.json` with `boundaries` next to it exits 2 with the fix, instead of lending its rules:
 
 ```json
 {

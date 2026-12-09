@@ -132,16 +132,17 @@ func resolve(p Package, file, spec string) (string, bool) {
 	case strings.HasPrefix(spec, "/"):
 		return path.Clean(strings.TrimPrefix(spec, "/")), true
 	}
+	target, longest := "", -1
 	for _, a := range p.Aliases {
 		before, after, star := strings.Cut(a.Pattern, "*")
 		switch {
 		case !star && spec == a.Pattern:
 			return path.Clean(a.Target), true
-		case star && strings.HasPrefix(spec, before) && strings.HasSuffix(spec, after) && len(spec) >= len(before)+len(after):
-			return path.Clean(strings.Replace(a.Target, "*", spec[len(before):len(spec)-len(after)], 1)), true
+		case star && len(before) > longest && strings.HasPrefix(spec, before) && strings.HasSuffix(spec, after) && len(spec) >= len(before)+len(after):
+			target, longest = path.Clean(strings.Replace(a.Target, "*", spec[len(before):len(spec)-len(after)], 1)), len(before)
 		}
 	}
-	return "", false
+	return target, longest >= 0
 }
 
 // CheckTags returns the tag rules broken in w: for each package with a tag that has rules, every dependency, and every
