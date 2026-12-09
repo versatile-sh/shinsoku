@@ -20,8 +20,8 @@ type Console interface {
 	Size() (int, int, error)
 }
 
-// Config is what a Program needs; Tick paces log reads and redraws, Cancel cancels the run as an interrupt does.
-// LogPath is the absolute path of a task's full log; Shown turns a path into the text the user sees.
+// Config is what a Program needs: Tick paces redraws, Cancel cancels the run, LogPath is a task's full log, Shown the
+// text the user sees for a path, and Input the stdin of an interactive task, or nil.
 type Config struct {
 	In      io.Reader
 	Out     io.Writer
@@ -36,6 +36,7 @@ type Config struct {
 	RunPath string
 	LogPath func(id string) string
 	Shown   func(path string) string
+	Input   func(id string) io.Writer
 }
 
 // Program is the interactive view of one run: feed it the scheduler's events and Run it on the terminal.
@@ -175,6 +176,7 @@ func (p *Program) Run(ctx context.Context) (err error) {
 			return nil
 		case k := <-keys:
 			apply(tui.KeyPressed{Key: k})
+			p.forward(st)
 		case <-p.wake:
 			for _, ev := range p.drain() {
 				apply(ev)
@@ -201,6 +203,16 @@ func (p *Program) Run(ctx context.Context) (err error) {
 				return err
 			}
 		}
+	}
+}
+
+func (p *Program) forward(st tui.State) {
+	id, data := st.Interacting(), st.Input()
+	if id == "" || len(data) == 0 || p.cfg.Input == nil {
+		return
+	}
+	if w := p.cfg.Input(id); w != nil {
+		_, _ = w.Write(data)
 	}
 }
 

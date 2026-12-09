@@ -172,15 +172,30 @@ func daemonClean(p daemonPaths, stdout io.Writer) error {
 		return err
 	}
 	var errs []error
-	for _, path := range []string{p.sock, p.sock + ".lock", p.log, filepath.Dir(daemon.RecordPath(p.root, "x"))} {
+	for _, path := range []string{p.sock, p.sock + ".lock", p.log} {
 		if err := os.RemoveAll(path); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if err := removeInside(p.root, filepath.Dir(daemon.RecordPath(".", "x"))); err != nil {
+		errs = append(errs, err)
 	}
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "removed the daemon state of %s\n", p.root)
+	return nil
+}
+
+func removeInside(dir, rel string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.RemoveAll(rel); err != nil {
+		return fmt.Errorf("%s: %w (a link out of the project is never followed)", filepath.Join(dir, rel), err)
+	}
 	return nil
 }
 

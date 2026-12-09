@@ -47,6 +47,7 @@ type cacheSpec struct {
 	access  cache.Sources
 	workers int
 	prof    *profiler
+	perms   bool
 }
 
 func (s *cacheSpec) keyID() string {
@@ -197,6 +198,9 @@ func (k *keyer) ingredients(ctx context.Context, def port.Step, command, units [
 	if in.Always, err = k.alwaysFiles(tree); err != nil {
 		return in, fmt.Errorf("always: %w", err)
 	}
+	if k.spec.perms {
+		in.Inputs, in.Always = k.withPermissions(in.Inputs), k.withPermissions(in.Always)
+	}
 	tools := slices.Clone(k.spec.full.Tools)
 	if usesGo(def) {
 		tools = append(tools, goTools...)
@@ -265,6 +269,17 @@ func deferredFiles(tree fingerprint.Tree, d port.DeferredInput) ([]cache.File, e
 		written[f.Path] = true
 	}
 	return slices.DeleteFunc(files, func(f cache.File) bool { return !written[f.Path] }), nil
+}
+
+func (k *keyer) withPermissions(files []cache.File) []cache.File {
+	out := make([]cache.File, len(files))
+	for i, f := range files {
+		out[i] = f
+		if info, err := os.Lstat(filepath.Join(k.env.Dir, filepath.FromSlash(f.Path))); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+			out[i].Digest += "+x"
+		}
+	}
+	return out
 }
 
 func (k *keyer) alwaysFiles(tree fingerprint.Tree) ([]cache.File, error) {

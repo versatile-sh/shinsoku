@@ -52,7 +52,32 @@ func loadConfig(env Env) (port.Config, error) {
 	if err != nil {
 		return port.Config{}, err
 	}
-	return expandWorkspace(env, cfg, found[0].File(), data)
+	if cfg, err = expandWorkspace(env, cfg, found[0].File(), data); err != nil {
+		return port.Config{}, err
+	}
+	for i := range cfg.Gates {
+		withGlobalInputs(&cfg.Gates[i])
+	}
+	return cfg, nil
+}
+
+func withGlobalInputs(g *port.Gate) {
+	if len(g.Inputs) == 0 {
+		return
+	}
+	rooted := make([]string, len(g.Inputs))
+	for i, glob := range g.Inputs {
+		body, neg := strings.CutPrefix(glob, "!")
+		rooted[i] = port.TurboRoot + strings.TrimPrefix(body, "./")
+		if neg {
+			rooted[i] = "!" + rooted[i]
+		}
+	}
+	for i, s := range g.Steps {
+		if len(s.Inputs) > 0 || s.DefaultInputs {
+			g.Steps[i].Inputs = slices.Concat(rooted, s.Inputs)
+		}
+	}
 }
 
 func (env Env) file(name string) string {
@@ -190,6 +215,7 @@ type runSpec struct {
 	logOrder   string
 	logPrefix  bool
 	records    *recordLog
+	showHash   bool
 }
 
 func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Writer) (schema.Report, port.RunDir, error) {
@@ -262,7 +288,7 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 		if output != nil {
 			output.rec = spec.records
 		}
-		lines := liveLines{inner: cacheObserver{inner: textreport.Live{W: live, Log: func(id string) string { return shown(runner.log(id)) }}, rc: runner.cache, w: live}, w: live, flag: spec.logs, per: perTaskLogs(g), served: runner.cache.plannedServed, servedNow: runner.cache.servedNow, key: runner.cache.keyOf, out: output}
+		lines := liveLines{inner: cacheObserver{inner: textreport.Live{W: live, Log: func(id string) string { return shown(runner.log(id)) }}, rc: runner.cache, w: live}, w: live, flag: spec.logs, per: perTaskLogs(g), served: runner.cache.plannedServed, servedNow: runner.cache.servedNow, key: runner.cache.keyOf, out: output, showHash: spec.showHash}
 		s := sched.Scheduler{Now: env.Now, Observer: lines, Run: runner.run}
 		opts := sched.Options{Jobs: jobs, FailFast: spec.failFast, Always: spec.always}
 		var res sched.Result
@@ -271,7 +297,7 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 			if spec.records != nil {
 				tee = outputObserver{out: output}
 			}
-			res = runInTerminal(ctx, env, s, g, opts, tee, live, liveOut(spec.asJSON, stdout, stderr), term.Config{Color: useColor(env), RunPath: shown(dir.Path), LogPath: runner.log, Shown: shown})
+			res = runInTerminal(ctx, env, s, g, opts, tee, live, liveOut(spec.asJSON, stdout, stderr), term.Config{Color: useColor(env), RunPath: shown(dir.Path), LogPath: runner.log, Shown: shown, Input: runner.input})
 		} else {
 			res = s.Execute(ctx, g, opts)
 		}
@@ -327,6 +353,7 @@ type liveLines struct {
 	servedNow func(id string) bool
 	key       func(id string) string
 	out       *taskOutput
+	showHash  bool
 }
 
 func (l liveLines) mode(id string) string {
@@ -346,6 +373,15 @@ func (l liveLines) Started(s port.Step) {
 			l.inner.Started(s)
 			l.out.start(s.ID)
 		}
+	case logsErrorsOnly:
+		if !l.showHash {
+			return
+		}
+		if l.served(s.ID) {
+			fmt.Fprintf(l.w, "%s: cache hit, replaying logs (no errors) %s\n", s.ID, cmp.Or(l.key(s.ID), "-"))
+			return
+		}
+		fmt.Fprintf(l.w, "%s: cache miss, executing %s (only logging errors)\n", s.ID, cmp.Or(l.key(s.ID), "-"))
 	}
 }
 

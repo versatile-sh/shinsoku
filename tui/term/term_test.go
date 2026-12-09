@@ -391,3 +391,59 @@ func TestFailedRunStaysOpenUntilQ(t *testing.T) {
 		t.Fatal("the final state was never drawn")
 	}
 }
+
+type inputSink struct {
+	mu   sync.Mutex
+	b    bytes.Buffer
+	more chan struct{}
+}
+
+func (s *inputSink) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	s.b.Write(p)
+	s.mu.Unlock()
+	s.more <- struct{}{}
+	return len(p), nil
+}
+
+func TestInteractiveTaskReceivesTheKeysTypedIntoIt(t *testing.T) {
+	t.Parallel()
+	started := make(chan struct{}, 1)
+	h := newHarness(t, func(ev tui.Event) {
+		if _, ok := ev.(tui.Started); ok {
+			started <- struct{}{}
+		}
+	})
+	sink := &inputSink{more: make(chan struct{}, 16)}
+	h.p.cfg.Steps = []tui.Planned{{ID: "dev", Interactive: true}}
+	h.p.cfg.Input = func(id string) io.Writer {
+		if id != "dev" {
+			t.Errorf("input asked for %s", id)
+		}
+		return sink
+	}
+	h.start(t.Context())
+	h.p.Started(port.Step{ID: "dev"})
+	<-started
+	if _, err := h.keys.Write([]byte("ia\r\x1az" + "ib")); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		select {
+		case <-sink.more:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the task got %q", sink.b.String())
+		}
+	}
+	sink.mu.Lock()
+	got := sink.b.String()
+	sink.mu.Unlock()
+	if got != "a\rb" {
+		t.Fatalf("the task got %q, want the keys typed while it was focused", got)
+	}
+	h.p.Finished(schema.StepRun{ID: "dev", Status: schema.StatusPassed})
+	h.p.Ended(schema.StatusPassed, time.Second)
+	if err := h.wait(t); err != nil {
+		t.Fatal(err)
+	}
+}

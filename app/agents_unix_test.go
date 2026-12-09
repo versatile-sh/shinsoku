@@ -31,3 +31,49 @@ func TestAgentGuidanceNeverWritesThroughASymlinkOutOfTheProject(t *testing.T) {
 		t.Fatalf("the symlink was replaced: %v", err)
 	}
 }
+
+func agentsProject(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"shinsoku.json": `{"agentGuidance": true, "tasks": {"t": {"command": "echo t"}}}`})
+	git(t, dir, "init", "-q", "-b", "main")
+	return dir
+}
+
+func TestAgentGuidanceWritesThroughALinkInsideTheProject(t *testing.T) {
+	dir := agentsProject(t)
+	writeFiles(t, dir, map[string]string{"docs/CLAUDE.md": "notes\n"})
+	if err := os.Symlink(filepath.Join("docs", "CLAUDE.md"), filepath.Join(dir, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	if r := cli(t, newEnv(t, dir), "run"); r.code != app.ExitOK || strings.Contains(r.stderr, "agentGuidance:") {
+		t.Fatalf("run: exit %d\n%s", r.code, r.stderr)
+	}
+	if fi, err := os.Lstat(filepath.Join(dir, "AGENTS.md")); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the symlink was replaced: %v", err)
+	}
+	if got := readFile(t, dir, "docs/CLAUDE.md"); !strings.HasPrefix(got, "notes\n\n<!-- shinsoku agent guidance: start -->") {
+		t.Fatalf("the link target holds:\n%s", got)
+	}
+}
+
+func TestAgentGuidanceRemovesItsTemporaryFileWhenTheWriteFails(t *testing.T) {
+	dir := agentsProject(t)
+	tmp := filepath.Join(dir, "AGENTS.md.shinsoku-tmp")
+	writeFiles(t, dir, map[string]string{"AGENTS.md.shinsoku-tmp": "stale\n"})
+	if err := os.Chmod(tmp, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if r := cli(t, newEnv(t, dir), "run"); r.code != app.ExitOK || strings.Count(r.stderr, "agentGuidance:") != 1 {
+		t.Fatalf("run with a read-only temporary file: exit %d\n%s", r.code, r.stderr)
+	}
+	if _, err := os.Lstat(tmp); !os.IsNotExist(err) {
+		t.Fatalf("the failed write left %s: %v", tmp, err)
+	}
+	if r := cli(t, newEnv(t, dir), "run"); r.code != app.ExitOK || strings.Contains(r.stderr, "agentGuidance:") {
+		t.Fatalf("the next run: exit %d\n%s", r.code, r.stderr)
+	}
+	if got := readFile(t, dir, "AGENTS.md"); !strings.Contains(got, "<!-- shinsoku agent guidance: end -->") {
+		t.Fatalf("AGENTS.md holds:\n%s", got)
+	}
+}
