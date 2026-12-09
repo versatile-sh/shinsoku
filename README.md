@@ -103,6 +103,8 @@ shinsoku <command> [flags]
 | `<task...>` | Short for `run <task...>` when the first word is not a command: `shinsoku build` is `shinsoku run build`. |
 | `ls [package...] [--packages] [--output=pretty\|json]` | Lists the tasks and, in a JS workspace, the package manager and every package with its directory. `ls <package...>` prints each named package: directory, the workspace packages it depends on, its dependents and its tasks. With `--packages`, lists the Go packages of each `go:` task. `--output=json` is `--json`. |
 | `report [run]` | Prints a run. The default is the latest. |
+| `config check [--json]` | Loads the configuration as `run` does and prints each problem with its file, line, key and fix; exit 2 when there is one. See [Editor support and `config check`](#editor-support-and-config-check). |
+| `schema [name] [--json]` | Lists the versioned shapes shinsoku prints or reads, or prints the JSON Schema of `shinsoku.yml`, `shinsoku.json` or `config-check`. |
 | `query packages\|tasks\|affected` | The workspace packages, the tasks, or what a change affects and why, as a table or stable JSON. See [Query](#query). |
 | `query '<graphql>'\|file.gql [--variables v]`, `query --schema` | A GraphQL query over the same data, printed as `{"data": ...}`; `--schema` prints the schema. See [GraphQL](#graphql). |
 | `cache status` | How many entries each task has, and the agreement streak. |
@@ -220,6 +222,38 @@ gates:
 `inputs` are globs of files the task reads, relative to the project. `outputs` are globs of files it writes; `outputs: []` says it writes none. `dir`, `env`, `timeout`, `locks` and `isolate: worktree` are per task. A gate may set `env`, `always` (globs that reach every task), `tools` (commands whose output is part of every key) and `cache`.
 
 The tree hash that keys the cache leaves out the `.vtc/` and `.shinsoku/` folders, so the records of a run never change a key.
+
+#### Editor support and `config check`
+
+`shinsoku init` writes the address of the JSON Schema of the file it creates: a `# yaml-language-server: $schema=...` line at the top of `shinsoku.yml`, a `$schema` key in `shinsoku.json`. An editor with a YAML or JSON language server then completes every key, shows its description and flags a mistyped one while you type. The schemas live in `docs/shinsoku.yml.schema.json` and `docs/shinsoku.json.schema.json`, are built from the keys the loader checks, and a test fails when the loader and a schema stop accepting the same keys. To add the reference to an existing file:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/versatile-sh/shinsoku/main/docs/shinsoku.yml.schema.json
+version: 1
+gates:
+  check:
+    steps:
+      - id: test
+        run: go test ./...
+```
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/versatile-sh/shinsoku/main/docs/shinsoku.json.schema.json",
+  "cache": {"agreements": 20},
+  "tasks": {"test": {"command": "go test ./...", "go": {}}}
+}
+```
+
+`shinsoku config check [--json]` runs the same load as `run`: unknown keys, duplicate ids, unknown needs, cycles, and the cache and remote settings. It prints each problem with its file, line, key and fix, and exits 2 when there is one:
+
+```text
+shinsoku.yml: 1 problem
+  shinsoku.yml:7: unknown key "nope" in a step
+    fix: a step takes id, run, needs, locks, env, dir, timeout, isolate, inputs, go, outputs, cache, persistent, interactive, interruptible and with
+```
+
+`--json` prints `{"schema": 1, "file", "ok", "gates", "tasks", "problems": [{"file", "line", "key", "message", "fix"}], "notices": []}`. The line is the one the loader reports, or the first line that names the key, and is left out when neither is known. `shinsoku schema` lists every versioned shape shinsoku prints or reads with its version, and `shinsoku schema <name>` prints the JSON Schema of `shinsoku.yml`, `shinsoku.json` or `config-check`; a version changes only when a field changes meaning or disappears.
 
 `shinsoku.json` uses `tasks`, `command` and `dependsOn` in the shape of `turbo.json`. `go` is `{packages, flags}` on a task.
 

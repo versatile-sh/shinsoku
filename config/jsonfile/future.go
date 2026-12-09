@@ -12,12 +12,8 @@ import (
 	"github.com/versatile-sh/shinsoku/port"
 )
 
-func futureFlagsOf(raw json.RawMessage) (port.FutureFlags, []string, error) {
-	var f port.FutureFlags
-	if raw == nil {
-		return f, nil, nil
-	}
-	known := map[string]*bool{
+func futureFlagTargets(f *port.FutureFlags) map[string]*bool {
+	return map[string]*bool{
 		"globalConfiguration": &f.GlobalConfiguration, "affectedUsingTaskInputs": &f.AffectedUsingTaskInputs,
 		"filterUsingTasks": &f.FilterUsingTasks, "watchUsingTaskInputs": &f.WatchUsingTaskInputs,
 		"hashFilePermissions": &f.HashFilePermissions, "errorsOnlyShowHash": &f.ErrorsOnlyShowHash,
@@ -25,6 +21,14 @@ func futureFlagsOf(raw json.RawMessage) (port.FutureFlags, []string, error) {
 		"pruneIncludesGlobalFiles": &f.PruneIncludesGlobalFiles, "strictTaskEntrypointSelection": &f.StrictTaskEntrypointSelection,
 		"experimentalObservability": &f.ExperimentalObservability,
 	}
+}
+
+func futureFlagsOf(raw json.RawMessage) (port.FutureFlags, []string, error) {
+	var f port.FutureFlags
+	if raw == nil {
+		return f, nil, nil
+	}
+	known := futureFlagTargets(&f)
 	fields, _, err := object(raw, "futureFlags", nil, "")
 	if err != nil {
 		return f, nil, err
@@ -100,6 +104,8 @@ func liftGlobal(top map[string]json.RawMessage, on bool) (map[string]json.RawMes
 
 var otelKeys = []string{"enabled", "protocol", "endpoint", "headers", "timeoutMs", "intervalMs", "resource", "metrics", "useRemoteCacheToken"}
 
+var otelMetricKeys = []string{"runSummary", "taskDetails", "runAttributes", "taskAttributes"}
+
 const otelFix = "otel takes enabled, protocol (grpc or http/protobuf), endpoint (https), headers, timeoutMs, intervalMs, resource, metrics and useRemoteCacheToken"
 
 func observabilityOf(raw json.RawMessage, on bool) (*port.Otel, error) {
@@ -161,7 +167,7 @@ func observabilityOf(raw json.RawMessage, on bool) (*port.Otel, error) {
 
 func otelMetrics(raw json.RawMessage, o *port.Otel) error {
 	where := "experimentalObservability otel metrics"
-	m, _, err := object(raw, where, []string{"runSummary", "taskDetails", "runAttributes", "taskAttributes"}, "metrics takes runSummary, taskDetails, runAttributes and taskAttributes")
+	m, _, err := object(raw, where, otelMetricKeys, "metrics takes runSummary, taskDetails, runAttributes and taskAttributes")
 	if err != nil {
 		return err
 	}

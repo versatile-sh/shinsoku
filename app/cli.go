@@ -127,6 +127,8 @@ var commands = []command{
 	watchCommand,
 	pruneCommand,
 	daemonCommand,
+	configCommand,
+	schemaCommand,
 	infoCommand,
 	binCommand,
 	docsCommand,
