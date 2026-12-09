@@ -5,11 +5,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	iofs "io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/versatile-sh/shinsoku/artifact"
 	"github.com/versatile-sh/shinsoku/port"
@@ -237,4 +239,65 @@ func restored(mode os.FileMode) os.FileMode {
 		return 0o666
 	}
 	return 0o444
+}
+
+type stampKey struct {
+	abs  string
+	size int64
+	mod  int64
+}
+
+func countingDigester(computed *int) artifact.Digester {
+	known := map[stampKey]string{}
+	return func(abs string, info iofs.FileInfo, compute func() (string, error)) (string, error) {
+		k := stampKey{abs, info.Size(), info.ModTime().UnixNano()}
+		if d, ok := known[k]; ok {
+			return d, nil
+		}
+		*computed++
+		d, err := compute()
+		if err == nil {
+			known[k] = d
+		}
+		return d, err
+	}
+}
+
+func TestMatchesWithReadsEachFileOnceWhileItsStatHolds(t *testing.T) {
+	root, blobs := t.TempDir(), t.TempDir()
+	f, body := file("out/a.txt", "built", 0o644)
+	write(t, root, f.Path, body, 0o644)
+	write(t, blobs, "0", body, 0o644)
+	open := func(int) (io.ReadCloser, error) { return os.Open(filepath.Join(blobs, "0")) }
+	var computed int
+	dg := countingDigester(&computed)
+	for range 3 {
+		if !artifact.MatchesWith(root, []string{"out/**"}, []port.OutputFile{f}, open, dg) {
+			t.Fatal("an intact set must match")
+		}
+	}
+	if computed != 2 {
+		t.Fatalf("digests computed = %d, want 2 (one blob, one output) across three checks", computed)
+	}
+}
+
+func TestMatchesWithHashesAgainWhenTheStatChanges(t *testing.T) {
+	root, blobs := t.TempDir(), t.TempDir()
+	f, body := file("out/a.txt", "built", 0o644)
+	write(t, root, f.Path, body, 0o644)
+	write(t, blobs, "0", body, 0o644)
+	open := func(int) (io.ReadCloser, error) { return os.Open(filepath.Join(blobs, "0")) }
+	var computed int
+	dg := countingDigester(&computed)
+	if !artifact.MatchesWith(root, []string{"out/**"}, []port.OutputFile{f}, open, dg) {
+		t.Fatal("an intact set must match")
+	}
+	write(t, root, f.Path, "BUILT", 0o644)
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(root, "out", "a.txt"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	if artifact.MatchesWith(root, []string{"out/**"}, []port.OutputFile{f}, open, dg) {
+		t.Fatal("a rewritten output must not match")
+	}
 }

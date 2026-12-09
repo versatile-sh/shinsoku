@@ -17,6 +17,9 @@ on:
       baseline:
         description: Ref of a shinsoku build the matrix also times, for a before and after in one job; empty skips it
         default: ""
+      scenarios:
+        description: Comma-separated matrix scenarios to run (cold, hit, hit-daemon, changed, dry, graph, prune, watch); empty runs all
+        default: ""
       only:
         description: One matrix fixture to run (echo, cobra, ws40 or ws300); empty runs each in its own job
         default: ""
@@ -142,9 +145,10 @@ jobs:
           REPS: ${{ inputs.reps || '5' }}
           ONLY: ${{ matrix.fixture }}
           BASELINE: ${{ inputs.baseline }}
+          SCENARIOS: ${{ inputs.scenarios }}
         run: |
           python3 -I tools/bench/matrix.py --shinsoku "$RUNNER_TEMP/bin/shinsoku" --turbo "$TURBO_BIN" --work "$RUNNER_TEMP/matrix" \
-            --reps "$REPS" --only "$ONLY" ${BASELINE:+--baseline "$RUNNER_TEMP/bin/shinsoku-baseline"} --out "$RUNNER_TEMP/matrix.json" --go-fixtures "$RUNNER_TEMP/fixtures" \
+            --reps "$REPS" --only "$ONLY" ${SCENARIOS:+--scenarios "$SCENARIOS"} ${BASELINE:+--baseline "$RUNNER_TEMP/bin/shinsoku-baseline"} --out "$RUNNER_TEMP/matrix.json" --go-fixtures "$RUNNER_TEMP/fixtures" \
             --profile-bin "$RUNNER_TEMP/bin/shinsoku-prof" --profiles "$RUNNER_TEMP/profiles" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Profile tops
         if: always()
