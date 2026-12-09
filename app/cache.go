@@ -735,6 +735,9 @@ type resultCache struct {
 	checks  []schema.CacheCheck
 	written atomic.Bool
 	slots   chan struct{}
+	seen    *fingerprint.Digests
+	seenOne sync.Once
+	began   time.Time
 }
 
 type earlyPrepare struct {
@@ -794,7 +797,7 @@ func openCache(ctx context.Context, env Env, spec *cacheSpec, run port.Gate, rep
 		k.dirty = git.Dirty
 	}
 	pre.decide(run, spec.mode)
-	rc := &resultCache{env: env, spec: spec, store: store, keyer: k, pre: pre, start: git, run: report.Name, live: live, units: map[string][]string{}, parts: map[string]*part{}, puts: map[string]port.CacheEntry{}, staged: map[string]string{}, slots: slotsOf(spec.workers)}
+	rc := &resultCache{env: env, spec: spec, store: store, keyer: k, pre: pre, start: git, run: report.Name, live: live, units: map[string][]string{}, parts: map[string]*part{}, puts: map[string]port.CacheEntry{}, staged: map[string]string{}, slots: slotsOf(spec.workers), began: env.Now()}
 	mode := "write-only: passing results are stored, none is used"
 	switch {
 	case spec.mode.Read && !spec.save:
@@ -1020,6 +1023,13 @@ func (rc *resultCache) printMiss(id string, pt *part, reason string, differ []st
 	_, _ = io.WriteString(rc.live, b.String())
 }
 
+func (rc *resultCache) verified() *fingerprint.Digests {
+	rc.seenOne.Do(func() {
+		rc.seen = fingerprint.OpenDigests(filepath.Join(rc.env.Dir, stateDir, "cache", "verified"), rc.env.Dir)
+	})
+	return rc.seen
+}
+
 func (rc *resultCache) commit(report *schema.Report, end gitState) error {
 	if rc == nil {
 		return nil
@@ -1058,6 +1068,9 @@ func (rc *resultCache) commit(report *schema.Report, end gitState) error {
 		}
 	}
 	rc.dropStaged()
+	if rc.seen != nil {
+		_ = rc.seen.Save()
+	}
 	drainRemote(rc.store, rc.live)
 	if report.Cache.Stored > 0 {
 		rc.evict()
