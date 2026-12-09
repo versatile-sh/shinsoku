@@ -24,7 +24,7 @@ var ignoredTopTable = []reason{
 	{"remoteCache", "shinsoku has no remote cache; results are cached on this machine"},
 	{"daemon", "Turborepo no longer uses it"},
 	{"noUpdateNotifier", "shinsoku has no update notifier"},
-	{"dangerouslyDisablePackageManagerCheck", "shinsoku does not check the package manager version"},
+	{"dangerouslyDisablePackageManagerCheck", "shinsoku reads the manager from packageManager, devEngines or the lockfile; TURBO_DANGEROUSLY_DISABLE_PACKAGE_MANAGER_CHECK=true reads a workspace with none as npm"},
 }
 
 var ignoredTaskTable = []reason{

@@ -68,3 +68,11 @@ func TestSinglePackageRefusesPackageTasksFiltersAndAMissingScript(t *testing.T) 
 		})
 	}
 }
+
+func TestThePackageManagerCheckVariableReadsOnePackageWithNoManagerAsNpm(t *testing.T) {
+	dir, extra := jsProject(t, map[string]string{"package.json": `{"scripts":{"build":"b"}}`, "turbo.json": `{"tasks":{"build":{}}}`})
+	r := cli(t, newEnv(t, dir, append(extra, "TURBO_DANGEROUSLY_DISABLE_PACKAGE_MANAGER_CHECK=true")...), "ls")
+	if r.code != app.ExitOK || !strings.Contains(r.stdout, "run npm run build") {
+		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+}

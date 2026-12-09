@@ -17,6 +17,7 @@ import (
 	"github.com/versatile-sh/shinsoku/core/cache"
 	"github.com/versatile-sh/shinsoku/core/plan"
 	"github.com/versatile-sh/shinsoku/port"
+	fsstore "github.com/versatile-sh/shinsoku/store/fs"
 	"github.com/versatile-sh/shinsoku/tui/term"
 )
 
@@ -66,6 +67,9 @@ type runOptions struct {
 	logOrder   string
 	logPrefix  string
 	single     bool
+	preflight  bool
+	uiFromEnv  bool
+	env        envRest
 }
 
 const (
@@ -82,6 +86,10 @@ const (
 )
 
 func parseRun(args []string, cpus int) (runOptions, error) {
+	return parseRunEnv(args, cpus, noEnv)
+}
+
+func parseRunEnv(args []string, cpus int, lookup lookupFunc) (runOptions, error) {
 	o := runOptions{}
 	fs := flagSet(runCommand)
 	fs.Var(dryValue{mode: &o.dry}, "dry", "")
@@ -132,12 +140,23 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	fs.StringVar(&o.logOrder, "log-order", "", "")
 	fs.StringVar(&o.logPrefix, "log-prefix", prefixAuto, "")
 	fs.BoolVar(&o.single, "single-package", false, "")
+	fs.BoolVar(&o.preflight, "preflight", false, "")
 	tasks, rest, err := parseArgsRest(runCommand, fs, args)
-	set := map[string]bool{}
-	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	cli := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { cli[f.Name] = true })
 	if err != nil {
 		return runOptions{}, err
 	}
+	fromEnv, err := applyEnvFlags(fs, cli, lookup, cpus)
+	if err != nil {
+		return runOptions{}, err
+	}
+	if o.env, err = readEnvRest(lookup, cli); err != nil {
+		return runOptions{}, err
+	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	o.uiFromEnv, o.summarize = fromEnv["ui"], o.summarize || o.env.summarize
 	o.tasks, o.passArgs = tasks, rest
 	o.logsFlag, o.jobsFlag, o.noInfer = set["output-logs"], set["concurrency"] || set["jobs"], !infer
 	if o.profile && o.anon {
@@ -157,6 +176,9 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 	}
 	if o.sources, err = cache.ParseSources(o.cache); err != nil {
 		return runOptions{}, badUsage(err.Error() + " (use local and remote with rw, r, w or nothing, for example --cache=local:r)")
+	}
+	if o.env.readOnly {
+		o.sources.Remote.Write = false
 	}
 	if o.dry != "" && o.asJSON {
 		o.dry = "json"
@@ -252,7 +274,7 @@ func (env Env) at(cwd string) (Env, error) {
 }
 
 func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) error {
-	o, err := parseRun(args, env.CPUs)
+	o, err := parseRunEnv(args, env.CPUs, env.lookup)
 	if err != nil {
 		return err
 	}
@@ -333,6 +355,9 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 	spec.logOrder, spec.logPrefix = order, o.logPrefix != prefixNone
 	report, dir, err := execute(ctx, env, spec, stdout, stderr)
 	if err != nil {
+		return err
+	}
+	if err := copyLogFile(env, o.env.logFile, dir); err != nil {
 		return err
 	}
 	if prof != nil {
@@ -449,4 +474,27 @@ func dryRun(ctx context.Context, env Env, g port.Gate, cached *cacheSpec, o runO
 		}
 	}
 	return env.Registry.reporter(asJSON).Plan(stdout, view)
+}
+
+func copyLogFile(env Env, target string, dir port.RunDir) error {
+	if target == "" {
+		return nil
+	}
+	target = filepath.Clean(env.file(target))
+	data, err := os.ReadFile(filepath.Join(dir.Path, fsstore.ReportFile))
+	if err != nil {
+		return fmt.Errorf("TURBO_LOG_FILE: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+		return fmt.Errorf("TURBO_LOG_FILE: %w", err)
+	}
+	root, err := os.OpenRoot(filepath.Dir(target))
+	if err != nil {
+		return fmt.Errorf("TURBO_LOG_FILE: %w", err)
+	}
+	defer root.Close()
+	if err := root.WriteFile(filepath.Base(target), data, 0o600); err != nil {
+		return fmt.Errorf("TURBO_LOG_FILE: %w", err)
+	}
+	return nil
 }

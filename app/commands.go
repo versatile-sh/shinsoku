@@ -20,7 +20,6 @@ import (
 	"github.com/versatile-sh/shinsoku/schema"
 	"github.com/versatile-sh/shinsoku/store/fs"
 	"github.com/versatile-sh/shinsoku/tui/term"
-	"github.com/versatile-sh/shinsoku/workspace"
 )
 
 const defaultGate = "check"
@@ -45,7 +44,7 @@ func loadConfig(env Env) (port.Config, error) {
 	default:
 		return port.Config{}, badUsage(fmt.Sprintf("both %s and %s are in %s, and shinsoku reads one (fix: keep one of them)", found[0].File(), found[1].File(), env.Dir))
 	}
-	data, err := os.ReadFile(filepath.Join(env.Dir, found[0].File()))
+	data, err := os.ReadFile(env.file(found[0].File()))
 	if err != nil {
 		return port.Config{}, err
 	}
@@ -56,10 +55,17 @@ func loadConfig(env Env) (port.Config, error) {
 	return expandWorkspace(env, cfg, found[0].File(), data)
 }
 
+func (env Env) file(name string) string {
+	if filepath.IsAbs(name) {
+		return name
+	}
+	return filepath.Join(env.Dir, name)
+}
+
 func present(env Env, formats []port.ConfigFormat) []port.ConfigFormat {
 	var found []port.ConfigFormat
 	for _, f := range formats {
-		if _, err := os.Stat(filepath.Join(env.Dir, f.File())); err == nil {
+		if _, err := os.Stat(env.file(f.File())); err == nil {
 			found = append(found, f)
 		}
 	}
@@ -112,7 +118,7 @@ func expandWorkspace(env Env, cfg port.Config, file string, data []byte) (port.C
 }
 
 func expandSingle(env Env, cfg port.Config, file, script string) (port.Config, error) {
-	manager, scripts, ok, err := workspace.Single(env.Dir)
+	manager, scripts, ok, err := env.workspaceFiles().Single(env.Dir)
 	if err != nil {
 		return port.Config{}, err
 	}
@@ -231,7 +237,7 @@ func execute(ctx context.Context, env Env, spec runSpec, stdout, stderr io.Write
 		report.Start, report.Status = env.Now().UTC(), schema.StatusUnaffected
 	} else {
 		runner := newStepRunner(env, spec.executor, dir)
-		runner.keepTmp = spec.keepTmp
+		runner.keepTmp, runner.tui = spec.keepTmp, spec.ui == term.UITUI
 		if spec.ui != term.UITUI {
 			runner.tty = env.Terminal
 		}

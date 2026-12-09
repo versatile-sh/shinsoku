@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -32,6 +33,7 @@ type stepRunner struct {
 	cache     *resultCache
 	tty       *os.File
 	ttyHeld   bool
+	tui       bool
 }
 
 func newStepRunner(env Env, executor port.Executor, dir port.RunDir) *stepRunner {
@@ -104,11 +106,20 @@ func (r *stepRunner) run(ctx context.Context, step port.Step) port.Outcome {
 	if out, ok := r.fromCache(ctx, step, inv); ok {
 		return out
 	}
+	inv.Env = r.taskEnv(step.ID)
 	if step.Interactive && r.claimTerminal() {
 		defer r.releaseTerminal()
 		inv.Stdin = r.tty
 	}
 	return r.execute(ctx, step, inv)
+}
+
+func (r *stepRunner) taskEnv(id string) map[string]string {
+	env := map[string]string{"TURBO_IS_TUI": strconv.FormatBool(r.tui)}
+	if key := r.cache.keyOf(id); key != "" {
+		env["TURBO_HASH"] = key
+	}
+	return env
 }
 
 func (r *stepRunner) claimTerminal() bool {
