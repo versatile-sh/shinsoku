@@ -526,6 +526,9 @@ func Encode(cfg port.Config) ([]byte, error) {
 		doc = append(doc, pair{"agentGuidance", true})
 	}
 	if cfg.Otel != nil {
+		if !g.Future.ExperimentalObservability {
+			return nil, fmt.Errorf(`experimentalObservability needs futureFlags.experimentalObservability (fix: set it, or drop the otel settings): %w`, port.ErrInvalid)
+		}
 		doc = append(doc, pair{"experimentalObservability", otelDoc(*cfg.Otel)})
 	}
 	if g.Future.GlobalConfiguration {

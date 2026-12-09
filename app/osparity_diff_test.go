@@ -134,6 +134,9 @@ func TestTheParityKeysAgreeAcrossSystems(t *testing.T) {
 		if err := json.Unmarshal(data, &k); err != nil {
 			t.Fatal(err)
 		}
+		if len(k.Shinsoku) < 4 || len(k.ShinsokuStrict) < 4 || len(k.Turbo) < 4 {
+			t.Fatalf("%s holds too few keys to compare: %+v", goos, k)
+		}
 		return k
 	}
 	linux := read("linux")
