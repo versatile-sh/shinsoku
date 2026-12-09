@@ -108,3 +108,28 @@ func TestCheckTagsFollowsEdgesTransitivelyBothWays(t *testing.T) {
 		t.Errorf("a package name in deny: %+v", got)
 	}
 }
+
+func TestScanCountsLinesAndCommentsTheWayTurborepoDoes(t *testing.T) {
+	src := "const a = `one \\\ntwo`;\n" +
+		"import { k } from \"kept\";\n" +
+		"call(); // @boundaries-ignore trails a statement\n" +
+		"import { r } from \"silenced\";\n" +
+		"const b = `${ /* } */ 1 } ${ /}/.test(s) } ${ x // }\n}`;\n" +
+		"import { e } from \"after-expression\";\n"
+	got := boundary.Scan([]byte(src))
+	want := []boundary.Import{{Spec: "kept", Line: 3}, {Spec: "silenced", Line: 5, Ignored: true}, {Spec: "after-expression", Line: 8}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("scan\n got %+v\nwant %+v", got, want)
+	}
+}
+
+func TestAnAliasResolvesThroughItsLongestMatchingPrefix(t *testing.T) {
+	aliases := []boundary.Alias{{Pattern: "@/*", Target: "packages/a/src/*"}, {Pattern: "@/legacy/*", Target: "packages/legacy/*"}}
+	for _, order := range [][]boundary.Alias{aliases, {aliases[1], aliases[0]}} {
+		p := boundary.Package{Name: "a", Dir: "packages/a", Aliases: order}
+		got := boundary.CheckImports(p, "packages/a/src/index.ts", []boundary.Import{{Spec: "@/legacy/x", Line: 1}, {Spec: "@/util", Line: 2}}, nil)
+		if len(got) != 1 || got[0].Kind != boundary.OutsidePackage || got[0].Target != "packages/legacy/x" {
+			t.Errorf("aliases %v: %+v", order, got)
+		}
+	}
+}

@@ -176,3 +176,13 @@ func TestBoundariesRefusesABrokenConfiguration(t *testing.T) {
 		t.Errorf("an argument: exit %d", r.code)
 	}
 }
+
+func TestBoundariesRefusesTurboRulesBesideAYAMLConfiguration(t *testing.T) {
+	dir, extra := boundariesProject(t, map[string]string{
+		"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: build\n        run: \"true\"\n",
+	})
+	r := cli(t, newEnv(t, dir, extra...), "boundaries")
+	if r.code != app.ExitUsage || !strings.Contains(r.stderr, "turbo.json declares boundaries") || !strings.Contains(r.stderr, "shinsoku.json") {
+		t.Errorf("exit %d\nstdout %s\nstderr %s", r.code, r.stdout, r.stderr)
+	}
+}

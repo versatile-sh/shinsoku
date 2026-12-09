@@ -115,24 +115,46 @@ func boundariesCmd(ctx context.Context, env Env, args []string, stdout, stderr i
 }
 
 func rootRules(env Env) (boundary.Rules, error) {
-	for _, f := range slices.Concat(env.Registry.Formats, env.Registry.Fallbacks) {
-		if !strings.HasSuffix(f.File(), ".json") && !strings.HasSuffix(f.File(), ".jsonc") {
-			continue
-		}
-		data, err := os.ReadFile(env.file(f.File()))
-		if errors.Is(err, iofs.ErrNotExist) {
-			continue
-		}
+	found := present(env, env.Registry.Formats)
+	if len(found) == 0 {
+		found = present(env, env.Registry.Fallbacks)
+	}
+	if len(found) == 0 {
+		return boundary.Rules{}, nil
+	}
+	name := found[0].File()
+	if jsonConfig(name) {
+		return rulesOf(env, name)
+	}
+	for _, f := range present(env, env.Registry.Fallbacks) {
+		r, err := rulesOf(env, f.File())
 		if err != nil {
 			return boundary.Rules{}, err
 		}
-		r, err := jsonfile.Boundaries(data)
-		if err != nil {
-			return boundary.Rules{}, fmt.Errorf("%s: %w", f.File(), err)
+		if len(r.Tags) > 0 || len(r.Implicit) > 0 {
+			return boundary.Rules{}, badUsage(fmt.Sprintf("%s declares boundaries, but shinsoku reads %s, which cannot declare them (fix: move the configuration to shinsoku.json)", f.File(), name))
 		}
-		return r, nil
 	}
 	return boundary.Rules{}, nil
+}
+
+func jsonConfig(name string) bool {
+	return strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".jsonc")
+}
+
+func rulesOf(env Env, name string) (boundary.Rules, error) {
+	data, err := os.ReadFile(env.file(name))
+	if errors.Is(err, iofs.ErrNotExist) {
+		return boundary.Rules{}, nil
+	}
+	if err != nil {
+		return boundary.Rules{}, err
+	}
+	r, err := jsonfile.Boundaries(data)
+	if err != nil {
+		return boundary.Rules{}, fmt.Errorf("%s: %w", name, err)
+	}
+	return r, nil
 }
 
 func checkBoundaries(ctx context.Context, env Env, g port.Gate, w port.Workspace, chosen map[string]bool, rules boundary.Rules) (boundariesDoc, error) {
