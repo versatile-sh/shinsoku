@@ -33,6 +33,7 @@ type taskOutput struct {
 	grouped  bool
 	prefixed bool
 	log      func(id string) string
+	rec      *recordLog
 	mu       sync.Mutex
 	follow   *term.Follower
 	followed map[string]bool
@@ -164,19 +165,21 @@ func (o *taskOutput) emit(w io.Writer, id string, data []byte) {
 		}
 		out.WriteString(prefix)
 		out.Write(rest[:i+1])
+		o.rec.add(id, levelStdout, string(rest[:i]))
 		rest = rest[i+1:]
 	}
 	if len(rest) >= partialCap {
 		out.WriteString(prefix)
 		out.Write(rest)
 		out.WriteByte('\n')
+		o.rec.add(id, levelStdout, string(rest))
 		rest = nil
 	}
 	o.partial[id] = bytes.Clone(rest)
 	if len(rest) == 0 {
 		delete(o.partial, id)
 	}
-	_, _ = w.Write(out.Bytes())
+	_, _ = plainOf(w).Write(out.Bytes())
 }
 
 func (o *taskOutput) flush(w io.Writer, id string) {
@@ -185,7 +188,8 @@ func (o *taskOutput) flush(w io.Writer, id string) {
 		return
 	}
 	delete(o.partial, id)
-	_, _ = io.WriteString(w, o.prefix(id)+string(rest)+"\n")
+	o.rec.add(id, levelStdout, string(rest))
+	_, _ = io.WriteString(plainOf(w), o.prefix(id)+string(rest)+"\n")
 }
 
 func (o *taskOutput) prefix(id string) string {
