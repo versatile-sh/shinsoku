@@ -123,6 +123,8 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Fixed
 
+- Writing a config as `shinsoku.json` keeps `futureFlags`, the `global` block and `experimentalObservability.otel`, which it used to drop.
+- `agentGuidance` follows up to 8 links in a row to reach `AGENTS.md`, as documented; it stopped at 7.
 - `daemon clean` removes the replay records inside the project only: a symbolic link out of the project on the way to `.shinsoku/cache/replay` fails the command instead of deleting the folder it points to.
 - `agentGuidance`: an `AGENTS.md` that is a relative symbolic link to a file in the project keeps its link, and the block goes into the target; it was replaced by a regular file. A failed write no longer leaves `AGENTS.md.shinsoku-tmp` behind.
 - `prune` of a yarn 1 workspace keeps the descriptor a root `resolutions` entry adds to a lockfile key, so `yarn install --frozen-lockfile` accepts the pruned lockfile; it dropped it before.
