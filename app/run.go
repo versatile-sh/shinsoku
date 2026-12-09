@@ -17,6 +17,7 @@ import (
 	"github.com/versatile-sh/shinsoku/core/cache"
 	"github.com/versatile-sh/shinsoku/core/plan"
 	"github.com/versatile-sh/shinsoku/port"
+	"github.com/versatile-sh/shinsoku/schema"
 	fsstore "github.com/versatile-sh/shinsoku/store/fs"
 	"github.com/versatile-sh/shinsoku/tui/term"
 )
@@ -369,7 +370,7 @@ func runCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Write
 		fmt.Fprintf(stderr, "profile: %s.json (trace events) and %s.md\n", base, base)
 	}
 	if !report.Succeeded() {
-		return errFailed
+		return highestExit(report)
 	}
 	rec.keep(env, spec, report, dir)
 	return nil
@@ -498,4 +499,20 @@ func copyLogFile(env Env, target string, dir port.RunDir) error {
 		return fmt.Errorf("TURBO_LOG_FILE: %w", err)
 	}
 	return nil
+}
+
+type taskExitError struct{ code int }
+
+func (taskExitError) Error() string { return errFailed.Error() }
+
+func (taskExitError) Is(target error) bool { return target == errFailed }
+
+func highestExit(r schema.Report) error {
+	code := ExitFail
+	for _, s := range r.Steps {
+		if s.Status == schema.StatusFailed && s.ExitCode > code {
+			code = s.ExitCode
+		}
+	}
+	return taskExitError{code: code}
 }

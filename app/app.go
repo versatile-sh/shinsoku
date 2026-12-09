@@ -24,7 +24,8 @@ import (
 // Version is the shinsoku version written into every report.
 const Version = version.Number
 
-// Exit codes: every step passed or runs agree; a step failed or runs differ; a usage or configuration error.
+// Exit codes: every step passed or runs agree; a step failed or runs differ; a usage or configuration error. A failed
+// run exits with the highest exit code of its failed steps instead of ExitFail when that code is above 1.
 const (
 	ExitOK    = 0
 	ExitFail  = 1
@@ -172,10 +173,15 @@ func shorthandCmd(ctx context.Context, env Env, args []string, stdout, stderr io
 }
 
 func exitCode(err error, stderr io.Writer) int {
-	var u usageError
+	var (
+		u      usageError
+		failed taskExitError
+	)
 	switch {
 	case err == nil:
 		return ExitOK
+	case errors.As(err, &failed):
+		return failed.code
 	case errors.Is(err, errFailed):
 		return ExitFail
 	case errors.Is(err, flag.ErrHelp):

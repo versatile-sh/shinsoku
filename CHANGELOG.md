@@ -44,6 +44,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Changed
 
+- `run` exits with the highest exit code of its failed tasks, as Turborepo does, instead of 1; a run whose failed tasks exited 1 or never exited (a timeout) still exits 1.
 - In loose env mode, `TURBO_API`, `TURBO_TOKEN`, `TURBO_TEAM`, `TURBO_REMOTE_CACHE_SIGNATURE_KEY`, `TURBO_SCM_BASE`, `TURBO_SCM_HEAD` and their `SHINSOKU_` forms no longer reach a key, so a token or key rotation keeps the cache. On a machine that exports any of them, every loose-mode key moves once.
 - The stream view prints what each task writes, line by line, prefixed `<package>:<task>: ` (or `<step>: `), before the task's end line; a cache hit replays its stored log the same way. `--output-logs` (and `outputLogs`) now chooses which task output is shown: `full` all, `new-only` none of the served tasks, `errors-only` only failed tasks, `hash-only` and `none` nothing. New `--log-order stream|grouped|auto` (and `TURBO_LOG_ORDER`; `auto` groups when `CI` is set) and `--log-prefix task|none|auto`. `--json` and the TUI are unchanged.
 - A run plans its cache keys once even when a folder they read changed less than 2 seconds before, as long as the folder still lists the same entries (by name and type) and is the same folder; a path that was absent must still be absent. When a run does plan them again, it says so (`cache: ... planned again`).

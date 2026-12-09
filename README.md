@@ -151,7 +151,7 @@ shinsoku <command> [flags]
 | `--executor name` | Which executor runs the commands. `local` is the default. |
 | `--cwd dir` | Read the configuration and `.shinsoku/` from `dir`. |
 
-Exit 0 when every task passed or was cached. Exit 1 when a task failed. Exit 2 for a usage or configuration error.
+Exit 0 when every task passed or was cached. When a task failed, `run` exits with the highest exit code of the failed tasks, as Turborepo does (1 when none exited with a code above 1, such as a timeout). Exit 2 for a usage or configuration error, which a task exiting 2 shares.
 
 Environment variables set the same options as Turborepo's. A flag wins over its variable, and a variable wins over the configuration file. An empty variable is unset; a bad value exits 2 and names the variable. A switch takes `true`, `1`, `false` or `0`.
 
