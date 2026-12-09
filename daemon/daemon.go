@@ -91,6 +91,15 @@ func SocketPath(environ []string, root, version string) (string, error) {
 	return filepath.Join(dir, hex.EncodeToString(sum[:12])+".sock"), nil
 }
 
+// LogPath is the log of the daemon of root that shinsoku daemon start writes, next to its socket.
+func LogPath(environ []string, root, version string) (string, error) {
+	sock, err := SocketPath(environ, root, version)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(sock, ".sock") + ".log", nil
+}
+
 func lookup(environ []string, name string) string {
 	for i := len(environ) - 1; i >= 0; i-- {
 		if v, ok := strings.CutPrefix(environ[i], name+"="); ok {
