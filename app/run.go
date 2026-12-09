@@ -401,6 +401,7 @@ func runRecorded(ctx context.Context, env Env, o runOptions, records *recordLog,
 	if err != nil {
 		return err
 	}
+	env.logPlan(stderr, scoped)
 	if o.parallel {
 		o.jobs = max(1, len(scoped.Steps))
 	}
