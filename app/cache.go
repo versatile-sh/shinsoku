@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -558,20 +559,21 @@ func (k *keyer) defaultFiles(ctx context.Context, tree fingerprint.Tree, dir str
 	if err != nil {
 		return nil, err
 	}
-	var paths []string
-	for _, p := range listed {
-		if inPackageDir(dir, p) {
-			paths = append(paths, p)
-		}
-	}
-	return tree.Paths(paths)
+	return tree.Paths(filesUnder(listed, dir))
 }
 
-func inPackageDir(dir, p string) bool {
+func filesUnder(sorted []string, dir string) []string {
 	if dir == "" || dir == "." {
-		return p != ".." && !strings.HasPrefix(p, "../")
+		return slices.DeleteFunc(slices.Clone(sorted), func(p string) bool { return p == ".." || strings.HasPrefix(p, "../") })
 	}
-	return p == dir || strings.HasPrefix(p, dir+"/")
+	prefix := dir + "/"
+	lo, _ := slices.BinarySearch(sorted, prefix)
+	hi := lo + sort.Search(len(sorted)-lo, func(i int) bool { return !strings.HasPrefix(sorted[lo+i], prefix) })
+	under := sorted[lo:hi:hi]
+	if i, ok := slices.BinarySearch(sorted, dir); ok {
+		return append(slices.Clip(under), sorted[i])
+	}
+	return under
 }
 
 func (k *keyer) worktreeFiles(ctx context.Context) ([]string, error) {
@@ -581,6 +583,7 @@ func (k *keyer) worktreeFiles(ctx context.Context) ([]string, error) {
 		return k.listed, k.listedErr
 	}
 	k.listed, k.listedErr = gitrepo.Repo{}.WorktreeFiles(ctx, k.env.Dir, ".")
+	slices.Sort(k.listed)
 	k.haveListed = true
 	return k.listed, k.listedErr
 }
