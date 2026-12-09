@@ -125,6 +125,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Fixed
 
+- Writing a config as `shinsoku.json` refuses `experimentalObservability.otel` without `futureFlags.experimentalObservability`, which reading it back would reject.
 - Writing a config as `shinsoku.json` keeps `futureFlags`, the `global` block and `experimentalObservability.otel`, which it used to drop.
 - `agentGuidance` follows up to 8 links in a row to reach `AGENTS.md`, as documented; it stopped at 7.
 - `daemon clean` removes the replay records inside the project only: a symbolic link out of the project on the way to `.shinsoku/cache/replay` fails the command instead of deleting the folder it points to.

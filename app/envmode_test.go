@@ -3,6 +3,7 @@ package app_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -185,5 +186,32 @@ func TestLooseModeHashesTheInferredPrefixesOfAFramework(t *testing.T) {
 	}
 	if off("1") != off("2") {
 		t.Error("loose without framework inference: VITE_KEY changed the key")
+	}
+}
+
+func TestHomeReachesAStrictTaskWithoutEnteringItsKey(t *testing.T) {
+	homes := [2]string{t.TempDir(), t.TempDir()}
+	base := slices.DeleteFunc(slices.Clone(os.Environ()), func(kv string) bool { return strings.HasPrefix(strings.ToUpper(kv), "HOME=") })
+	p := envProjectWith(t)
+	var keys [2]string
+	for i, home := range homes {
+		p.setEnviron(append(slices.Clone(base), "HOME="+home))
+		keys[i] = planKeys2(t, p, "--env-mode=strict")
+	}
+	if keys[0] != keys[1] {
+		t.Fatalf("HOME changed a strict key: %s and %s", keys[0], keys[1])
+	}
+	if r := cli(t, p.env, "run", "--env-mode=strict"); r.code != app.ExitOK {
+		t.Fatalf("%d %s %s", r.code, r.stdout, r.stderr)
+	}
+	seen, err := os.ReadFile(filepath.Join(p.dir, "seen.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && !strings.Contains(string(seen), "HOME="+homes[1]+"\n") {
+		t.Fatalf("a strict task did not get HOME=%s:\n%s", homes[1], seen)
+	}
+	if runtime.GOOS == "windows" && !strings.Contains(string(seen), "HOME=") {
+		t.Fatalf("a strict task did not get HOME:\n%s", seen)
 	}
 }

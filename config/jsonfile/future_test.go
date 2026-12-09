@@ -117,3 +117,14 @@ func TestEncodeRefusesGlobalDependenciesWithGlobalConfiguration(t *testing.T) {
 		t.Fatalf("err %v, want ErrInvalid", err)
 	}
 }
+
+func TestEncodeRefusesOtelWithoutTheObservabilityFlag(t *testing.T) {
+	g := port.Gate{Steps: []port.Step{{ID: "b", Run: []string{"true"}}}}
+	if _, err := jsonfile.Encode(port.Config{Gates: []port.Gate{g}, Otel: &port.Otel{Endpoint: "https://c.example.com"}}); !errors.Is(err, port.ErrInvalid) {
+		t.Fatalf("err %v, want ErrInvalid", err)
+	}
+	g.Future.ExperimentalObservability = true
+	if _, err := jsonfile.Encode(port.Config{Gates: []port.Gate{g}, Otel: &port.Otel{Endpoint: "https://c.example.com"}}); err != nil {
+		t.Fatalf("with the flag: %v", err)
+	}
+}
