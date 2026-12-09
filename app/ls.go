@@ -21,6 +21,7 @@ type taskJSON struct {
 	Packages []string `json:"packages,omitempty"`
 	Listing  string   `json:"listing_error,omitempty"`
 	Affected string   `json:"affected,omitempty"`
+	About    string   `json:"description,omitempty"`
 }
 
 func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) error {
@@ -79,7 +80,7 @@ func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer
 		if keep != nil && !keep[s.ID] {
 			continue
 		}
-		t := taskJSON{ID: s.ID, Run: s.Run, Dir: s.Dir, Needs: s.Needs, Affected: chosen.why[s.Package]}
+		t := taskJSON{ID: s.ID, Run: s.Run, Dir: s.Dir, Needs: s.Needs, Affected: chosen.reason(s), About: s.Description}
 		if l, ok := env.lister(s); ok && *withPackages {
 			if t.Packages, err = l.Packages(ctx, s, env.Dir, nil); err != nil {
 				t.Listing = err.Error()
@@ -121,6 +122,9 @@ func lsCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer
 			about = append(about, "affected: "+t.Affected)
 		}
 		about = append(about, "run "+strings.Join(t.Run, "; "))
+		if t.About != "" {
+			about = append(about, "# "+t.About)
+		}
 		fmt.Fprintf(stdout, "  %-*s  %s\n", width, t.ID, strings.Join(about, "  "))
 		if !*withPackages {
 			continue
@@ -201,9 +205,10 @@ func printWorkspace(w io.Writer, ws *workspaceJSON) {
 }
 
 type packageTaskJSON struct {
-	Name string   `json:"name"`
-	ID   string   `json:"id"`
-	Run  []string `json:"run"`
+	Name  string   `json:"name"`
+	ID    string   `json:"id"`
+	Run   []string `json:"run"`
+	About string   `json:"description,omitempty"`
 }
 
 type packageDetailJSON struct {
@@ -235,7 +240,7 @@ func lsPackages(env Env, g port.Gate, names []string, asJSON bool, stdout io.Wri
 		d := packageDetailJSON{Name: p.Name, Path: p.Path, Dependencies: p.Needs, Dependents: p.Dependents, Tasks: []packageTaskJSON{}}
 		for _, s := range g.Steps {
 			if s.Package == p.Name {
-				d.Tasks = append(d.Tasks, packageTaskJSON{Name: strings.TrimPrefix(s.ID, p.Name+"#"), ID: s.ID, Run: s.Run})
+				d.Tasks = append(d.Tasks, packageTaskJSON{Name: strings.TrimPrefix(s.ID, p.Name+"#"), ID: s.ID, Run: s.Run, About: s.Description})
 			}
 		}
 		out = append(out, d)
@@ -255,7 +260,11 @@ func lsPackages(env Env, g port.Gate, names []string, asJSON bool, stdout io.Wri
 			width = max(width, len(t.Name))
 		}
 		for _, t := range d.Tasks {
-			fmt.Fprintf(stdout, "    %-*s  run %s\n", width, t.Name, strings.Join(t.Run, "; "))
+			line := "run " + strings.Join(t.Run, "; ")
+			if t.About != "" {
+				line += "  # " + t.About
+			}
+			fmt.Fprintf(stdout, "    %-*s  %s\n", width, t.Name, line)
 		}
 	}
 	return nil

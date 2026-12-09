@@ -33,7 +33,7 @@ var watchCommand = command{
 		".shinsoku/ never count. On Linux the tree is watched with inotify, elsewhere it is scanned. Ctrl-C stops the running\n" +
 		"tasks and exits 0.",
 	options: []option{
-		{[]string{"by"}, "package|inputs", "what a workspace package task reruns on: any file of its package (default) or its inputs"},
+		{[]string{"by"}, "package|inputs", "what a workspace package task reruns on: any file of its package (default) or its inputs (the default\nwith futureFlags.watchUsingTaskInputs)"},
 		{[]string{"interval"}, "<duration>", "how often the tree is scanned for changes where inotify is not used (default 500ms)"},
 		{[]string{"debounce"}, "<duration>", "how long the tree must stay quiet before tasks rerun (default 200ms)"},
 		filterOption,
@@ -44,7 +44,7 @@ var watchCommand = command{
 
 func watchCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Writer) error {
 	fs := flagSet(watchCommand)
-	by := fs.String("by", watchByPackage, "")
+	by := fs.String("by", "", "")
 	interval := fs.Duration("interval", watch.DefaultInterval, "")
 	debounce := fs.Duration("debounce", watchloop.DefaultDebounce, "")
 	name := fs.String("gate", "", "")
@@ -58,7 +58,7 @@ func watchCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	if *interval <= 0 || *debounce <= 0 {
 		return badUsage("--interval and --debounce must be above 0")
 	}
-	if *by != watchByPackage && *by != watchByInputs {
+	if *by != "" && *by != watchByPackage && *by != watchByInputs {
 		return badUsage(fmt.Sprintf("--by %q is not package or inputs", *by))
 	}
 	if env, err = env.at(*cwd); err != nil {
@@ -151,6 +151,12 @@ func watchConfig(ctx context.Context, env Env, spec watchSpec, hashes *contentHa
 			return watchloop.Config{}, err
 		}
 		closures[t] = ids(sub)
+	}
+	if by == "" {
+		by = watchByPackage
+		if g.Future.WatchUsingTaskInputs {
+			by = watchByInputs
+		}
 	}
 	sel, err := newWatchSelector(env, g, by)
 	if err != nil {

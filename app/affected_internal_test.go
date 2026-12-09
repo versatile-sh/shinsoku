@@ -16,7 +16,7 @@ func TestTheRunPathBuildsNoReasonsAndQueryGetsTheEdgeChains(t *testing.T) {
 	}}
 	env := Env{Environ: []string{"SHINSOKU_SCM_BASE=base"}}
 	changes := func(filter.Range) ([]string, error) { return []string{"packages/c/x.ts"}, nil }
-	run, err := affectedIn(t.Context(), w, nil, env, changes, false)
+	run, err := affectedIn(t.Context(), w, nil, env, changes, false, port.FutureFlags{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,7 +27,7 @@ func TestTheRunPathBuildsNoReasonsAndQueryGetsTheEdgeChains(t *testing.T) {
 	if !reflect.DeepEqual(run.why, want) {
 		t.Errorf("why %v, want %v", run.why, want)
 	}
-	query, err := affectedIn(t.Context(), w, nil, env, changes, true)
+	query, err := affectedIn(t.Context(), w, nil, env, changes, true, port.FutureFlags{})
 	if err != nil {
 		t.Fatal(err)
 	}

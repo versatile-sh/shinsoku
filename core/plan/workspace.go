@@ -98,7 +98,11 @@ func expand(g port.Gate, w port.Workspace, single bool) (port.Gate, error) {
 	out.Tasks = map[string][]string{}
 	for _, task := range slices.Concat(slices.Collect(maps.Keys(x.templates)), x.extra) {
 		var ids []string
+		strict := x.g.Future.StrictTaskEntrypointSelection && slices.ContainsFunc(w.Packages, func(p port.Package) bool { return x.runs(p, task) })
 		for _, p := range w.Packages {
+			if strict && !x.runs(p, task) {
+				continue
+			}
 			n, err := x.node(p.Name, task)
 			if err != nil {
 				return port.Gate{}, err
@@ -309,6 +313,12 @@ func (x *expander) tpl(p port.Package, task string) (port.Step, bool) {
 	}
 	t, ok := x.templates[task]
 	return t, ok
+}
+
+func (x *expander) runs(p port.Package, task string) bool {
+	_, defined := x.tpl(p, task)
+	_, has := p.Scripts[task]
+	return defined && has
 }
 
 func (x *expander) node(pkg, task string) ([]string, error) {

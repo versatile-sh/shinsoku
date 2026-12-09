@@ -33,11 +33,13 @@ const (
 	modeFilter
 	modeConfirm
 	modeHelp
+	modeInteract
 )
 
-// Planned is one step of the run in plan order.
+// Planned is one step of the run in plan order; an Interactive one takes the keys typed while it is focused.
 type Planned struct {
-	ID string
+	ID          string
+	Interactive bool
 }
 
 // Options configure a new state: the run start, colour, the lines kept per task and the run directory shown to the user.
@@ -50,14 +52,15 @@ type Options struct {
 
 // Task is one row: a step.
 type Task struct {
-	ID       string
-	Log      string
-	Status   schema.Status
-	Reason   string
-	Start    time.Time
-	Duration time.Duration
-	Out      *Ring
-	started  bool
+	ID          string
+	Log         string
+	Status      schema.Status
+	Reason      string
+	Start       time.Time
+	Duration    time.Duration
+	Out         *Ring
+	Interactive bool
+	started     bool
 }
 
 // State is everything the view shows; build it with New and change it only through Update.
@@ -85,6 +88,7 @@ type State struct {
 	note       string
 	cancel     bool
 	quitting   bool
+	input      []byte
 }
 
 // New returns the state of a run about to start with the given steps.
@@ -94,7 +98,7 @@ func New(opts Options, steps []Planned) State {
 		st.lines = DefaultLines
 	}
 	for _, s := range steps {
-		st.task(s.ID)
+		st.task(s.ID).Interactive = s.Interactive
 	}
 	if len(st.order) > 0 {
 		st.selected = st.order[0]
@@ -172,6 +176,8 @@ const (
 	KeyEsc
 	KeyBackspace
 	KeyCtrlC
+	KeyCtrlZ
+	KeyTab
 )
 
 // Key is one key press.
@@ -188,6 +194,17 @@ func (st State) Quit() bool { return st.ended && (st.quitting || st.runStatus ==
 
 // Ended reports whether the run ended.
 func (st State) Ended() bool { return st.ended }
+
+// Interacting is the task that takes the keys typed, or "" when the view takes them.
+func (st State) Interacting() string {
+	if st.mode == modeInteract {
+		return st.selected
+	}
+	return ""
+}
+
+// Input is what the last key sends to the task named by Interacting.
+func (st State) Input() []byte { return st.input }
 
 // Selected is the id of the selected row.
 func (st State) Selected() string { return st.selected }
@@ -239,6 +256,9 @@ func Update(st State, ev Event) State {
 }
 
 func (st *State) finish(e Finished) {
+	if st.mode == modeInteract && e.ID == st.selected {
+		st.mode = modeNormal
+	}
 	t := st.task(e.ID)
 	t.Status, t.Reason, t.Duration = e.Status, e.Reason, e.Wall
 	if e.Log != "" {
@@ -247,7 +267,15 @@ func (st *State) finish(e Finished) {
 }
 
 func (st *State) key(k Key) {
-	st.message = ""
+	st.message, st.input = "", nil
+	if st.mode == modeInteract {
+		if k.Code == KeyCtrlZ {
+			st.mode, st.message = modeNormal, "left the task; keys drive the view again"
+			return
+		}
+		st.input = Encode(k)
+		return
+	}
 	if k.Code == KeyCtrlC {
 		st.mode = modeNormal
 		st.quit()
@@ -322,6 +350,8 @@ func (st *State) command(r rune) {
 		if !st.ended && !st.cancel {
 			st.mode = modeConfirm
 		}
+	case 'i':
+		st.interact()
 	case '?':
 		st.mode = modeHelp
 	}
@@ -355,7 +385,35 @@ func (st *State) logKey(k Key) {
 		st.mode = modeHelp
 	case k.Code == KeyRune && k.Rune == 'c':
 		st.command('c')
+	case k.Code == KeyRune && k.Rune == 'i':
+		st.interact()
 	}
+}
+
+func (st *State) interact() {
+	t := st.tasks[st.selected]
+	switch {
+	case t == nil || !t.Interactive:
+		st.message = "this task is not interactive (fix: interactive: true with persistent: true)"
+	case t.Status != StatusRunning:
+		st.message = "this task is not running"
+	default:
+		st.mode, st.focus, st.follow = modeInteract, FocusLog, true
+	}
+}
+
+var keyBytes = map[KeyCode]string{
+	KeyUp: "\x1b[A", KeyDown: "\x1b[B", KeyRight: "\x1b[C", KeyLeft: "\x1b[D", KeyHome: "\x1b[H", KeyEnd: "\x1b[F",
+	KeyPageUp: "\x1b[5~", KeyPageDown: "\x1b[6~", KeyEnter: "\r", KeyEsc: "\x1b", KeyBackspace: "\x7f", KeyCtrlC: "\x03",
+	KeyCtrlZ: "\x1a", KeyTab: "\t",
+}
+
+// Encode returns the bytes a terminal sends for k.
+func Encode(k Key) []byte {
+	if k.Code == KeyRune {
+		return []byte(string(k.Rune))
+	}
+	return []byte(keyBytes[k.Code])
 }
 
 func (st *State) filterKey(k Key) {
