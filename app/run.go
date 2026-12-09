@@ -503,13 +503,13 @@ func withRunGraph(g port.Gate, o runOptions) port.Gate {
 }
 
 func withEnvMode(g port.Gate, flagMode, root string, infer bool) port.Gate {
-	mode := cmp.Or(flagMode, g.EnvMode)
-	if mode != envStrict {
+	strict := cmp.Or(flagMode, g.EnvMode) == envStrict
+	if !strict && !infer {
 		return g
 	}
 	g.Steps = slices.Clone(g.Steps)
 	for i := range g.Steps {
-		g.Steps[i].EnvStrict = true
+		g.Steps[i].EnvStrict = strict
 		if infer {
 			g.Steps[i].Declared = slices.Concat(inferredEnv(filepath.Join(root, g.Steps[i].Dir)), g.Steps[i].Declared)
 		}

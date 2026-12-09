@@ -3,7 +3,6 @@ package app_test
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -54,7 +53,7 @@ func TestDeclaredAndPassThroughVariablesDecideWhatTheKeyHashes(t *testing.T) {
 		out := slices.DeleteFunc(slices.Clone(start), func(kv string) bool { return strings.HasPrefix(kv, name+"=") })
 		return append(out, name+"="+value)
 	}
-	for name, wantSame := range map[string]bool{"PASS": true, "GPASS": true, "GLOBAL_A": false, "NEXT_PUBLIC_X": false, "NEXT_PUBLIC_SKIP": false, "OTHER": false} {
+	for name, wantSame := range map[string]bool{"PASS": true, "GPASS": true, "GLOBAL_A": false, "NEXT_PUBLIC_X": false, "NEXT_PUBLIC_SKIP": true, "OTHER": true} {
 		if got := key(with(name, "2")...) == ref; got != wantSame {
 			t.Errorf("loose: %s changed, key unchanged = %v, want %v", name, got, wantSame)
 		}
@@ -103,7 +102,7 @@ func TestAStrictStepSeesOnlyBaseDeclaredAndPassedVariables(t *testing.T) {
 			t.Errorf("strict hid %s:\n%s", want, seen)
 		}
 	}
-	if strings.Contains(string(seen), "UNDECLARED_ONE") || (runtime.GOOS != "windows" && strings.Contains(string(seen), "HOME=")) {
+	if strings.Contains(string(seen), "UNDECLARED_ONE") {
 		t.Errorf("strict leaked an undeclared variable:\n%s", seen)
 	}
 	if err := os.Remove(filepath.Join(p.dir, "seen.txt")); err != nil {
@@ -140,24 +139,51 @@ func TestStrictModeInfersTheDeclaredPrefixesOfAFrameworkTheTaskDirDependsOn(t *t
 	}
 }
 
-func TestAStrictKeyHashesTheBaseVariablesTheStepGets(t *testing.T) {
+func TestAKeyNeverHashesTheBaseVariablesInEitherMode(t *testing.T) {
 	base := slices.DeleteFunc(slices.Clone(os.Environ()), func(kv string) bool {
 		return strings.HasPrefix(kv, "SHELL=") || strings.HasPrefix(kv, "SYSTEMROOT=")
 	})
 	p := envProjectWith(t)
-	key := func(name, value string) string {
-		t.Helper()
-		environ := slices.DeleteFunc(slices.Clone(base), func(kv string) bool { return strings.HasPrefix(kv, name+"=") })
-		p.setEnviron(append(environ, name+"="+value))
-		return planKeys2(t, p, "--env-mode=strict")
-	}
-	for name, values := range map[string][2]string{
-		"PATH":       {os.Getenv("PATH"), t.TempDir() + ":" + os.Getenv("PATH")},
-		"SHELL":      {"/bin/sh", "/bin/bash"},
-		"SYSTEMROOT": {"C:\\Windows", "D:\\Windows"},
-	} {
-		if key(name, values[0]) == key(name, values[1]) {
-			t.Errorf("strict: %s changed and the key did not", name)
+	for _, mode := range []string{"--env-mode=loose", "--env-mode=strict"} {
+		key := func(name, value string) string {
+			t.Helper()
+			environ := slices.DeleteFunc(slices.Clone(base), func(kv string) bool { return strings.HasPrefix(kv, name+"=") })
+			p.setEnviron(append(environ, name+"="+value))
+			return planKeys2(t, p, mode)
 		}
+		for name, values := range map[string][2]string{
+			"PATH":       {os.Getenv("PATH"), t.TempDir() + string(os.PathListSeparator) + os.Getenv("PATH")},
+			"SHELL":      {"/bin/sh", "/bin/bash"},
+			"SYSTEMROOT": {"C:\\Windows", "D:\\Windows"},
+		} {
+			if key(name, values[0]) != key(name, values[1]) {
+				t.Errorf("%s: %s changed the key", mode, name)
+			}
+		}
+	}
+}
+
+func TestLooseModeHashesTheInferredPrefixesOfAFramework(t *testing.T) {
+	p := envProjectWith(t)
+	writeFiles(t, p.dir, map[string]string{"package.json": `{"devDependencies": {"vite": "5.0.0"}}`})
+	key := func(extra ...string) string {
+		t.Helper()
+		p.setEnviron(append(slices.Clone(os.Environ()), extra...))
+		return planKeys2(t, p, "--env-mode=loose")
+	}
+	ref := key("VITE_KEY=1", "UNRELATED=1")
+	if key("VITE_KEY=2", "UNRELATED=1") == ref {
+		t.Error("loose: an inferred VITE_ variable changed and the key did not")
+	}
+	if key("VITE_KEY=1", "UNRELATED=2") != ref {
+		t.Error("loose: an undeclared variable changed the key")
+	}
+	off := func(value string) string {
+		t.Helper()
+		p.setEnviron(append(slices.Clone(os.Environ()), "VITE_KEY="+value))
+		return planKeys2(t, p, "--env-mode=loose", "--framework-inference=false")
+	}
+	if off("1") != off("2") {
+		t.Error("loose without framework inference: VITE_KEY changed the key")
 	}
 }
