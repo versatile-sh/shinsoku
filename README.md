@@ -112,7 +112,10 @@ shinsoku <command> [flags]
 | `prune <package pattern...>`, `prune <workspace package...>` | A copy of the repository with only what those Go packages need, or a JS workspace cut down to those packages with a pruned lockfile: [Pruning a JS workspace](#prune-js). |
 | `gen [workspace\|<generator>]` | Creates a workspace package, or renders a folder of templates. See [Generators](#generators). |
 | `microfrontends [--json]` | The routing table of the workspace's `microfrontends.json`. See [Microfrontends](#microfrontends). |
-| `daemon [status\|stop] [--idle d]` | Watches the project tree so a run whose every task is served skips the scan. Opt in, Linux. |
+| `daemon [status\|start\|stop\|restart\|clean\|logs] [--idle d]` | Watches the project tree so a run whose every task is served skips the scan. Opt in, Linux. With no argument it runs in the foreground; `start` runs it in the background. |
+| `info [--json]` | The version, the executable, the daemon, the package manager, the platform (OS, architecture, CPUs, memory) and the environment (`CI`, `TERM`, `TERM_PROGRAM`, `SHELL`, whether stdin is a terminal). |
+| `bin` | The path of the shinsoku executable that runs. |
+| `docs [words...]` | Prints the address of this README, or of a search of the repository for the words. It opens no browser. |
 | `version`, `help` | The version, and the command list. |
 
 `run` flags:
@@ -229,9 +232,11 @@ Keys shinsoku does not act on, by what happens:
 
 | Key | Result |
 |---|---|
-| `$schema`, `tasks`, `globalDependencies`, `globalEnv`, `globalPassThroughEnv`, `envMode`, `concurrency`, `ui`, `boundaries`; package `tags`; task `dependsOn`, `inputs`, `outputs`, `outputLogs`, `cache`, `env`, `passThroughEnv`, `persistent`, `interactive`, `interruptible`, `with`, `tags` | supported |
+| `$schema`, `tasks`, `globalDependencies`, `globalEnv`, `globalPassThroughEnv`, `envMode`, `concurrency`, `ui`, `boundaries`, `agentGuidance`; package `tags`; task `dependsOn`, `inputs`, `outputs`, `outputLogs`, `cache`, `env`, `passThroughEnv`, `persistent`, `interactive`, `interruptible`, `with`, `tags` | supported |
 | `extends` at the root, `futureFlags` that do not change task resolution, root `tags` (they label the root package), `daemon`, `noUpdateNotifier`, `dangerouslyDisablePackageManagerCheck`; task `description` | ignored: `run` prints one line on stderr naming each |
 | `pipeline`, a `futureFlags` entry that changes task resolution (`affectedUsingTaskInputs`, `filterUsingTasks`, `globalConfiguration`), an unknown key, `extends` on a root task | refused at load, naming the key and the fix |
+
+`agentGuidance: true` makes `run` keep a block in the root `AGENTS.md` (created when missing) that points agents at `shinsoku help` and this README. Only the text between `<!-- shinsoku agent guidance: start -->` and `<!-- shinsoku agent guidance: end -->` is rewritten, and only when it differs; a file with a missing or repeated marker is left as it is, with one line on stderr. `false`, the default, never touches the file.
 
 A key that would change what a run does is refused rather than ignored. `concurrency` (`"4"`, `4` or `"50%"`) sets how many tasks `run` starts at once; `--concurrency` wins over it, and `--parallel` over both.
 
@@ -276,6 +281,7 @@ A change never counts when git ignores it, when it is in `.shinsoku/`, `.git/` o
 - It answers "unknown" whenever it cannot be sure: an overflowed event queue, the watch limit (100000 folders) reached, a folder moved, a folder on another device, a symlink out of the tree or into `.shinsoku`, `.vtc` or the git objects, a hard link, a clock jump, a file system other than ext4, xfs, btrfs or tmpfs, or a changed binary.
 - `SHINSOKU_DAEMON=off` turns it off. It is off when `CI` is set, unless `SHINSOKU_DAEMON=on`. It never starts by itself.
 - `shinsoku daemon status` prints the pid, the root, the version, the change counter and the number of folders watched.
+- `shinsoku daemon start` runs it in the background, in its own session, and returns once it answers; its output goes to a log file next to its socket, mode 0600. `daemon logs` prints the last 50 lines of that log and `daemon logs --path` its path. `daemon restart` stops it, waits until it has exited and starts it. `daemon clean` stops it and removes its socket, lock file, log and the replay records under `.shinsoku/cache/replay/`.
 - An error in the daemon, the socket or the record never changes a result: the run scans.
 
 <a id="coming-from-turborepo"></a>
@@ -305,6 +311,9 @@ A change never counts when git ignores it, when it is in `.shinsoku/`, `.git/` o
 | `turbo gen <generator>` | `shinsoku gen <generator>`, with a folder of templates in place of a plop file |
 | `turbo dev` with a `microfrontends.json` | `shinsoku run dev`: the same local proxy, [Microfrontends](#microfrontends) |
 | `turbo run --filter`, `turbo ls --filter` | `shinsoku run --filter`, `ls`, `graph` and `prune --filter`: [Filtering packages](#filter) |
+| `turbo info`, `turbo bin`, `turbo docs` | `shinsoku info`, `shinsoku bin`, `shinsoku docs` (prints the address; no browser) |
+| `turbo daemon start\|stop\|status\|restart\|clean\|logs` | the same `shinsoku daemon` subcommands; `logs` prints the last lines instead of following the file |
+| `turbo scan`, `turbo telemetry` | not implemented: `scan` is deprecated in Turborepo, and shinsoku sends no telemetry to manage |
 
 `shinsoku.json` reads the task fields Turborepo uses (`command`, `dependsOn`, `inputs`, `outputs`, `env`, `cache`) and adds `go`.
 
