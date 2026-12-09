@@ -61,7 +61,7 @@ func watchCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 		return err
 	}
 	out := &lockedWriter{w: stdout}
-	locks := &stepLocks{held: map[string]chan struct{}{}}
+	locks := newStepLocks()
 	hashes := newContentHashes(env.Dir)
 	var gate atomic.Pointer[port.Gate]
 	load := func(ctx context.Context) (watchloop.Config, error) {

@@ -2,12 +2,15 @@ package app
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/versatile-sh/shinsoku/port"
 )
@@ -86,11 +89,11 @@ func TestContentHashesDropOnlyARewriteWithTheSameContent(t *testing.T) {
 
 func TestStepLocksRunAPersistentUnitsNeedsUnderTheLockThenTheServerUnderItsOwn(t *testing.T) {
 	g := port.Gate{Steps: []port.Step{{ID: "build"}, {ID: "dev", Persistent: true, Needs: []string{"build"}}}}
-	l := &stepLocks{held: map[string]chan struct{}{}}
+	l := newStepLocks()
 	var calls [][]string
 	err := l.run(t.Context(), g, "dev", nil, func(args []string) error {
 		if len(args) > 1 {
-			if _, err := l.acquire(canceled(t), []string{args[1]}); err == nil {
+			if _, err := l.acquire(canceled(t), "probe", []string{args[1]}, false); err == nil {
 				t.Errorf("%s was not locked while its run went on", args[1])
 			}
 		}
@@ -103,11 +106,50 @@ func TestStepLocksRunAPersistentUnitsNeedsUnderTheLockThenTheServerUnderItsOwn(t
 	if want := [][]string{{"--only", "build"}, {"--only", "dev"}}; !slices.EqualFunc(calls, want, slices.Equal) {
 		t.Fatalf("runs %v, want %v", calls, want)
 	}
-	release, err := l.acquire(t.Context(), []string{"build"})
+	release, err := l.acquire(t.Context(), "probe", []string{"build"}, false)
 	if err != nil {
 		t.Fatalf("build stayed locked while the server ran: %v", err)
 	}
 	release()
+}
+
+func TestStepLocksFailAtOnceWhenAPersistentRunHoldsAWithSiblingAnotherUnitNeeds(t *testing.T) {
+	g := port.Gate{Steps: []port.Step{
+		{ID: "gen"},
+		{ID: "dev", Persistent: true, With: []string{"gen"}},
+		{ID: "lint", Needs: []string{"gen"}},
+	}}
+	l := newStepLocks()
+	serving := make(chan struct{})
+	stop := make(chan struct{})
+	served := make(chan error, 1)
+	go func() {
+		served <- l.run(t.Context(), g, "dev", nil, func(args []string) error {
+			close(serving)
+			<-stop
+			return nil
+		})
+	}()
+	<-serving
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	ran := false
+	err := l.run(ctx, g, "lint", nil, func([]string) error {
+		ran = true
+		return nil
+	})
+	close(stop)
+	if serr := <-served; serr != nil {
+		t.Fatalf("the persistent run failed: %v", serr)
+	}
+	switch {
+	case ran:
+		t.Fatal("lint ran gen while the persistent run of dev held it")
+	case err == nil, errors.Is(err, context.DeadlineExceeded):
+		t.Fatalf("lint waited on the lock dev holds instead of failing: %v", err)
+	case !strings.Contains(err.Error(), "gen") || !strings.Contains(err.Error(), "dev"):
+		t.Fatalf("the failure %q does not name the step and its holder", err)
+	}
 }
 
 func canceled(t *testing.T) context.Context {

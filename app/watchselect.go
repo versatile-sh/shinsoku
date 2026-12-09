@@ -308,35 +308,59 @@ func watchUnits(g port.Gate, tasks []string, closures map[string][]string) map[s
 	return out
 }
 
-type stepLocks struct {
-	mu   sync.Mutex
-	held map[string]chan struct{}
+type stepHolder struct {
+	unit    string
+	lasting bool
 }
 
-func (l *stepLocks) acquire(ctx context.Context, ids []string) (func(), error) {
-	var got []chan struct{}
-	release := func() {
-		for _, c := range got {
-			<-c
-		}
-	}
-	for _, id := range slices.Compact(slices.Sorted(slices.Values(ids))) {
+type stepLocks struct {
+	mu      sync.Mutex
+	held    map[string]stepHolder
+	changed chan struct{}
+}
+
+func newStepLocks() *stepLocks {
+	return &stepLocks{held: map[string]stepHolder{}, changed: make(chan struct{})}
+}
+
+func (l *stepLocks) acquire(ctx context.Context, unit string, ids []string, lasting bool) (func(), error) {
+	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
+	for {
 		l.mu.Lock()
-		c := l.held[id]
-		if c == nil {
-			c = make(chan struct{}, 1)
-			l.held[id] = c
+		free := true
+		for _, id := range ids {
+			h, busy := l.held[id]
+			if busy && h.lasting {
+				l.mu.Unlock()
+				return nil, fmt.Errorf("watch: %s needs step %s, which the persistent run of %s holds until watch stops", unit, id, h.unit)
+			}
+			free = free && !busy
 		}
+		if free {
+			for _, id := range ids {
+				l.held[id] = stepHolder{unit: unit, lasting: lasting}
+			}
+			l.mu.Unlock()
+			return func() { l.release(ids) }, nil
+		}
+		wait := l.changed
 		l.mu.Unlock()
 		select {
-		case c <- struct{}{}:
-			got = append(got, c)
+		case <-wait:
 		case <-ctx.Done():
-			release()
 			return nil, ctx.Err()
 		}
 	}
-	return release, nil
+}
+
+func (l *stepLocks) release(ids []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, id := range ids {
+		delete(l.held, id)
+	}
+	close(l.changed)
+	l.changed = make(chan struct{})
 }
 
 func (l *stepLocks) run(ctx context.Context, g port.Gate, unit string, steps []string, run func(args []string) error) error {
@@ -370,7 +394,7 @@ func (l *stepLocks) run(ctx context.Context, g port.Gate, unit string, steps []s
 		}
 	}
 	if len(first) > 0 {
-		release, err := l.acquire(ctx, first)
+		release, err := l.acquire(ctx, unit, first, false)
 		if err != nil {
 			return err
 		}
@@ -384,7 +408,7 @@ func (l *stepLocks) run(ctx context.Context, g port.Gate, unit string, steps []s
 			return err
 		}
 	}
-	release, err := l.acquire(ctx, last)
+	release, err := l.acquire(ctx, unit, last, true)
 	if err != nil {
 		return err
 	}
