@@ -5,6 +5,7 @@ package app_test
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -75,5 +76,33 @@ func TestAgentGuidanceRemovesItsTemporaryFileWhenTheWriteFails(t *testing.T) {
 	}
 	if got := readFile(t, dir, "AGENTS.md"); !strings.Contains(got, "<!-- shinsoku agent guidance: end -->") {
 		t.Fatalf("AGENTS.md holds:\n%s", got)
+	}
+}
+
+func TestAgentGuidanceFollowsAtMostEightLinksInARow(t *testing.T) {
+	for _, c := range []struct {
+		links int
+		fails bool
+	}{{8, false}, {9, true}} {
+		dir := agentsProject(t)
+		writeFiles(t, dir, map[string]string{"notes.md": "notes\n"})
+		prev := "notes.md"
+		for i := range c.links {
+			name := "AGENTS.md"
+			if i < c.links-1 {
+				name = "hop" + strconv.Itoa(i) + ".md"
+			}
+			if err := os.Symlink(prev, filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+			prev = name
+		}
+		r := cli(t, newEnv(t, dir), "run")
+		if r.code != app.ExitOK || strings.Contains(r.stderr, "links in a row") != c.fails {
+			t.Fatalf("%d links: exit %d\n%s", c.links, r.code, r.stderr)
+		}
+		if got := readFile(t, dir, "notes.md"); strings.Contains(got, "shinsoku agent guidance: start") == c.fails {
+			t.Fatalf("%d links: notes.md holds:\n%s", c.links, got)
+		}
 	}
 }

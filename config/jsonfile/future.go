@@ -190,3 +190,103 @@ func otelMetrics(raw json.RawMessage, o *port.Otel) error {
 	}
 	return nil
 }
+
+func futureDoc(f port.FutureFlags) ordered {
+	var doc ordered
+	for _, flag := range []struct {
+		key string
+		on  bool
+	}{
+		{"globalConfiguration", f.GlobalConfiguration}, {"affectedUsingTaskInputs", f.AffectedUsingTaskInputs},
+		{"filterUsingTasks", f.FilterUsingTasks}, {"watchUsingTaskInputs", f.WatchUsingTaskInputs},
+		{"hashFilePermissions", f.HashFilePermissions}, {"errorsOnlyShowHash", f.ErrorsOnlyShowHash},
+		{"longerSignatureKey", f.LongerSignatureKey}, {"githubActionsRemoteBaseRefFallback", f.GithubActionsRemoteBaseRefFallback},
+		{"pruneIncludesGlobalFiles", f.PruneIncludesGlobalFiles}, {"strictTaskEntrypointSelection", f.StrictTaskEntrypointSelection},
+		{"experimentalObservability", f.ExperimentalObservability},
+	} {
+		if flag.on {
+			doc = append(doc, pair{flag.key, true})
+		}
+	}
+	return doc
+}
+
+func otelDoc(o port.Otel) ordered {
+	otel := ordered{}
+	if o.Enabled != nil {
+		otel = append(otel, pair{"enabled", *o.Enabled})
+	}
+	for _, f := range [][2]string{{"protocol", o.Protocol}, {"endpoint", o.Endpoint}} {
+		if f[1] != "" {
+			otel = append(otel, pair{f[0], f[1]})
+		}
+	}
+	if o.Headers != nil {
+		otel = append(otel, pair{"headers", o.Headers})
+	}
+	for _, f := range []struct {
+		key string
+		d   time.Duration
+	}{{"timeoutMs", o.Timeout}, {"intervalMs", o.Interval}} {
+		if f.d > 0 {
+			otel = append(otel, pair{f.key, f.d.Milliseconds()})
+		}
+	}
+	if o.Resource != nil {
+		otel = append(otel, pair{"resource", o.Resource})
+	}
+	var metrics ordered
+	for _, f := range []struct {
+		key string
+		on  *bool
+	}{{"runSummary", o.RunSummary}, {"taskDetails", o.TaskDetails}} {
+		if f.on != nil {
+			metrics = append(metrics, pair{f.key, *f.on})
+		}
+	}
+	for _, group := range []struct {
+		key   string
+		attrs ordered
+	}{
+		{"runAttributes", ordered{{"id", o.RunID}, {"scmRevision", o.ScmRevision}}},
+		{"taskAttributes", ordered{{"id", o.TaskID}, {"hashes", o.TaskHashes}}},
+	} {
+		var on ordered
+		for _, a := range group.attrs {
+			if a.val == true {
+				on = append(on, a)
+			}
+		}
+		if len(on) > 0 {
+			metrics = append(metrics, pair{group.key, on})
+		}
+	}
+	if len(metrics) > 0 {
+		otel = append(otel, pair{"metrics", metrics})
+	}
+	if o.UseRemoteCacheToken {
+		otel = append(otel, pair{"useRemoteCacheToken", true})
+	}
+	return ordered{{"otel", otel}}
+}
+
+func globalDoc(doc ordered, inputs []string) (ordered, error) {
+	var root, global ordered
+	if inputs != nil {
+		global = append(global, pair{"inputs", inputs})
+	}
+	for _, p := range doc {
+		switch {
+		case p.key == "globalDependencies":
+			return nil, fmt.Errorf("globalDependencies has no place with futureFlags.globalConfiguration (fix: give the globs as global inputs): %w", port.ErrInvalid)
+		case slices.Contains(globalSame, p.key):
+			global = append(global, p)
+		default:
+			root = append(root, p)
+		}
+	}
+	if len(global) > 0 {
+		root = append(root, pair{"global", global})
+	}
+	return root, nil
+}

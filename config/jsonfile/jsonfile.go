@@ -525,6 +525,18 @@ func Encode(cfg port.Config) ([]byte, error) {
 	if cfg.AgentGuidance {
 		doc = append(doc, pair{"agentGuidance", true})
 	}
+	if cfg.Otel != nil {
+		doc = append(doc, pair{"experimentalObservability", otelDoc(*cfg.Otel)})
+	}
+	if g.Future.GlobalConfiguration {
+		var err error
+		if doc, err = globalDoc(doc, g.Inputs); err != nil {
+			return nil, err
+		}
+	}
+	if g.Future != (port.FutureFlags{}) {
+		doc = append(doc, pair{"futureFlags", futureDoc(g.Future)})
+	}
 	tasks := ordered{}
 	for _, s := range g.Steps {
 		tasks = append(tasks, pair{s.ID, taskOf(s)})

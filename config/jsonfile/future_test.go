@@ -1,12 +1,15 @@
 package jsonfile_test
 
 import (
+	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/versatile-sh/shinsoku/config/jsonfile"
+	"github.com/versatile-sh/shinsoku/port"
 )
 
 func TestGlobalConfigurationMovesTheRootKeysUnderGlobal(t *testing.T) {
@@ -78,5 +81,39 @@ func TestTaskDescriptionIsKept(t *testing.T) {
 	cfg, err := jsonfile.Parse("shinsoku.json", []byte(`{"tasks": {"b": {"command": "true", "description": "build the thing"}}}`))
 	if err != nil || cfg.Gates[0].Steps[0].Description != "build the thing" {
 		t.Fatalf("%v %+v", err, cfg)
+	}
+}
+
+func TestEncodeKeepsTheFutureFlagsAndTheObservability(t *testing.T) {
+	file := `{"futureFlags": {"globalConfiguration": true, "experimentalObservability": true, "hashFilePermissions": true},
+	  "global": {"inputs": ["tsconfig.json"], "ui": "stream", "concurrency": "4",
+	    "experimentalObservability": {"otel": {"enabled": true, "protocol": "grpc", "endpoint": "https://c.example.com:4317",
+	      "headers": {"k": "v"}, "timeoutMs": 2500, "intervalMs": 100, "resource": {"service.namespace": "ci"}, "useRemoteCacheToken": true,
+	      "metrics": {"runSummary": false, "taskDetails": true, "runAttributes": {"scmRevision": true}, "taskAttributes": {"id": true}}}}},
+	  "tasks": {"b": {"command": "go build ./..."}}}`
+	cfg, err := jsonfile.Parse(jsonfile.Name, []byte(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := jsonfile.Encode(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := jsonfile.Parse(jsonfile.Name, data)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, data)
+	}
+	if !reflect.DeepEqual(cfg, again) {
+		t.Fatalf("round trip changed the config:\n%s", data)
+	}
+	if again.Otel == nil || again.Otel.Endpoint != "https://c.example.com:4317" || !again.Gates[0].Future.HashFilePermissions {
+		t.Fatalf("encoded:\n%s", data)
+	}
+}
+
+func TestEncodeRefusesGlobalDependenciesWithGlobalConfiguration(t *testing.T) {
+	g := port.Gate{Always: []string{"a"}, Future: port.FutureFlags{GlobalConfiguration: true}, Steps: []port.Step{{ID: "b", Run: []string{"true"}}}}
+	if _, err := jsonfile.Encode(port.Config{Gates: []port.Gate{g}}); !errors.Is(err, port.ErrInvalid) {
+		t.Fatalf("err %v, want ErrInvalid", err)
 	}
 }
