@@ -11,11 +11,15 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+
+	"github.com/versatile-sh/shinsoku/app"
+	"github.com/versatile-sh/shinsoku/schema"
 )
 
 type systemKeys struct {
-	Shinsoku map[string]string `json:"shinsoku"`
-	Turbo    map[string]string `json:"turbo"`
+	Shinsoku       map[string]string `json:"shinsoku"`
+	ShinsokuStrict map[string]string `json:"shinsokuStrict"`
+	Turbo          map[string]string `json:"turbo"`
 }
 
 var parityFixture = map[string]string{
@@ -23,7 +27,7 @@ var parityFixture = map[string]string{
 	"package.json":                `{"name":"root","private":true,"packageManager":"npm@10.9.0","workspaces":["packages/*","apps/*"]}`,
 	"package-lock.json":           `{"name":"root","lockfileVersion":3,"requires":true,"packages":{}}`,
 	"turbo.json":                  `{"tasks":{"build":{"dependsOn":["^build"],"outputs":["dist/**"]},"lint":{"inputs":["src/**"]}}}`,
-	"shinsoku.json":               `{"cache":{"agreements":1,"ignore-env":["*"]},"tasks":{"build":{"dependsOn":["^build"],"outputs":["dist/**"]},"lint":{"inputs":["src/**"]}}}`,
+	"shinsoku.json":               `{"cache":{"agreements":1},"tasks":{"build":{"dependsOn":["^build"],"outputs":["dist/**"]},"lint":{"inputs":["src/**"]}}}`,
 	"packages/ui/package.json":    `{"name":"ui","version":"1.0.0","scripts":{"build":"node build.js","lint":"node lint.js"}}`,
 	"packages/ui/src/index.ts":    "export const ui = 1\n",
 	"packages/ui/src/deep/a.ts":   "export const a = \"a\"\n",
@@ -45,12 +49,8 @@ func TestRecordTheParityKeysOfThisSystem(t *testing.T) {
 	gitIn(t, dir, "-c", "core.autocrlf=false", "init", "-q", "-b", "main")
 	gitIn(t, dir, "-c", "core.autocrlf=false", "add", "-A")
 	gitIn(t, dir, "-c", "core.autocrlf=false", "commit", "-qm", "fixture")
-	keys := systemKeys{Shinsoku: map[string]string{}, Turbo: map[string]string{}}
-	for id, s := range planKeys(t, newEnv(t, dir)) {
-		if len(s.Key) == 64 {
-			keys.Shinsoku[id] = s.Key
-		}
-	}
+	env := newEnv(t, dir)
+	keys := systemKeys{Shinsoku: modeKeys(t, env), ShinsokuStrict: modeKeys(t, env, "--env-mode=strict"), Turbo: map[string]string{}}
 	cmd := exec.CommandContext(t.Context(), turboBinary(t), "run", "build", "lint", "--dry=json")
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "TURBO_TELEMETRY_DISABLED=1", "DO_NOT_TRACK=1", "TURBO_NO_UPDATE_NOTIFIER=1")
@@ -70,7 +70,7 @@ func TestRecordTheParityKeysOfThisSystem(t *testing.T) {
 	for _, task := range dry.Tasks {
 		keys.Turbo[task.TaskID] = task.Hash
 	}
-	if len(keys.Shinsoku) < 4 || len(keys.Turbo) < 4 {
+	if len(keys.Shinsoku) < 4 || len(keys.ShinsokuStrict) < 4 || len(keys.Turbo) < 4 {
 		t.Fatalf("keys: %+v", keys)
 	}
 	data, err := json.MarshalIndent(keys, "", "  ")
@@ -83,6 +83,24 @@ func TestRecordTheParityKeysOfThisSystem(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(out, runtime.GOOS+".json"), append(data, '\n'), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func modeKeys(t *testing.T, env app.Env, flags ...string) map[string]string {
+	t.Helper()
+	r := cli(t, env, append([]string{"run", "--dry=json"}, flags...)...)
+	var out struct {
+		Cache schema.CachePlan `json:"cache"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &out); err != nil {
+		t.Fatalf("dry %v: %v\n%s%s", flags, err, r.stdout, r.stderr)
+	}
+	keys := map[string]string{}
+	for _, s := range out.Cache.Steps {
+		if len(s.Key) == 64 {
+			keys[s.ID] = s.Key
+		}
+	}
+	return keys
 }
 
 func turboBinary(t *testing.T) string {
@@ -121,7 +139,11 @@ func TestTheParityKeysAgreeAcrossSystems(t *testing.T) {
 	linux := read("linux")
 	for _, goos := range []string{"darwin", "windows"} {
 		other := read(goos)
-		for name, pair := range map[string][2]map[string]string{"shinsoku": {linux.Shinsoku, other.Shinsoku}, "turbo": {linux.Turbo, other.Turbo}} {
+		for name, pair := range map[string][2]map[string]string{
+			"shinsoku":        {linux.Shinsoku, other.Shinsoku},
+			"shinsoku strict": {linux.ShinsokuStrict, other.ShinsokuStrict},
+			"turbo":           {linux.Turbo, other.Turbo},
+		} {
 			if !maps.Equal(pair[0], pair[1]) {
 				t.Errorf("%s keys differ between linux and %s", name, goos)
 				for _, id := range slices.Sorted(maps.Keys(pair[0])) {

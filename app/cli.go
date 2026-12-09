@@ -41,7 +41,7 @@ var runCommand = command{
 		{[]string{"graph"}, "[=file]", "print the task graph of the named tasks instead of running: DOT on stdout, or written to a file\nending in .dot, .mmd (or .mermaid), .json, .svg or .html (a self-contained page)"},
 		{[]string{"force"}, "", "read no cached result: every task runs; passing results are still stored (or TURBO_FORCE=true)"},
 		{[]string{"no-cache"}, "", "neither read nor store cached results"},
-		{[]string{"env-mode"}, "<loose|strict>", "loose (default) gives a task every variable and hashes all but those it passes through;\nstrict gives it only PATH, SHELL, SYSTEMROOT and the env and passThroughEnv it declares, and hashes the declared ones\n(or TURBO_ENV_MODE)"},
+		{[]string{"env-mode"}, "<loose|strict>", "loose (default) gives a task every variable; strict gives it only the base (PATH, HOME, TMP and the like)\nand the env and passThroughEnv it declares; both hash only the declared env (or TURBO_ENV_MODE)"},
 		{[]string{"cache"}, "<local:rw,remote:r>", "what the cache may do, per source: local and remote take rw, r, w or nothing (default local:rw);\n--cache= turns the cache off; remote needs --api (see below) (or TURBO_CACHE; TURBO_REMOTE_ONLY=true is local:,remote:rw;\nTURBO_REMOTE_CACHE_READ_ONLY=true drops remote writes)"},
 		{[]string{"api"}, "<url>", "remote cache API, Turborepo compatible (or SHINSOKU_API, TURBO_API); remote is ignored with a warning when it is not set"},
 		{[]string{"token"}, "<token>", "Bearer token of the remote cache (or SHINSOKU_TOKEN, TURBO_TOKEN); never printed"},

@@ -3,7 +3,6 @@ package app_test
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -103,7 +102,7 @@ func TestAStrictStepSeesOnlyBaseDeclaredAndPassedVariables(t *testing.T) {
 			t.Errorf("strict hid %s:\n%s", want, seen)
 		}
 	}
-	if strings.Contains(string(seen), "UNDECLARED_ONE") || (runtime.GOOS != "windows" && strings.Contains(string(seen), "HOME=")) {
+	if strings.Contains(string(seen), "UNDECLARED_ONE") {
 		t.Errorf("strict leaked an undeclared variable:\n%s", seen)
 	}
 	if err := os.Remove(filepath.Join(p.dir, "seen.txt")); err != nil {
