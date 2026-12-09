@@ -16,6 +16,7 @@ import (
 type Options struct {
 	Jobs     int
 	FailFast bool
+	Always   bool
 }
 
 // Runner executes one step until it ends or ctx is cancelled.
@@ -57,14 +58,16 @@ type state struct {
 	locks    map[string]bool
 	running  int
 	start    time.Time
+	always   bool
 }
 
-// Execute runs every step of g; a failure skips its dependents, and with FailFast or a cancelled ctx it stops the rest.
+// Execute runs every step of g; a failure skips its dependents unless Always, and with FailFast or a cancelled ctx it
+// stops the rest.
 func (s Scheduler) Execute(ctx context.Context, g port.Gate, opt Options) Result {
 	jobs := max(1, opt.Jobs)
 	st := &state{
 		order: slices.Clone(g.Steps), records: make([]*schema.StepRun, len(g.Steps)), started: make([]bool, len(g.Steps)),
-		locks: map[string]bool{}, start: s.Now(),
+		locks: map[string]bool{}, start: s.Now(), always: opt.Always,
 	}
 	st.index()
 	runCtx, cancel := context.WithCancel(ctx)
@@ -208,17 +211,21 @@ func (s Scheduler) result(st *state, interrupted bool) Result {
 func (st *state) ready(step port.Step) bool {
 	for _, n := range step.Needs {
 		r := st.records[st.position[n]]
-		if r == nil || r.Status != schema.StatusPassed {
+		if r == nil || !st.enough(r) {
 			return false
 		}
 	}
 	return true
 }
 
+func (st *state) enough(r *schema.StepRun) bool {
+	return r.Status == schema.StatusPassed || st.always && (r.Status == schema.StatusFailed || r.Status == schema.StatusTimedOut)
+}
+
 func (st *state) blocked(step port.Step) (string, bool) {
 	for _, n := range step.Needs {
 		r := st.records[st.position[n]]
-		if r != nil && r.Status != schema.StatusPassed {
+		if r != nil && !st.enough(r) {
 			return fmt.Sprintf("needs %s, which %s", n, verb(r.Status)), r.Stopped || r.Status == schema.StatusCancelled
 		}
 	}

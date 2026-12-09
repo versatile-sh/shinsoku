@@ -158,7 +158,7 @@ func TestTUIKeepsTheRunsExitCodeAndRecordWhenAStepFails(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("q did not close the view")
 	}
-	if r.code != app.ExitFail || !strings.Contains(r.stdout, "FAILED in ") {
+	if r.code != 3 || !strings.Contains(r.stdout, "FAILED in ") {
 		t.Fatalf("exit %d\n%s\n%s", r.code, r.stdout, r.stderr)
 	}
 	if got := latestSteps(t, dir); got["alpha"] != schema.StatusPassed || got["omega"] != schema.StatusFailed {
