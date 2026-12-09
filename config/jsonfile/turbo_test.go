@@ -302,3 +302,21 @@ func TestDependencyOutputsInputsParseAndEncodeBack(t *testing.T) {
 		t.Fatalf("encoded back as %+v:\n%s", got, data)
 	}
 }
+
+func TestAPackageTaskInheritsReplacesClearsAndExtendsItsTags(t *testing.T) {
+	rootTags := `{"tasks": {"a": {"tags": ["check"]}, "b": {"tags": ["check"]}, "c": {"tags": ["check"]}, "d": {"tags": ["check"]}}}`
+	pc, err := jsonfile.PackageTasks([]byte(rootTags), "apps/web/turbo.json", []byte(`{"extends": ["//"], "tasks": {
+  "a": {"cache": false},
+  "b": {"tags": ["slow"]},
+  "c": {"tags": []},
+  "d": {"tags": ["$TURBO_EXTENDS$", "slow"]}
+}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string][]string{"a": {"check"}, "b": {"slow"}, "c": {}, "d": {"check", "slow"}} {
+		if got := pc.Tasks[id].Tags; !slices.Equal(got, want) {
+			t.Errorf("%s tags %q, want %q", id, got, want)
+		}
+	}
+}
