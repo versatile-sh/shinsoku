@@ -1,0 +1,59 @@
+{
+  "title": "shinsoku architecture",
+  "tag": "BLUEPRINT / REV 01",
+  "subtitle": "From tasks and a change to a run that is served from the cache or executed",
+  "alt": "shinsoku architecture. The configuration file gives the tasks and the task graph orders them in waves; the selection narrows them with the filter and the affected packages from the git changed files. The fingerprint reads the files a task depends on, from the Go module and the JavaScript workspace with the digest of its lockfile closure, into a key. The scheduler hands each task to the cache decision, which looks the key up in the artifact cache, backed by an optional remote cache, and serves a hit only after enough agreeing runs, putting the stored outputs back. On a miss the executor runs the command through the shell. The run record keeps the report and one log per task, and reports render text, JSON, the terminal view and OTLP. Watch reruns the tasks a change reaches, and an opt-in daemon replays an unchanged run from its record.",
+  "rows": 5,
+  "nodes": [
+    {"id": "cfg", "cat": "input", "title": "Config", "sub": "shinsoku.yml or .json", "at": [0, 0]},
+    {"id": "git", "cat": "input", "title": "Git tree", "sub": "changed files, base ref", "at": [1, 0]},
+    {"id": "go", "cat": "input", "title": "Go module", "sub": "go list, build files", "at": [2, 0]},
+    {"id": "js", "cat": "input", "title": "JS workspace", "sub": "packages, lockfile", "at": [3, 0]},
+
+    {"id": "graph", "cat": "plan", "title": "Task graph", "sub": "core/plan, graph, waves", "at": [0, 1]},
+    {"id": "sel", "cat": "plan", "title": "Selection", "sub": "--filter, --affected", "at": [1, 1]},
+    {"id": "fp", "cat": "plan", "title": "Fingerprint", "sub": "files, Go closure, env", "at": [2, 1]},
+    {"id": "lock", "cat": "plan", "title": "Lockfile closure", "sub": "dependency digest", "at": [3, 1]},
+
+    {"id": "watch", "cat": "input", "title": "Watch", "sub": "tasks a change reaches", "at": [0, 2]},
+    {"id": "sched", "cat": "run", "title": "Scheduler", "sub": "core/sched, waves, locks", "at": [1, 2]},
+    {"id": "dec", "cat": "proof", "title": "Cache decision", "sub": "hit after N agreements", "at": [2, 2]},
+    {"id": "art", "cat": "store", "title": "Artifact cache", "sub": "cache/fs, logs, outputs", "at": [3, 2]},
+
+    {"id": "daemon", "cat": "input", "title": "Daemon", "sub": "inotify, opt-in, Linux", "at": [0, 3]},
+    {"id": "rec", "cat": "store", "title": "Run record", "sub": "report.json, one log each", "at": [1, 3]},
+    {"id": "exec", "cat": "run", "title": "Executor", "sub": "exec/local, sh, TMPDIR", "at": [2, 3]},
+    {"id": "remote", "cat": "store", "title": "Remote cache", "sub": "client, tier behind local", "at": [3, 3]},
+
+    {"id": "rep", "cat": "out", "title": "Reports", "sub": "text, JSON, TUI, OTLP", "at": [1, 4]}
+  ],
+  "edges": [
+    {"from": "cfg", "to": "graph", "label": "tasks"},
+    {"from": "git", "to": "sel", "label": "changed files"},
+    {"from": "go", "to": "fp", "label": "go list"},
+    {"from": "js", "to": "lock", "label": "lockfile"},
+    {"from": "graph", "to": "sel", "label": "tasks"},
+    {"from": "lock", "to": "fp", "label": "digest"},
+    {"from": "sel", "to": "sched", "label": "selected"},
+    {"from": "fp", "to": "dec", "label": "key"},
+    {"from": "watch", "to": "sched", "label": "reruns"},
+    {"from": "sched", "to": "dec", "label": "a task"},
+    {"from": "dec", "to": "art", "label": "get, put", "both": true, "lofs": -17},
+    {"from": "art", "to": "remote", "label": "tier", "dashed": true},
+    {"from": "dec", "to": "exec", "label": "on a miss"},
+    {"from": "exec", "to": "rec", "label": "result"},
+    {"from": "daemon", "to": "rec", "label": "replay", "dashed": true},
+    {"from": "rec", "to": "rep", "label": "render"}
+  ],
+  "groups": [
+    {"label": "Inputs", "cat": "input", "from": [0, 0], "to": [3, 0]},
+    {"label": "Plan and key", "cat": "plan", "from": [0, 1], "to": [3, 1]},
+    {"label": "Run and cache", "cat": "run", "from": [0, 2], "to": [3, 3]},
+    {"label": "Output", "cat": "out", "from": [1, 4], "to": [1, 4]}
+  ],
+  "cards": [
+    {"cat": "plan", "title": "Keys from what a task reads", "lines": ["Key covers command, inputs, Go closure, env", "Keys of needed tasks and lockfile digest", "Each task gets its own empty TMPDIR"]},
+    {"cat": "proof", "title": "Hits are earned", "lines": ["A hit is checked against a real run first", "Served only after N agreeing runs in a row", "Stored outputs are digest-checked first"]},
+    {"cat": "input", "title": "Watch and daemon", "lines": ["Watch reruns only the tasks a change reaches", "Opt-in daemon replays an unchanged run", "Linux only; any doubt means a normal scan"]}
+  ]
+}

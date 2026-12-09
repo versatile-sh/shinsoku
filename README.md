@@ -54,6 +54,11 @@ shinsoku is new. The race-enabled tests of this repository pass on Linux and mac
   <img src="docs/assets/section-how-it-works-light.svg" alt="How it works" width="100%">
 </picture>
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/diagram-architecture-dark.svg">
+  <img src="docs/assets/diagram-architecture-light.svg" alt="shinsoku architecture. The configuration file gives the tasks and the task graph orders them in waves; the selection narrows them with the filter and the affected packages from the git changed files. The fingerprint reads the files a task depends on, from the Go module and the JavaScript workspace with the digest of its lockfile closure, into a key. The scheduler hands each task to the cache decision, which looks the key up in the artifact cache, backed by an optional remote cache, and serves a hit only after enough agreeing runs, putting the stored outputs back. On a miss the executor runs the command through the shell. The run record keeps the report and one log per task, and reports render text, JSON, the terminal view and OTLP. Watch reruns the tasks a change reaches, and an opt-in daemon replays an unchanged run from its record." width="100%">
+</picture>
+
 1. **Configuration.** Unknown keys, duplicate ids, unknown `needs` and cycles stop the load, with the file and the fix.
 2. **Waves.** Tasks run in parallel, in waves ordered by `needs`. A task whose need failed is skipped. `--fail-fast` stops scheduling further tasks.
 3. **Cache.** When the gate has `cache:`, a task with `inputs:` or `go:` gets a key. A hit is checked against a real run until it has agreed enough times, then it is served and the command does not run.
