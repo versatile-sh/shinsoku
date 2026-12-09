@@ -45,7 +45,7 @@ The name is Japanese, 神速 (*shinsoku*), "godlike speed".
   <img src="docs/assets/section-status-light.svg" alt="Status" width="100%">
 </picture>
 
-shinsoku is new. The race-enabled tests of this repository pass on Linux and macOS, and CI runs them on both; on Windows, CI runs the tests without the race detector. The daemon is Linux only; on macOS and Windows every run scans. No benchmark is published, so this README states no speed.
+shinsoku is new. The race-enabled tests of this repository pass on Linux and macOS, and CI runs them on both; on Windows, CI runs the tests without the race detector. CI also checks that one fixture gets the same keys on Linux, macOS and Windows, under shinsoku (with `cache.ignore-env` set to `["*"]`) and under Turborepo, and that the peak memory shinsoku reports on macOS agrees with `/usr/bin/time -l` within 10%. The daemon is Linux only; on macOS and Windows every run scans. No benchmark is published, so this README states no speed.
 
 <a id="how-it-works"></a>
 
@@ -618,7 +618,7 @@ A comment holding `@boundaries-ignore` that ends on the line before an import, o
 - `TMPDIR`, `TEMP` and `TMP` all name the task's temporary folder. A strict-mode task also keeps `COMSPEC`, `PATHEXT`, `WINDIR` and `SYSTEMDRIVE`, and variable names, base, declared and passed alike, match without case.
 - CPU time and peak memory are those of the whole job; peak memory is the largest committed memory of one of its processes.
 - Keys name files with `/` and hash the bytes on disk, so the same files give the same key as on Linux; an `isolate: worktree` task keys its inputs by their `HEAD` objects instead. A checkout with `core.autocrlf=true` has CRLF files and so other keys; `* text=auto eol=lf` in `.gitattributes` keeps LF on every system.
-- Keys carry no operating system, and only declared variables reach them, so a pass recorded on Linux can be served on Windows through a shared cache, and the other way round. To keep the systems apart, declare a variable that differs between them, such as `OS`, which Windows sets to `Windows_NT`.
+- Keys carry no operating system, and only declared variables reach them, so a pass recorded on Linux can be served on Windows through a shared cache, and the other way round; CI checks that one fixture gets the same keys on Linux, macOS and Windows, in the default mode and in strict mode (those jobs run with the `full` or `portability` label). To keep the systems apart, declare a variable that differs between them, such as `OS`, which Windows sets to `Windows_NT`.
 - A kept input digest is reused while the file's index, size, write time and change time stay the same. Windows lets a program set the change time back, which Linux does not; a tool that rewrites a file at the same size and restores all its times gets the kept digest served.
 - With `core.symlinks=false`, a symlink in git that is checked out as a plain file makes the tree unhashable. With `core.ignorecase=true`, so do two tracked paths that differ only by case but are one file on disk. The run says which paths.
 - The daemon is Linux only and the interactive interface needs Linux or macOS; elsewhere the stream view is used.
