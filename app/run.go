@@ -58,6 +58,9 @@ type runOptions struct {
 	ui         string
 	cwd        string
 	globalDeps []string
+	why        bool
+	explain    bool
+	against    string
 	noInfer    bool
 	workers    int
 	parallel   bool
@@ -130,6 +133,7 @@ func parseRunEnv(args []string, cpus int, lookup lookupFunc) (runOptions, error)
 	fs.BoolVar(&o.signature, "signature", false, "")
 	fs.DurationVar(&o.remoteWait, "remote-timeout", 0, "")
 	fs.BoolVar(&o.summarize, "summarize", false, "")
+	fs.BoolVar(&o.why, "why", false, "")
 	fs.StringVar(&o.gate, "gate", "", "")
 	fs.StringVar(&o.label, "label", "", "")
 	fs.BoolVar(&o.allowDirty, "allow-dirty", false, "")
@@ -411,6 +415,9 @@ func runRecorded(ctx context.Context, env Env, o runOptions, records *recordLog,
 	cached := newCacheSpec(g, o)
 	if cached != nil {
 		cached.perms = g.Future.HashFilePermissions
+	}
+	if o.explain {
+		return explainRun(ctx, env, scoped, cached, o, stdout, stderr)
 	}
 	var prof *profiler
 	if o.profile && o.dry == "" {
