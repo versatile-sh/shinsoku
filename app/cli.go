@@ -53,7 +53,7 @@ var runCommand = command{
 		{[]string{"remote-only"}, "", "deprecated: same as --cache=local:,remote:rw"},
 		{[]string{"cache-workers"}, "<n>", "cache restores and stores running at once (default 10)"},
 		{[]string{"global-deps"}, "<glob>", "files that reach every task's key and every package for --affected, as globalDependencies; repeatable"},
-		{[]string{"framework-inference"}, "[=false]", "in strict env mode, declare the public variable prefixes of a task's framework (default true)"},
+		{[]string{"framework-inference"}, "[=false]", "declare the public variable prefixes of a task's framework, so the key hashes them (default true)"},
 		cacheDirRunOption,
 		{[]string{"concurrency", "jobs"}, "<n|N%>", "tasks running at once (default half the CPUs, or concurrency in the configuration); 1 runs one at a time\n(or TURBO_CONCURRENCY, which wins over the configuration)"},
 		{[]string{"single-package"}, "", "read the repository as one package: a task without command runs the root package.json script of its\nname and is named without a package, even when package.json names workspaces (a project with a package.json and\nno workspaces is read this way without the flag)"},

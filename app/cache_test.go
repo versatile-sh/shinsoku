@@ -444,7 +444,7 @@ func TestEachIngredientChangesTheKeyAndUnrelatedFilesDoNot(t *testing.T) {
 	restore()
 	saved := p.env.Environ
 	p.env.Environ = append(slices.Clone(saved), "INJECT_FAIL=1")
-	changed("an inherited variable", "s", "other")
+	same("an undeclared inherited variable", "s", "other")
 	p.env.Environ = append(slices.Clone(saved), "TERM=dumb-"+t.Name(), "SHLVL=9")
 	same("a volatile variable", "s", "other")
 	p.env.Environ = saved
