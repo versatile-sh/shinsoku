@@ -142,6 +142,29 @@ func TestLogFileOutsideTheProjectIsRefusedBeforeAnyTaskRuns(t *testing.T) {
 	}
 }
 
+func TestLogFileThroughASymlinkThatLeavesTheProjectIsRefused(t *testing.T) {
+	outside := t.TempDir()
+	for name, link := range map[string]struct{ at, to, flag string }{
+		"folder": {"out", outside, "--log-file=out/run.json"},
+		"file":   {"run.json", filepath.Join(outside, "run.json"), "--log-file=run.json"},
+	} {
+		env := outputEnv(t)
+		if err := os.Symlink(link.to, filepath.Join(env.Dir, link.at)); err != nil {
+			t.Skipf("symbolic links are not available: %v", err)
+		}
+		r := cli(t, env, "run", link.flag)
+		if r.code != app.ExitUsage || !strings.Contains(r.stderr, "--log-file") {
+			t.Fatalf("%s: exit %d\n%s%s", name, r.code, r.stdout, r.stderr)
+		}
+		if _, err := os.Stat(filepath.Join(outside, "run.json")); !os.IsNotExist(err) {
+			t.Fatalf("%s: the file outside the project was written: %v", name, err)
+		}
+		if _, err := os.Stat(filepath.Join(env.Dir, ".shinsoku", "runs")); !os.IsNotExist(err) {
+			t.Fatalf("%s: a run started: %v", name, err)
+		}
+	}
+}
+
 func TestAnInterruptedRunLeavesAParseableLogFile(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"shinsoku.yml": "version: 1\ngates:\n  check:\n    steps:\n      - id: slow\n        run: echo started; sleep 30\n"})

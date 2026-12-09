@@ -7,12 +7,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/versatile-sh/shinsoku/core/sched"
-	"github.com/versatile-sh/shinsoku/core/tui"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/schema"
 )
@@ -100,7 +98,7 @@ func (l *recordLog) add(source, level, text string) {
 	if l == nil {
 		return
 	}
-	text = strings.TrimSuffix(tui.Strip(text), "\r")
+	text = stripControls(text)
 	data, err := json.Marshal(logRecord{Timestamp: l.now().UnixMilli(), Source: source, Level: level, Text: text})
 	if err != nil {
 		return
