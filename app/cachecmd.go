@@ -201,12 +201,15 @@ func cacheClearCmd(env Env, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	_, _, store, err := cacheGate(env, *name, *cwd, *dir, positional, c)
+	scoped, gate, store, err := cacheGate(env, *name, *cwd, *dir, positional, c)
 	if err != nil {
 		return err
 	}
 	items, err := store.List()
 	if err != nil {
+		return err
+	}
+	if err := scoped.components().clear(gate.Name, step); err != nil {
 		return err
 	}
 	n := 0
