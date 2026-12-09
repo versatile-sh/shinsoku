@@ -197,11 +197,14 @@ def scenario_argv(scenario, tool, bins, fx, scratch):
     raise ValueError(scenario)
 
 
+SCENARIOS = None
+
+
 def scenarios_for(fx):
     base = ["cold", "hit", "hit-daemon", "changed", "dry"]
     if fx.kind == "js":
         base += ["graph", "prune", "watch"]
-    return base
+    return [x for x in base if SCENARIOS is None or x in SCENARIOS]
 
 
 def daemon(bins, fx, action, tool="shinsoku"):
@@ -318,6 +321,7 @@ def main():
     ap.add_argument("--profile-bin")
     ap.add_argument("--profiles")
     ap.add_argument("--only", help="comma-separated fixture names")
+    ap.add_argument("--scenarios", help="comma-separated scenario names; all when empty")
     a = ap.parse_args()
     bins = {"shinsoku": os.path.abspath(a.shinsoku), "turbo": os.path.abspath(a.turbo)}
     tools = list(TOOLS)
@@ -327,6 +331,8 @@ def main():
     work = os.path.abspath(a.work)
     scratch = f"{work}/scratch"
     os.makedirs(scratch, exist_ok=True)
+    global SCENARIOS
+    SCENARIOS = set(a.scenarios.split(",")) if a.scenarios else None
     keep = set(a.only.split(",")) if a.only else None
     fixtures = []
     if a.go_fixtures:
