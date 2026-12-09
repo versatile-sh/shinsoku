@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"slices"
@@ -18,13 +19,16 @@ import (
 const QuerySchema = 1
 
 var queryCommand = command{
-	name: "query", args: "packages|tasks|affected [task...]",
+	name: "query", args: "packages|tasks|affected [task...] | <graphql|file.gql>",
 	summary: "Answer questions about the workspace: its packages, its tasks, and what a change affects and why.",
 	about: "shinsoku query packages lists the workspace packages with their path, dependencies and dependents.\n" +
 		"shinsoku query tasks [task...] lists the tasks with their package, needs, command, inputs and outputs.\n" +
 		"shinsoku query affected [--tasks [task...]] lists the affected packages (or their tasks), each with every reason:\n" +
 		"the changed file, the global file, the lockfile, or the chain of dependency edges to a changed package.\n" +
-		"The base and head are those of run --affected. The table is for people; --json prints the stable schema of the README.",
+		"The base and head are those of run --affected. The table is for people; --json prints the stable schema of the README.\n" +
+		"shinsoku query '<graphql>' (or a .gql or .graphql file) runs a GraphQL query and prints {\"data\": ...};\n" +
+		"shinsoku query --schema prints the schema it answers. shinsoku query --playground serves a page to try queries\n" +
+		"on a loopback address until Ctrl-C; nothing is served without it.",
 	options: []option{
 		{[]string{"json"}, "", "print the stable JSON (schema 1) instead of the table"},
 		{[]string{"tasks"}, "", "query affected: list the tasks of the affected packages, or only the named tasks"},
@@ -32,6 +36,10 @@ var queryCommand = command{
 		{[]string{"affected"}, "", "query packages and tasks: keep only the affected ones, with their reasons"},
 		{[]string{"base"}, "<ref>", "the ref to compare with (default SHINSOKU_SCM_BASE or TURBO_SCM_BASE, else main, then origin/main)"},
 		{[]string{"head"}, "<ref>", "the ref to compare to, committed changes only (default SHINSOKU_SCM_HEAD or TURBO_SCM_HEAD, else the working tree)"},
+		{[]string{"schema"}, "", "print the GraphQL schema the query answers, in SDL; takes no query"},
+		{[]string{"variables"}, "<file|json>", "the variables of a GraphQL query: a JSON object, or a file that holds one"},
+		{[]string{"playground"}, "", "serve a page to run GraphQL queries in a browser, on --addr, until Ctrl-C"},
+		{[]string{"addr"}, "<host:port>", "query --playground: a loopback address to listen on (default 127.0.0.1 on a free port)"},
 		filterOption,
 		gateOption,
 		cwdOption,
@@ -119,12 +127,24 @@ func queryCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 	base := fs.String("base", "", "")
 	head := fs.String("head", "", "")
 	cwd := fs.String("cwd", "", "")
+	schema := fs.Bool("schema", false, "")
+	variables := fs.String("variables", "", "")
+	playground := fs.Bool("playground", false, "")
+	addr := fs.String("addr", "", "")
 	positional, err := parseArgs(queryCommand, fs, args)
 	if err != nil {
 		return err
 	}
+	if *playground || *addr != "" {
+		return queryPlayground(ctx, env, fs, positional, *cwd, f.gate, *addr, *playground, stdout)
+	}
+	if *schema || *variables != "" || len(positional) > 0 && graphQLArg(positional[0]) {
+		set := map[string]bool{}
+		fs.Visit(func(fl *flag.Flag) { set[fl.Name] = true })
+		return graphQLCmd(ctx, env, graphQLRequest{positional: positional, schema: *schema, variables: *variables, cwd: *cwd, gate: f.gate, set: set}, stdout, stderr)
+	}
 	if len(positional) == 0 {
-		return badUsage("query needs what to ask: packages, tasks or affected (see shinsoku query --help)")
+		return badUsage("query needs what to ask: packages, tasks, affected or a GraphQL query; --playground serves a page to try queries (see shinsoku query --help)")
 	}
 	what := positional[0]
 	f.names = positional[1:]
@@ -152,7 +172,7 @@ func queryCmd(ctx context.Context, env Env, args []string, stdout, stderr io.Wri
 			what = "affected-tasks"
 		}
 	default:
-		return badUsage(fmt.Sprintf("query %q: ask for packages, tasks or affected", what))
+		return badUsage(fmt.Sprintf("query %q: ask for packages, tasks or affected, or give a GraphQL query starting with { or query, or a .gql file", what))
 	}
 	for name, ref := range map[string]string{"BASE": *base, "HEAD": *head} {
 		if ref == "" {
