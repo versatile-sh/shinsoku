@@ -349,6 +349,7 @@ Checked in CI (`.github/workflows/prune.yml`, `go test -tags prunediff ./prune/`
 | Upload bound | | `TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT` (seconds; default the request bound) |
 | Preflight | `--preflight` | `TURBO_PREFLIGHT` |
 
+- None of these variables, nor `SHINSOKU_SCM_BASE`, `SHINSOKU_SCM_HEAD`, `TURBO_SCM_BASE` and `TURBO_SCM_HEAD`, reaches a key, even in loose env mode: a new token, signing key, team or server address keeps every cached result, local and remote, and a secret is never an input of a hash.
 - A local hit never waits for the network. Only a key the local cache lacks is asked of the server, and what comes back is kept locally, so the next run is a local hit. A result a run stores is uploaded with its output files and log.
 - A remote failure never fails a run: the first one prints a warning, the rest of the run uses the local cache, and the request that failed is a miss. Every request ends at the timeout. The token is never printed, and never sent over plain `http` to a host that is not loopback: such an address is refused with the fix (use `https`).
 - With `--signature` every upload is tagged with an HMAC-SHA256 of the artifact bound to its hash and team, and a download without a valid tag is a miss. Asking for signing without a key ignores the remote cache instead of running unsigned.

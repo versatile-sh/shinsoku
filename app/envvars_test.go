@@ -57,6 +57,25 @@ func TestAnInheritedTurboHashOrARunOptionVariableNeverMovesAKey(t *testing.T) {
 	}
 }
 
+func TestARemoteCacheOrAffectedVariableNeverMovesAKey(t *testing.T) {
+	p := newCacheProject(t, hashProject, map[string]string{"src/a": "a"})
+	before := planKeys(t, p.env)["h"].Key
+	for _, v := range []string{
+		"TURBO_API=http://127.0.0.1:9", "SHINSOKU_API=http://127.0.0.1:9", "TURBO_TOKEN=rotated", "SHINSOKU_TOKEN=rotated",
+		"TURBO_TEAM=team_y", "SHINSOKU_TEAM=team_y", "TURBO_REMOTE_CACHE_SIGNATURE_KEY=k2", "SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY=k2",
+		"TURBO_SCM_BASE=HEAD~1", "TURBO_SCM_HEAD=HEAD", "SHINSOKU_SCM_BASE=HEAD~1", "SHINSOKU_SCM_HEAD=HEAD",
+	} {
+		p.setEnviron(append(slices.Clone(os.Environ()), v))
+		if after := planKeys(t, p.env)["h"].Key; before == "" || after != before {
+			t.Fatalf("%s: key %q became %q", v, before, after)
+		}
+	}
+	p.setEnviron(append(slices.Clone(os.Environ()), "OTHER_VALUE=1"))
+	if other := planKeys(t, p.env)["h"].Key; other == before {
+		t.Fatal("an ordinary variable did not move the key, so this test proves nothing")
+	}
+}
+
 func TestNoCacheGivesNoTurboHash(t *testing.T) {
 	p := newCacheProject(t, hashProject, map[string]string{"src/a": "a"})
 	if r := cli(t, p.env, "run", "--no-cache"); r.code != app.ExitOK {

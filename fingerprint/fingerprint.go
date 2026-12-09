@@ -663,8 +663,8 @@ func versioned(m *golist.Module) string {
 	return ""
 }
 
-// Volatile are the inherited variables left out of every key: the terminal, the session, the shell's own bookkeeping, the
-// agents of ssh and gpg, the TURBO_HASH and TURBO_IS_TUI a run gives its tasks, and the TURBO_ run options.
+// Volatile are the inherited variables left out of every key: terminal, session, shell, ssh and gpg agents, TURBO_HASH, TURBO_IS_TUI,
+// the run options, and the remote cache and affected settings, so a new token, key or address keeps the cache.
 var Volatile = []string{
 	"_", "PWD", "OLDPWD", "SHLVL", "TERM", "TERM_*", "COLORTERM", "COLUMNS", "LINES", "WINDOWID", "DISPLAY", "WAYLAND_DISPLAY",
 	"SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY", "GPG_AGENT_INFO", "GPG_TTY",
@@ -675,6 +675,8 @@ var Volatile = []string{
 	"TURBO_ENV_MODE", "TURBO_CONCURRENCY", "TURBO_UI", "TURBO_RUN_SUMMARY", "TURBO_REMOTE_ONLY", "TURBO_REMOTE_CACHE_READ_ONLY",
 	"TURBO_REMOTE_CACHE_TIMEOUT", "TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT", "TURBO_PREFLIGHT", "TURBO_TEAMID", "TURBO_ROOT_TURBO_JSON",
 	"TURBO_LOG_FILE", "TURBO_LOG_ORDER", "TURBO_PRINT_VERSION_DISABLED", "TURBO_NO_UPDATE_NOTIFIER", "TURBO_DANGEROUSLY_DISABLE_PACKAGE_MANAGER_CHECK",
+	"TURBO_API", "SHINSOKU_API", "TURBO_TOKEN", "SHINSOKU_TOKEN", "TURBO_TEAM", "SHINSOKU_TEAM", "TURBO_REMOTE_CACHE_SIGNATURE_KEY",
+	"SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY", "TURBO_SCM_BASE", "TURBO_SCM_HEAD", "SHINSOKU_SCM_BASE", "SHINSOKU_SCM_HEAD",
 }
 
 // Inherited returns the variables of environ that are not in env (the step sets those), Volatile or ignore, as KEY=VALUE.
