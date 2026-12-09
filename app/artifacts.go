@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	iofs "io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,7 +90,10 @@ func (rc *resultCache) restore(def port.Step, pt *part) error {
 		return errors.New("the entry holds no files")
 	}
 	open := func(i int) (io.ReadCloser, error) { return a.Open(pt.key, blobName(i)) }
-	if artifact.Matches(rc.env.Dir, def.Outputs, pt.entry.Files, open) {
+	dg := func(abs string, info iofs.FileInfo, compute func() (string, error)) (string, error) {
+		return rc.verified().Cached(abs, info, rc.began, compute)
+	}
+	if artifact.MatchesWith(rc.env.Dir, def.Outputs, pt.entry.Files, open, dg) {
 		return nil
 	}
 	rc.markWritten()
