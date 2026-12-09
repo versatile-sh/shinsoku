@@ -81,6 +81,7 @@ var runCommand = command{
 		{[]string{"profile"}, "[=name]", "write <name>.json, a Chrome trace of each task's hash, cache read, execute and cache write, and <name>.md,\na summary table, under .shinsoku/profiles unless the name is absolute (default profile-<UTC time>; nothing with --dry)"},
 		{[]string{"anon-profile"}, "[=name]", "the same with task names replaced by task-1, task-2...; no paths, commands or variables are written either way"},
 		gateOption,
+		{[]string{"why"}, "", "print, for each task that misses the cache, the first key components that changed since its last stored entry (see shinsoku explain)"},
 		{[]string{"label"}, "<text>", "text added to the run folder name"},
 		{[]string{"allow-dirty"}, "", "run isolate: worktree tasks on HEAD even when the tree has uncommitted changes"},
 		{[]string{"keep-tmp"}, "", "keep the TMPDIR of every task after it ends"},
@@ -117,6 +118,7 @@ var commands = []command{
 	{name: "cache", args: "status|clear|serve", summary: "Show what the result cache holds, or delete entries.",
 		about: "shinsoku cache status [--json] prints, per task, the entries, their size, the cache streak, hits used and checks;\nshinsoku cache clear [--task id] deletes entries. Each takes --gate and --cwd.\n" +
 			"shinsoku cache serve --dir <path> [--addr host:port] [--token t] serves a remote cache over the Turborepo HTTP API from <path>."},
+	explainCommand,
 	loginCommand,
 	logoutCommand,
 	linkCommand,

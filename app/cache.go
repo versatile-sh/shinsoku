@@ -49,6 +49,7 @@ type cacheSpec struct {
 	workers int
 	prof    *profiler
 	perms   bool
+	why     bool
 }
 
 func (s *cacheSpec) keyID() string {
@@ -73,7 +74,7 @@ func newCacheSpec(g port.Gate, o runOptions) *cacheSpec {
 		cfg.MaxSize = o.env.maxSize
 	}
 	read := o.sources.Local.Read || o.sources.Remote.Read
-	return &cacheSpec{full: g, cfg: cfg, save: o.sources.Local.Write || o.sources.Remote.Write, mode: cache.Mode{Read: read && !o.force, Agreements: g.Cache.Agreements}, remote: o.remote, access: o.sources, workers: o.workers}
+	return &cacheSpec{full: g, cfg: cfg, save: o.sources.Local.Write || o.sources.Remote.Write, mode: cache.Mode{Read: read && !o.force, Agreements: g.Cache.Agreements}, remote: o.remote, access: o.sources, workers: o.workers, why: o.why}
 }
 
 func (env Env) specStore(ctx context.Context, spec *cacheSpec) (port.Cache, error) {
@@ -713,6 +714,7 @@ type part struct {
 	hit      bool
 	streak   int
 	start    time.Time
+	late     *cache.Ingredients
 	noStore  string
 	verdict  string
 	served   bool
@@ -832,6 +834,9 @@ func (rc *resultCache) decide(ctx context.Context, step port.Step) *part {
 	if e, ok := rc.pre.entries[logicalID]; ok {
 		pt.entry, pt.hit = e, true
 	}
+	if rc.spec.why && !pt.hit {
+		rc.why(pt, rc.pre.ingr[logicalID], def)
+	}
 	if len(def.Needs) > 0 && rc.written.Load() {
 		in, err := rc.keyer.ingredients(ctx, def, step.Run, nil, needKeys(def, rc.pre.keyed))
 		if err != nil || cache.Key(in) != kd.Key {
@@ -868,13 +873,16 @@ func (rc *resultCache) decideLate(ctx context.Context, step, def port.Step, pt *
 	}
 	late := keyedOf(def, pt.streak)
 	late.Key = cache.Key(in)
-	pt.key, pt.describe = late.Key, cache.Describe(in)
+	pt.key, pt.describe, pt.late = late.Key, cache.Describe(in), &in
 	if rc.spec.mode.Read {
 		pt.entry, pt.hit = lookup(rc.store, rc.spec, step.ID, &late, rc.live)
 	}
 	pt.decision, pt.reason = cache.Use(late, rc.spec.mode)
 	if pt.decision != schema.CacheServed {
 		rc.snapshot(def, pt)
+	}
+	if rc.spec.why && !pt.hit {
+		rc.why(pt, in, def)
 	}
 	return pt
 }

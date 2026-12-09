@@ -26,6 +26,7 @@ var shapes = []shape{
 	{"shinsoku.yml", 1, "the configuration file shinsoku.yml, as a JSON Schema for editors", yamlfile.Schema},
 	{"shinsoku.json", 1, "the configuration file shinsoku.json, as a JSON Schema for editors", jsonfile.Schema},
 	{"config-check", configCheckVersion, "the JSON that config check --json prints", configCheckSchema},
+	{"explain", explainVersion, "the JSON that explain --json prints", explainSchema},
 	{"report", schema.Version, "report.json and report --json; no JSON Schema document is published", nil},
 }
 

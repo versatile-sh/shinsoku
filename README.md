@@ -104,6 +104,7 @@ shinsoku <command> [flags]
 | `ls [package...] [--packages] [--output=pretty\|json]` | Lists the tasks and, in a JS workspace, the package manager and every package with its directory. `ls <package...>` prints each named package: directory, the workspace packages it depends on, its dependents and its tasks. With `--packages`, lists the Go packages of each `go:` task. `--output=json` is `--json`. |
 | `report [run]` | Prints a run. The default is the latest. |
 | `config check [--json]` | Loads the configuration as `run` does and prints each problem with its file, line, key and fix; exit 2 when there is one. See [Editor support and `config check`](#editor-support-and-config-check). |
+| `explain <task...> [--against local\|remote\|<run>] [--json]` | Says why a task missed the cache: the first key components that changed since its last stored entry. See [Why a task missed the cache](#why-a-task-missed-the-cache). |
 | `schema [name] [--json]` | Lists the versioned shapes shinsoku prints or reads, or prints the JSON Schema of `shinsoku.yml`, `shinsoku.json` or `config-check`. |
 | `query packages\|tasks\|affected` | The workspace packages, the tasks, or what a change affects and why, as a table or stable JSON. See [Query](#query). |
 | `query '<graphql>'\|file.gql [--variables v]`, `query --schema` | A GraphQL query over the same data, printed as `{"data": ...}`; `--schema` prints the schema. See [GraphQL](#graphql). |
@@ -223,6 +224,21 @@ gates:
 
 The tree hash that keys the cache leaves out the `.vtc/` and `.shinsoku/` folders, so the records of a run never change a key.
 
+#### Why a task missed the cache
+
+`shinsoku explain <task...>` recomputes the key of each task and compares its components with those stored beside the latest entry of that task. It runs nothing and writes no entry; it takes the key-changing flags of `run` (`--gate`, `--cache`, `--cache-dir`, `--env-mode`, `--api`, `--token`, `--team`, `--signature`, `--cwd`).
+
+```
+test  miss: changed since the entry of run 20261209-101500 (2026-12-09T10:15:02Z):
+  need build changed
+  src/a.go changed
+  variable FOO changed
+```
+
+A line names a file (`changed`, `added`, `deleted`), a variable (by name, never by value), a need's key, a tool's output, the command, the flags, the directory, the isolation, a Go module, a package or the external closure, in that order. With a hit it says which cache holds the key; with no earlier entry it says so. `--against <run>` compares with the entry that run stored; `--against remote` only says whether the remote holds the key, because a remote entry keeps no components. `run --why` prints the first change next to each miss. `--json` prints `{"schema": 1, "gate", "against", "tasks": [{"task", "key", "status", "held", "decision", "reason", "previous", "differences": [{"class", "name", "change", "line"}]}]}`; see `shinsoku schema explain`.
+
+The components are written to `.shinsoku/cache/components/` only when a miss passes and its entry is stored, never on a hit, and never read by a run. They hold names and short digests: a file path and a 16-character digest, a variable name and a digest of its value, never the value. The listing of files stops at 256 KiB and says when a change lies beyond it; the latest 8 entries of each task are kept; `cache clear` removes them.
+
 #### Editor support and `config check`
 
 `shinsoku init` writes the address of the JSON Schema of the file it creates: a `# yaml-language-server: $schema=...` line at the top of `shinsoku.yml`, a `$schema` key in `shinsoku.json`. An editor with a YAML or JSON language server then completes every key, shows its description and flags a mistyped one while you type. The schemas live in `docs/shinsoku.yml.schema.json` and `docs/shinsoku.json.schema.json`, are built from the keys the loader checks, and a test fails when the loader and a schema stop accepting the same keys. To add the reference to an existing file:
@@ -253,7 +269,7 @@ shinsoku.yml: 1 problem
     fix: a step takes id, run, needs, locks, env, dir, timeout, isolate, inputs, go, outputs, cache, persistent, interactive, interruptible and with
 ```
 
-`--json` prints `{"schema": 1, "file", "ok", "gates", "tasks", "problems": [{"file", "line", "key", "message", "fix"}], "notices": []}`. The line is the one the loader reports, or the first line that names the key, and is left out when neither is known. `shinsoku schema` lists every versioned shape shinsoku prints or reads with its version, and `shinsoku schema <name>` prints the JSON Schema of `shinsoku.yml`, `shinsoku.json` or `config-check`; a version changes only when a field changes meaning or disappears.
+`--json` prints `{"schema": 1, "file", "ok", "gates", "tasks", "problems": [{"file", "line", "key", "message", "fix"}], "notices": []}`. The line is the one the loader reports, or the first line that names the key, and is left out when neither is known. `shinsoku schema` lists every versioned shape shinsoku prints or reads with its version, and `shinsoku schema <name>` prints the JSON Schema of `shinsoku.yml`, `shinsoku.json`, `config-check` or `explain`; a version changes only when a field changes meaning or disappears.
 
 `shinsoku.json` uses `tasks`, `command` and `dependsOn` in the shape of `turbo.json`. `go` is `{packages, flags}` on a task.
 
