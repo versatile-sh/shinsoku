@@ -35,6 +35,7 @@ type Found struct {
 	Path string
 	Abs  string
 	Mode uint32
+	Info iofs.FileInfo
 }
 
 const restorePrefix = ".shinsoku-restore-"
@@ -107,7 +108,7 @@ func Find(root string, globs []string) ([]Found, error) {
 				return fmt.Errorf("output %s is not a regular file (a symlink or device cannot be stored)", rel)
 			}
 			seen[rel] = true
-			out = append(out, Found{Path: rel, Abs: p, Mode: uint32(info.Mode().Perm())})
+			out = append(out, Found{Path: rel, Abs: p, Mode: uint32(info.Mode().Perm()), Info: info})
 			return nil
 		})
 		if err != nil {
@@ -250,14 +251,22 @@ func Restore(root string, globs []string, files []port.OutputFile, open func(i i
 	return nil
 }
 
+// Digester returns the digest of the regular file abs with stat info, calling compute only when it has none it can trust.
+type Digester func(abs string, info iofs.FileInfo, compute func() (string, error)) (string, error)
+
 // Matches reports whether every stored file reads back through open with its digest and the output set globs select exactly those
 // files on disk with their stored modes and digests, so a restore would change nothing. Any doubt is false.
 func Matches(root string, globs []string, files []port.OutputFile, open func(i int) (io.ReadCloser, error)) bool {
+	return MatchesWith(root, globs, files, open, nil)
+}
+
+// MatchesWith is Matches that asks dg for the digest of each stored file and output before reading it; nil reads every one.
+func MatchesWith(root string, globs []string, files []port.OutputFile, open func(i int) (io.ReadCloser, error), dg Digester) bool {
 	if validate(globs, files) != nil {
 		return false
 	}
 	for i, f := range files {
-		if !storedIntact(open, i, f.Digest) {
+		if !storedIntact(open, i, f.Digest, dg) {
 			return false
 		}
 	}
@@ -271,25 +280,35 @@ func Matches(root string, globs []string, files []port.OutputFile, open func(i i
 	}
 	for _, f := range files {
 		c, ok := byPath[f.Path]
-		if !ok || c.Mode != onDisk(f.Mode) || !sameDigest(c.Abs, f.Digest) {
+		if !ok || c.Mode != onDisk(f.Mode) || !sameDigest(c, f.Digest, dg) {
 			return false
 		}
 	}
 	return true
 }
 
-func storedIntact(open func(i int) (io.ReadCloser, error), i int, want string) bool {
+func storedIntact(open func(i int) (io.ReadCloser, error), i int, want string, dg Digester) bool {
 	in, err := open(i)
 	if err != nil {
 		return false
 	}
 	defer in.Close()
+	if f, ok := in.(*os.File); ok && dg != nil {
+		if info, err := f.Stat(); err == nil {
+			got, err := dg(f.Name(), info, func() (string, error) { return hashOf(f) })
+			return err == nil && got == want
+		}
+	}
 	got, err := hashOf(in)
 	return err == nil && got == want
 }
 
-func sameDigest(abs, want string) bool {
-	got, err := digestOf(abs)
+func sameDigest(c Found, want string, dg Digester) bool {
+	if dg != nil && c.Info != nil {
+		got, err := dg(c.Abs, c.Info, func() (string, error) { return digestOf(c.Abs) })
+		return err == nil && got == want
+	}
+	got, err := digestOf(c.Abs)
 	return err == nil && got == want
 }
 

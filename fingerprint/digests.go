@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	iofs "io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -64,6 +65,23 @@ func (d *Digests) lookup(key string, at stamp) (string, bool) {
 		d.stale[key] = true
 	}
 	return "", false
+}
+
+// Cached returns the digest of the regular file abs that compute produces, reusing the one kept for the same stat, and keeps
+// a computed one for the next run unless the file changed within the racy margin before start.
+func (d *Digests) Cached(abs string, info iofs.FileInfo, start time.Time, compute func() (string, error)) (string, error) {
+	at, ok := stampOf(abs, info)
+	if !ok || d == nil {
+		return compute()
+	}
+	if digest, hit := d.lookup(abs, at); hit {
+		return digest, nil
+	}
+	digest, err := compute()
+	if err == nil {
+		d.keep(abs, at, digest, start)
+	}
+	return digest, err
 }
 
 func (d *Digests) keep(key string, at stamp, digest string, start time.Time) {
