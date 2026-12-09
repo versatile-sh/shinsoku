@@ -12,7 +12,7 @@ import (
 	"github.com/versatile-sh/shinsoku/port"
 )
 
-const topFix = "$schema, tasks, globalDependencies, globalEnv (or env), globalPassThroughEnv, envMode, concurrency, cache, cacheDir, cacheMaxAge, cacheMaxSize, tools, ui, boundaries and remoteCache; the keys of the turbo.json table in the README are accepted and ignored or refused by name"
+const topFix = "$schema, tasks, globalDependencies, globalEnv (or env), globalPassThroughEnv, envMode, concurrency, cache, cacheDir, cacheMaxAge, cacheMaxSize, tools, ui, boundaries, remoteCache and agentGuidance; the keys of the turbo.json table in the README are accepted and ignored or refused by name"
 
 const taskFix = "command, dependsOn, inputs, outputs, outputLogs, cache, env, passThroughEnv, dir, locks, isolate, timeout, go, persistent, interactive, interruptible, with and tags; description is accepted and ignored"
 

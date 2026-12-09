@@ -12,6 +12,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Added
 
+- `shinsoku info [--json]` prints the version, the executable, the daemon state, the package manager, the platform and the environment; `shinsoku bin` prints the executable path; `shinsoku docs [words]` prints the README address or a search address, without opening a browser. `daemon start`, `restart`, `clean` (stop, then remove the socket, lock, log and replay records) and `logs [--path]`; `daemon start` runs the daemon in the background with a log next to its socket. The root key `agentGuidance: true` makes `run` keep shinsoku's own block of `AGENTS.md`, leaving the rest of the file as it is. `turbo scan` and `turbo telemetry` are not implemented.
 - `--continue=always` runs a task even when a task it needs failed or timed out, as Turborepo does; `--continue` alone keeps its meaning (skip only the dependents of a failure).
 - `gen workspace --copy <package>` copies the files git tracks in a workspace package (named or by folder) to a new package and rewrites only the `name` of its `package.json`; a URL source is refused, as shinsoku fetches no code from the network. `--empty` is accepted (the default), `gen <generator> --args <answer...>` answers the prompts in order, (`--args -- -x` for an answer starting with `-`), and `--root <dir>` is `--cwd`. Only the copy's top-level `package.json` is a package; a nested one (`src/package.json`) is copied as a plain file.
 - `shinsoku query '<graphql>'` (or a `.gql` or `.graphql` file) runs a GraphQL query over the packages, tasks, affected packages and tasks (with `withDependencies`) and the global environment, and prints `{"data": ...}`; `--schema` prints the schema in SDL; `--variables` takes a JSON object or a file. Parsed and run with the standard library; a parse or validation error prints `{"errors": [...]}` with the line and column and exits 2; a query is at most 256 KiB, 64 levels deep, 2000 fields and 100 aliases. `query --playground [--addr]` serves a page to run queries, only on request, bound to a checked loopback address and answering only a loopback `Host` with its own port. `query packages|tasks|affected` are unchanged.
@@ -50,6 +51,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Changed
 
+- **Breaking**: `info`, `bin` and `docs` are commands now, so `shinsoku info` no longer runs a task named `info` through the shorthand (fix: `shinsoku run info`, likewise for `bin` and `docs`).
 - `run` exits with the highest exit code of its failed tasks, as Turborepo does, instead of 1; a run whose failed tasks exited 1 or never exited (a timeout) still exits 1.
 - **Breaking**: a generator prompt may no longer be named `args` or `root`, which `gen` now reads itself; such a `generator.json` fails to load with the reason.
 - **Breaking**: `run --json` prints NDJSON records instead of the run report at the end; read the report with `shinsoku report --json` after the run. `TURBO_LOG_FILE=<path>` writes the records instead of a copy of `report.json`. `--dry --json` is unchanged.
