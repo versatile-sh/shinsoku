@@ -27,7 +27,7 @@ echo "$(basename "$PWD") $2" >> "$ORDER_LOG"
 func jsProject(t *testing.T, files map[string]string) (string, []string) {
 	t.Helper()
 	dir := t.TempDir()
-	for name, body := range files {
+	for name, body := range declareStubEnv(t, files, "ORDER_LOG") {
 		p := filepath.Join(dir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
@@ -42,6 +42,41 @@ func jsProject(t *testing.T, files map[string]string) (string, []string) {
 	}
 	order := filepath.Join(t.TempDir(), "order.log")
 	return dir, []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "ORDER_LOG=" + order}
+}
+
+func declareStubEnv(t *testing.T, files map[string]string, names ...string) map[string]string {
+	t.Helper()
+	out := make(map[string]string, len(files))
+	for name, body := range files {
+		out[name] = body
+		if name != "turbo.json" && name != "shinsoku.json" {
+			continue
+		}
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(body), &doc); err != nil {
+			continue
+		}
+		target, key := doc, "globalPassThroughEnv"
+		if flags, _ := doc["futureFlags"].(map[string]any); flags["globalConfiguration"] == true {
+			global, _ := doc["global"].(map[string]any)
+			if global == nil {
+				global = map[string]any{}
+				doc["global"] = global
+			}
+			target, key = global, "passThroughEnv"
+		}
+		list, _ := target[key].([]any)
+		for _, n := range names {
+			list = append(list, n)
+		}
+		target[key] = list
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[name] = string(data)
+	}
+	return out
 }
 
 func orderLog(t *testing.T, extra []string) []string {
