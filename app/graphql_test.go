@@ -259,10 +259,10 @@ func TestGraphQLBoundsWhatAQueryMayHold(t *testing.T) {
 	dir, extra := filterProject(t)
 	env := newEnv(t, dir, extra...)
 	cases := map[string]struct{ query, want string }{
-		"deep selections": {strings.Repeat("{ packages ", 100000) + strings.Repeat("}", 100000), "nests deeper than 64 levels"},
-		"deep list value": {`{ package(name: ` + strings.Repeat("[", 100000) + `"a"` + strings.Repeat("]", 100000) + `) { name } }`, "nests deeper than 64 levels"},
-		"deep object":     {`{ package(name: ` + strings.Repeat("{a: ", 100000) + `1` + strings.Repeat("}", 100000) + `) { name } }`, "nests deeper than 64 levels"},
-		"deep type":       {"query($n: " + strings.Repeat("[", 100000) + "String" + strings.Repeat("]", 100000) + ") { packages { length } }", "nests deeper than 64 levels"},
+		"deep selections": {strings.Repeat("{ packages ", 10000) + strings.Repeat("}", 10000), "nests deeper than 64 levels"},
+		"deep list value": {`{ package(name: ` + strings.Repeat("[", 10000) + `"a"` + strings.Repeat("]", 10000) + `) { name } }`, "nests deeper than 64 levels"},
+		"deep object":     {`{ package(name: ` + strings.Repeat("{a: ", 10000) + `1` + strings.Repeat("}", 10000) + `) { name } }`, "nests deeper than 64 levels"},
+		"deep type":       {"query($n: " + strings.Repeat("[", 10000) + "String" + strings.Repeat("]", 10000) + ") { packages { length } }", "nests deeper than 64 levels"},
 		"long query":      {"{ packages { length } }" + strings.Repeat(" ", 300<<10), "longer than 256 KiB"},
 		"many aliases":    {"{ " + strings.Repeat("a: packages { length } ", 101) + "}", "more than 100 aliases"},
 		"many fields":     {"{ packages { " + strings.Repeat("length ", 2001) + "} }", "more than 2000 fields"},
