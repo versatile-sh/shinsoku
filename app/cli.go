@@ -109,6 +109,10 @@ var commands = []command{
 	{name: "cache", args: "status|clear|serve", summary: "Show what the result cache holds, or delete entries.",
 		about: "shinsoku cache status [--json] prints, per task, the entries, their size, the cache streak, hits used and checks;\nshinsoku cache clear [--task id] deletes entries. Each takes --gate and --cwd.\n" +
 			"shinsoku cache serve --dir <path> [--addr host:port] [--token t] serves a remote cache over the Turborepo HTTP API from <path>."},
+	loginCommand,
+	logoutCommand,
+	linkCommand,
+	unlinkCommand,
 	queryCommand,
 	graphCommand,
 	boundariesCommand,

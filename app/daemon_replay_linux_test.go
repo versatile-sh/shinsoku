@@ -118,7 +118,7 @@ func (f *fixture) kill() {
 }
 
 func (f *fixture) env(environ []string) app.Env {
-	env := app.Env{Now: time.Now, Dir: f.root, Environ: environ, CPUs: 2, Cache: f.cache, Temp: f.t.TempDir()}
+	env := app.Env{Now: time.Now, Dir: f.root, Environ: environ, CPUs: 2, Cache: f.cache, Temp: f.t.TempDir(), Config: f.t.TempDir()}
 	env.Registry = app.DefaultRegistry(environ)
 	env.Registry.Repo = gitrepo.Repo{Now: time.Now, Environ: environ}
 	return env

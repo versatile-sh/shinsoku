@@ -126,13 +126,13 @@ func TestTheCacheLimitVariablesWinOverTheFile(t *testing.T) {
 
 func TestTheTeamIDVariableIsTheLastTeamFallback(t *testing.T) {
 	o := runOptions{sources: cache.Sources{Remote: cache.Access{Read: true}}, preflight: true, env: envRest{uploadWait: time.Minute}}
-	env := Env{Environ: []string{"TURBO_API=https://cache.test", "TURBO_TEAMID=team_x"}}
-	c := o.withRemote(env, &strings.Builder{}).remote
+	env := Env{Environ: []string{"TURBO_API=https://cache.test", "TURBO_TEAMID=team_x"}, Config: t.TempDir(), Dir: t.TempDir()}
+	c := o.withRemote(env, nil, &strings.Builder{}).remote
 	if c == nil || c.Team != "team_x" || !c.Preflight || c.UploadTimeout != time.Minute {
 		t.Fatalf("client %+v", c)
 	}
 	env.Environ = append(env.Environ, "TURBO_TEAM=slug")
-	if c := o.withRemote(env, &strings.Builder{}).remote; c.Team != "slug" {
+	if c := o.withRemote(env, nil, &strings.Builder{}).remote; c.Team != "slug" {
 		t.Fatalf("TURBO_TEAM comes first: %q", c.Team)
 	}
 }

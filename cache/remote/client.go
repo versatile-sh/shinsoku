@@ -33,7 +33,7 @@ const (
 	signContext   = "artifact-signature:v2"
 )
 
-// Client talks to a remote cache at API; Team team_... is sent as teamId, any other as slug; SignKey signs and verifies artifacts.
+// Client talks to a remote cache at API, the token to its host only; Team team_... is sent as teamId, others as slug; SignKey signs.
 // UploadTimeout bounds Put (Timeout when zero); Preflight asks OPTIONS first, goes to its Location and follows redirects.
 type Client struct {
 	API           string
@@ -59,11 +59,18 @@ func (c *Client) http() *http.Client {
 		if len(via) >= maxRedirects {
 			return fmt.Errorf("the remote cache redirected more than %d times", maxRedirects)
 		}
+		if !sameOrigin(r.URL, via[0].URL) {
+			r.Header.Del("Authorization")
+		}
 		if r.Header.Get("Authorization") != "" && insecure(r.URL) {
 			return fmt.Errorf("the remote cache redirected to %s, plain http to a host that is not loopback, so the token is not sent", r.URL.Redacted())
 		}
 		return nil
 	}}
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	return a.Scheme == b.Scheme && strings.EqualFold(a.Host, b.Host)
 }
 
 func insecure(u *url.URL) bool {
@@ -142,7 +149,7 @@ func (c *Client) preflight(ctx context.Context, method string, u *url.URL) (*url
 	if auth && insecure(next) {
 		return nil, false, fmt.Errorf("preflight: %s is plain http to a host that is not loopback, so the token is not sent (fix: use https)", next.Redacted())
 	}
-	return next, auth, nil
+	return next, auth && sameOrigin(next, u), nil
 }
 
 func allows(values []string, header string) bool {
