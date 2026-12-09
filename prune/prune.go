@@ -12,8 +12,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/versatile-sh/shinsoku/golist"
 )
@@ -347,8 +349,12 @@ func (c *collector) inputs(o Options) error {
 			return err
 		}
 	}
+	skip := make(map[string]bool, len(ignored))
+	for _, p := range ignored {
+		skip[p] = true
+	}
 	for _, p := range found {
-		if !slices.Contains(ignored, p) {
+		if !skip[p] {
 			c.files[p] = true
 		}
 	}
@@ -364,12 +370,43 @@ func write(src *os.Root, out string, files []string) error {
 		return err
 	}
 	defer dst.Close()
+	_, err = copyFiles(src, dst, files)
+	return err
+}
+
+func copyFiles(src, dst *os.Root, files []string) (int, error) {
+	dirs := map[string]bool{}
 	for _, f := range files {
-		if err := copyFile(src, dst, filepath.FromSlash(f)); err != nil {
-			return err
+		if d := path.Dir(f); d != "." {
+			dirs[d] = true
 		}
 	}
-	return nil
+	for _, d := range slices.Sorted(maps.Keys(dirs)) {
+		if err := dst.MkdirAll(filepath.FromSlash(d), 0o755); err != nil {
+			return 0, err
+		}
+	}
+	errs := make([]error, len(files))
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), len(files)) {
+		wg.Go(func() {
+			for i := range next {
+				errs[i] = copyFile(src, dst, filepath.FromSlash(files[i]))
+			}
+		})
+	}
+	for i := range files {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return len(dirs), err
+		}
+	}
+	return len(dirs), nil
 }
 
 func copyFile(src, dst *os.Root, rel string) error {
@@ -380,9 +417,6 @@ func copyFile(src, dst *os.Root, rel string) error {
 	defer in.Close()
 	info, err := in.Stat()
 	if err != nil {
-		return err
-	}
-	if err := dst.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
 		return err
 	}
 	w, err := dst.OpenFile(rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
