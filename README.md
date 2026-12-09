@@ -378,12 +378,12 @@ The archive is a tar inside a zstd frame, the form Turborepo reads, with the fil
 | `[main...HEAD]` | The packages changed from the merge base of the two refs to the second, committed changes only. |
 | `web{./apps/*}[HEAD~1]` | A name, a directory and a range together narrow to the packages that match all of them. |
 | `!web`, `!./apps/*`, `!...[main...HEAD]` | The packages the selector chooses are removed from the result. |
-| `tag:check`, `tag:"a label"` | The tasks whose `tags` hold the label, and the tasks of the packages whose package `turbo.json` `tags` hold it; exact and case-sensitive. `run`, `ls` and `graph` only. |
+| `tag:check`, `tag:"a label"` | The tasks whose `tags` hold the label, and the tasks of the packages whose package `turbo.json` `tags` hold it; exact and case-sensitive. `run`, `ls`, `graph` and `query` only. |
 | `...tag:check`, `tag:check...`, `...^tag:check` | The same through the task graph: the tasks that need them, or that they need, directly or not; `^` leaves the tagged tasks out. |
 | `tag:check{./apps/*}[HEAD~1]` | Tagged tasks of the packages the directory and the range choose. |
 | `web#build`, `...web#build` | One task, and with `...` the tasks around it in the task graph. |
 
-Task `tags` in the root `turbo.json` or `shinsoku.json` reach the same task of every package; a package `turbo.json` replaces them, `[]` clears them and `["$TURBO_EXTENDS$", ...]` appends. Tags never change a cache key, and `--dry=json` lists them. `boundaries`, `prune` and `query` select packages and refuse a task selector with the fix.
+Task `tags` in the root `turbo.json` or `shinsoku.json` reach the same task of every package; a package `turbo.json` replaces them, `[]` clears them and `["$TURBO_EXTENDS$", ...]` appends. Tags never change a cache key, and `--dry=json` lists them. `query tasks` and `query affected --tasks` list the tasks a task selector chooses (with their `tags` in `--json`); `query packages` and `query affected` list the packages that hold them. `boundaries` and `prune` select packages and refuse a task selector with the fix.
 
 A rename counts both paths. A changed file reaches the package whose directory holds it; a file that matches `globalDependencies` or the default `always` list (the configuration, task runner files, `mise.toml`, `.tool-versions`) reaches every package. A changed file outside every package reaches none. A shallow clone that lacks the history a range needs counts every package as changed and says so on stderr. A syntax error or an unknown ref exits 2 with the fix. `prune --filter` prunes the chosen packages of a JS workspace, and in a repository with a `go.mod` or `go.work` at the root adds `./<dir>/...` for each chosen package to the Go package patterns. The range is read with `git diff` and `git merge-base`, because decoding a range needs delta decoding and rename rules the in-process reader does not carry.
 
@@ -472,7 +472,7 @@ With a persistent `dev` task, `shinsoku run dev` starts `web#dev` and `docs#dev`
 | Command | Answers |
 |---|---|
 | `query packages [--filter s] [--affected]` | The workspace packages: name, path, every package each depends on (directly or not), and every package that depends on it. |
-| `query tasks [task...] [--filter s] [--affected]` | The tasks: id, package, needs, command, the inputs a change is matched against (root-relative globs), outputs, whether it is cached, whether it is persistent. |
+| `query tasks [task...] [--filter s] [--affected]` | The tasks: id, package, needs, command, the inputs a change is matched against (root-relative globs), outputs, whether it is cached, whether it is persistent, and its `tags` (when it has any). A task selector (`--filter=tag:check`, `web#build`) chooses the tasks. |
 | `query affected [--tasks [task...]] [--exit-code]` | The affected packages, or with `--tasks` their tasks, each with every reason. |
 
 `affected` uses the base and head of [`--affected`](#affected); `--base <ref>` and `--head <ref>` override them. `--exit-code` exits 1 when anything is affected and 0 when nothing is, so a CI step can skip work; a usage or configuration error exits 2. A package's `reasons` list every cause, in this order and with no truncation:
