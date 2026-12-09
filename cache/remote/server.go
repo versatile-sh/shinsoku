@@ -89,6 +89,12 @@ func (s Server) authorized(r *http.Request) bool {
 	return ok && subtle.ConstantTimeCompare([]byte(got), []byte(s.Token)) == 1
 }
 
+func (Server) preflight(w http.ResponseWriter) {
+	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, PUT, POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", preflightHeaders)
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s Server) maxUpload() int64 {
 	if s.MaxUpload > 0 {
 		return s.MaxUpload
@@ -136,6 +142,10 @@ func fail(w http.ResponseWriter, code int, msg string) {
 func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.Token == "" && !LoopbackHost(requestHost(r.Host)) {
 		fail(w, http.StatusForbidden, "a server without a token answers only requests addressed to a loopback host")
+		return
+	}
+	if r.Method == http.MethodOptions {
+		s.preflight(w)
 		return
 	}
 	if !s.authorized(r) {

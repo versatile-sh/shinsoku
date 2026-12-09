@@ -44,7 +44,7 @@ type result struct {
 func newEnv(t *testing.T, dir string, extra ...string) app.Env {
 	t.Helper()
 	environ := append(os.Environ(), extra...)
-	return app.Env{Now: time.Now, Dir: dir, Environ: environ, CPUs: 4, Registry: app.DefaultRegistry(environ), Temp: t.TempDir(), Cache: t.TempDir()}
+	return app.Env{Now: time.Now, Dir: dir, Environ: environ, CPUs: 4, Registry: app.DefaultRegistry(environ), Temp: t.TempDir(), Cache: t.TempDir(), Config: t.TempDir()}
 }
 
 func cli(t *testing.T, env app.Env, args ...string) result {
