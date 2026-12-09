@@ -3,3 +3,4 @@
 /shinsoku
 *.test
 *.out
+__pycache__/
