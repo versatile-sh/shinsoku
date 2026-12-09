@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/versatile-sh/shinsoku/core/affect"
+	"github.com/versatile-sh/shinsoku/gitrepo"
 	"github.com/versatile-sh/shinsoku/port"
 	"github.com/versatile-sh/shinsoku/prune"
 )
@@ -97,4 +99,29 @@ func pruneJS(o prune.JSOptions, out string, stdout io.Writer) error {
 		fmt.Fprintf(stdout, "%s/%s holds %s for the install, %s/%s the whole tree\n", out, prune.JSONDir, plural(len(res.JSON), "file"), out, prune.FullDir)
 	}
 	return nil
+}
+
+func withGlobalFiles(ctx context.Context, env Env, g port.Gate) ([]string, error) {
+	files := formatFiles(env)
+	if !g.Future.PruneIncludesGlobalFiles {
+		return files, nil
+	}
+	globs := slices.Concat(g.Always, slices.DeleteFunc(slices.Clone(g.Inputs), func(s string) bool { return strings.HasPrefix(s, "!") }))
+	if len(globs) == 0 {
+		return files, nil
+	}
+	pats, err := affect.Compile(globs)
+	if err != nil {
+		return nil, err
+	}
+	tracked, err := gitrepo.Repo{}.TrackedFiles(ctx, env.Dir)
+	if err != nil {
+		return nil, fmt.Errorf("futureFlags.pruneIncludesGlobalFiles copies the global files git tracks: %w", err)
+	}
+	for _, f := range tracked {
+		if ok, _ := pats.Match(f); ok && !slices.Contains(files, f) {
+			files = append(files, f)
+		}
+	}
+	return files, nil
 }

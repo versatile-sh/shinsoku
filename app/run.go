@@ -73,6 +73,7 @@ type runOptions struct {
 	logOn      bool
 	logFile    string
 	uiFromEnv  bool
+	otel       map[string]string
 	given      remoteGiven
 	env        envRest
 }
@@ -87,6 +88,8 @@ const (
 	envLoose  = "loose"
 	envStrict = "strict"
 )
+
+const minSignatureKey = 32
 
 const (
 	logsFull       = "full"
@@ -103,6 +106,7 @@ func parseRun(args []string, cpus int) (runOptions, error) {
 func parseRunEnv(args []string, cpus int, lookup lookupFunc) (runOptions, error) {
 	o := runOptions{}
 	fs := flagSet(runCommand)
+	otelFlags(fs, &o.otel)
 	fs.Var(dryValue{mode: &o.dry}, "dry", "")
 	fs.Var(dryValue{mode: &o.dry}, "dry-run", "")
 	fs.Var(graphValue{on: &o.graph, file: &o.graphFile}, "graph", "")
@@ -365,6 +369,25 @@ func runRecorded(ctx context.Context, env Env, o runOptions, records *recordLog,
 	if err != nil {
 		return err
 	}
+	otelCfg, err := resolveOtel(cfg.Otel, o.otel, env.lookup)
+	if err != nil {
+		return err
+	}
+	token := ""
+	if o.remote != nil {
+		token = o.remote.Token
+	}
+	exporter, err := newOtelExport(otelCfg, token, env.Registry.HTTP)
+	var off otelOffError
+	switch {
+	case errors.As(err, &off) && off.why != "":
+		fmt.Fprintf(stderr, "shinsoku: %s\n", off.why)
+	case err != nil && !errors.As(err, &off):
+		return err
+	}
+	if g.Future.LongerSignatureKey && o.remote != nil && o.remote.SignKey != nil && len(o.remote.SignKey) < minSignatureKey {
+		return badUsage(fmt.Sprintf("futureFlags.longerSignatureKey needs a remote cache signature key of at least %d bytes, and it has %d (fix: a longer SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY)", minSignatureKey, len(o.remote.SignKey)))
+	}
 	if o, err = o.withConfigJobs(g, env.CPUs); err != nil {
 		return err
 	}
@@ -380,6 +403,9 @@ func runRecorded(ctx context.Context, env Env, o runOptions, records *recordLog,
 		return graphRun(ctx, env, scoped, o.graphFile, stdout)
 	}
 	cached := newCacheSpec(g, o)
+	if cached != nil {
+		cached.perms = g.Future.HashFilePermissions
+	}
 	var prof *profiler
 	if o.profile && o.dry == "" {
 		prof = &profiler{origin: env.Now(), now: env.Now}
@@ -412,7 +438,7 @@ func runRecorded(ctx context.Context, env Env, o runOptions, records *recordLog,
 	spec := runSpec{
 		gate: scoped, jobs: o.jobs, failFast: o.failFast, always: o.always, keepTmp: o.keepTmp, label: o.label, asJSON: o.asJSON && records == nil,
 		allowDirty: o.allowDirty, executor: executor, logs: o.explicitLogs(), summarize: o.summarize, cache: cached, affected: why,
-		records: records,
+		records: records, showHash: g.Future.ErrorsOnlyShowHash,
 	}
 	spec.ui = chooseUI(env, o, cfg, stderr)
 	spec.logOrder, spec.logPrefix = order, o.logPrefix != prefixNone
@@ -427,8 +453,20 @@ func runRecorded(ctx context.Context, env Env, o runOptions, records *recordLog,
 		}
 		fmt.Fprintf(stderr, "profile: %s.json (trace events) and %s.md\n", base, base)
 	}
+	var failed error
 	if !report.Succeeded() {
-		return highestExit(report)
+		failed = highestExit(report)
+	}
+	if exporter != nil && o.dry == "" {
+		code := 0
+		var te taskExitError
+		if errors.As(failed, &te) {
+			code = te.code
+		}
+		exporter.send(ctx, report, code, stderr)
+	}
+	if failed != nil {
+		return failed
 	}
 	rec.keep(env, spec, report, dir)
 	return nil

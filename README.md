@@ -218,7 +218,7 @@ The tree hash that keys the cache leaves out the `.vtc/` and `.shinsoku/` folder
 
 `shinsoku.json` uses `tasks`, `command` and `dependsOn` in the shape of `turbo.json`. `go` is `{packages, flags}` on a task.
 
-Long-running tasks take four keys, in `shinsoku.json` and `shinsoku.yml`. `persistent: true` marks a dev server: it runs until Ctrl-C, is never cached, and a task that needs it is refused at load; the run needs `--concurrency` of at least the number of persistent tasks it selects. `with: ["api"]` starts those tasks in the same pass as this one, so `shinsoku run web` brings up `api` too, and Ctrl-C stops them all with their process groups. `interactive: true` (persistent tasks only; off by default, as in Turborepo's resolved task definition) means that in the stream view the first interactive task that starts gets the terminal's input as its foreground, the others get none (the TUI view does not forward input yet). `interruptible: true` lets `shinsoku watch` cancel and restart a persistent task when a file it reaches changes; without it, watch leaves the running persistent task alone and prints a note. `interactive` and `interruptible` without `persistent` are refused.
+Long-running tasks take four keys, in `shinsoku.json` and `shinsoku.yml`. `persistent: true` marks a dev server: it runs until Ctrl-C, is never cached, and a task that needs it is refused at load; the run needs `--concurrency` of at least the number of persistent tasks it selects. `with: ["api"]` starts those tasks in the same pass as this one, so `shinsoku run web` brings up `api` too, and Ctrl-C stops them all with their process groups. `interactive: true` (persistent tasks only; off by default, as in Turborepo's resolved task definition) means that in the stream view the first interactive task that starts gets the terminal's input as its foreground, the others get none. In the TUI view each interactive task reads a pipe: select it and press `i`, and every key you type goes to it (Ctrl-C included) until Ctrl-Z gives the keys back to the view; the input closes when the task ends. `interruptible: true` lets `shinsoku watch` cancel and restart a persistent task when a file it reaches changes; without it, watch leaves the running persistent task alone and prints a note. `interactive` and `interruptible` without `persistent` are refused.
 
 ### Reading a `turbo.json`
 
@@ -230,9 +230,29 @@ Keys shinsoku does not act on, by what happens:
 
 | Key | Result |
 |---|---|
-| `$schema`, `tasks`, `globalDependencies`, `globalEnv`, `globalPassThroughEnv`, `envMode`, `concurrency`, `ui`, `boundaries`; package `tags`; task `dependsOn`, `inputs`, `outputs`, `outputLogs`, `cache`, `env`, `passThroughEnv`, `persistent`, `interactive`, `interruptible`, `with`, `tags` | supported |
-| `extends` at the root, `futureFlags` that do not change task resolution, root `tags` (they label the root package), `daemon`, `noUpdateNotifier`, `dangerouslyDisablePackageManagerCheck`; task `description` | ignored: `run` prints one line on stderr naming each |
-| `pipeline`, a `futureFlags` entry that changes task resolution (`affectedUsingTaskInputs`, `filterUsingTasks`, `globalConfiguration`), an unknown key, `extends` on a root task | refused at load, naming the key and the fix |
+| `$schema`, `tasks`, `globalDependencies`, `globalEnv`, `globalPassThroughEnv`, `envMode`, `concurrency`, `ui`, `boundaries`, `futureFlags`, `global`, `experimentalObservability`; package `tags`; task `dependsOn`, `inputs`, `outputs`, `outputLogs`, `cache`, `env`, `passThroughEnv`, `persistent`, `interactive`, `interruptible`, `with`, `tags`, `description` | supported |
+| `extends` at the root, a `futureFlags` entry shinsoku does not know, root `tags` (they label the root package), `daemon`, `noUpdateNotifier`, `dangerouslyDisablePackageManagerCheck` | ignored: `run` prints one line on stderr naming each |
+| `pipeline`, an unknown key, `extends` on a root task, a root key that `globalConfiguration` moved under `global` | refused at load, naming the key and the fix |
+
+`futureFlags` turns on these behaviours, each off by default:
+
+| Flag | What changes |
+|---|---|
+| `hashFilePermissions` | the executable bit of each input file reaches the task's key |
+| `errorsOnlyShowHash` | with `--output-logs=errors-only`, the line of a task that passed shows its key: `<task>: cache hit, replaying logs (no errors) <key>` or `cache miss, executing <key> (only logging errors)` |
+| `longerSignatureKey` | `--signature` needs a key of at least 32 bytes; a shorter one exits 2 |
+| `affectedUsingTaskInputs` | `--affected` and `query affected` select the tasks whose `inputs` match a changed file, and the tasks that depend on them, instead of every task of a changed package |
+| `githubActionsRemoteBaseRefFallback` | `--affected` takes `GITHUB_BASE_REF` as the base, and `origin/<ref>` when the local branch is missing |
+| `watchUsingTaskInputs` | `watch` reruns a task when a file its `inputs` match changes (`--by inputs`); a flag `--by` wins |
+| `pruneIncludesGlobalFiles` | `prune` copies the files `globalDependencies` and `global.inputs` match (the ones git tracks); `!` globs exclude |
+| `filterUsingTasks` | `--filter` works on tasks: `[range]` keeps the tasks whose `inputs` match a changed file, and `...` follows the task graph |
+| `strictTaskEntrypointSelection` | `run <task>` starts only from packages that have the script when at least one does, so a package without it does not pull in its dependencies' tasks |
+| `globalConfiguration` | the root keys move under `global`: `inputs` (was `globalDependencies`; now prepended to the `inputs` of each task that declares inputs instead of reaching the global hash), `env` (`globalEnv`), `passThroughEnv` (`globalPassThroughEnv`), and `ui`, `envMode`, `cacheDir`, `cacheMaxAge`, `cacheMaxSize`, `concurrency`, `daemon`, `noUpdateNotifier`, `dangerouslyDisablePackageManagerCheck`, `remoteCache`, `experimentalObservability` by the same name; the old root key is an error |
+| `experimentalObservability` | the `experimentalObservability.otel` key is read (see below) |
+
+`experimentalObservability.otel` exports the run's metrics once, when it ends, over OTLP `http/protobuf` to `endpoint` (https only; `/v1/metrics` is added when the URL has no path). Keys: `enabled`, `protocol`, `endpoint`, `headers`, `timeoutMs` (default 10000), `intervalMs` (kept for parity: a run exports once), `resource`, `useRemoteCacheToken` (send the remote cache token as `Authorization: Bearer`), `metrics.runSummary` (default true: `turbo.run.duration_ms`, `turbo.run.tasks.attempted`, `.failed`, `.cached`), `metrics.taskDetails` (default false: `turbo.task.duration_ms`, `turbo.task.cache.events`), `metrics.runAttributes.{id,scmRevision}` and `metrics.taskAttributes.{id,hashes}`. Each key has a variable: `TURBO_EXPERIMENTAL_OTEL_ENABLED`, `_PROTOCOL`, `_ENDPOINT`, `_HEADERS`, `_TIMEOUT_MS`, `_INTERVAL_MS`, `_RESOURCE`, `_METRICS_RUN_SUMMARY`, `_METRICS_TASK_DETAILS`, `_METRICS_RUN_ATTRIBUTES_ID`, `_METRICS_RUN_ATTRIBUTES_SCM_REVISION`, `_METRICS_TASK_ATTRIBUTES_ID`, `_METRICS_TASK_ATTRIBUTES_HASHES` and `_USE_REMOTE_CACHE_TOKEN`. Most also have a `run --experimental-otel-*` flag. A flag wins over its variable, and a variable over the file. Headers and resources are `key=value` pairs separated by commas. `grpc` (the default protocol) and an unknown protocol print one warning with the fix and export nothing, as shinsoku sends no gRPC. The export never follows a redirect, so headers and the token reach only the endpoint. `turbo.run.exit_code` is the exit code of the run, the highest exit code of its failed tasks. Task commands are not exported, as they may carry secrets. An export that fails prints one line on stderr, never a header value, and the run keeps its exit code.
+
+A task `description` only documents it: `ls` and `query tasks` show it.
 
 A key that would change what a run does is refused rather than ignored. `concurrency` (`"4"`, `4` or `"50%"`) sets how many tasks `run` starts at once; `--concurrency` wins over it, and `--parallel` over both.
 

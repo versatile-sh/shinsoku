@@ -39,7 +39,7 @@ const TurboDefault = "$TURBO_DEFAULT$"
 const TurboRoot = "$TURBO_ROOT$/"
 
 // Step is one unit of a gate, run through sh in Dir; Script marks a task of every workspace package and Package names the package of one.
-// Persistent, Interactive, Interruptible and With shape a task that never ends; Declared, PassThrough and EnvStrict the environment; Outputs, NoCache, Go and DefaultInputs its result and key; OutputLogs sets its live lines.
+// Persistent, Interactive, Interruptible and With shape a task that never ends; Declared, PassThrough and EnvStrict the environment; Outputs, NoCache, Go and DefaultInputs its result and key; OutputLogs sets its live lines; Description documents it.
 type Step struct {
 	ID            string
 	Script        bool
@@ -67,6 +67,7 @@ type Step struct {
 	With          []string
 	Tags          []string
 	Deferred      []DeferredInput
+	Description   string
 }
 
 // DeferredInput is an inputs entry hashed when its task starts, after its needs ended; Mode jit hashes the files Globs match.
@@ -90,8 +91,8 @@ type SourceOptions struct {
 	Independent []string
 }
 
-// Gate is a named list of steps in file order. Always reaches every step, Cache turns the cache on, Tools join every key;
-// Tasks maps a workspace task to the steps it runs; EnvMode is loose or strict; Concurrency is the configured run --concurrency.
+// Gate is a named list of steps in file order, with what reaches all of them: Always, Cache, Tools, Tasks, EnvMode,
+// Concurrency, the global.inputs prepended to each step's inputs, and the futureFlags; docs/configuration.md has each field.
 type Gate struct {
 	Name        string
 	Steps       []Step
@@ -101,6 +102,8 @@ type Gate struct {
 	Tasks       map[string][]string
 	EnvMode     string
 	Concurrency string
+	Inputs      []string
+	Future      FutureFlags
 }
 
 // Package is one package of a JS workspace: name, directory, scripts and the workspace packages it depends on, sorted.
@@ -133,6 +136,40 @@ type Config struct {
 	UI      string
 	Remote  *RemoteCache
 	Notices []string
+	Otel    *Otel
+}
+
+// FutureFlags are the futureFlags of the root configuration that shinsoku acts on.
+type FutureFlags struct {
+	GlobalConfiguration                bool
+	AffectedUsingTaskInputs            bool
+	FilterUsingTasks                   bool
+	WatchUsingTaskInputs               bool
+	HashFilePermissions                bool
+	ErrorsOnlyShowHash                 bool
+	LongerSignatureKey                 bool
+	GithubActionsRemoteBaseRefFallback bool
+	PruneIncludesGlobalFiles           bool
+	StrictTaskEntrypointSelection      bool
+	ExperimentalObservability          bool
+}
+
+// Otel is experimentalObservability.otel of the configuration: an OTLP metrics exporter; a nil switch is unset.
+type Otel struct {
+	Enabled             *bool
+	Protocol            string
+	Endpoint            string
+	Headers             map[string]string
+	Timeout             time.Duration
+	Interval            time.Duration
+	Resource            map[string]string
+	RunSummary          *bool
+	TaskDetails         *bool
+	RunID               bool
+	ScmRevision         bool
+	TaskID              bool
+	TaskHashes          bool
+	UseRemoteCacheToken bool
 }
 
 // RemoteCache is the remoteCache key of the configuration; a nil switch or a zero value is unset, and a flag, a variable

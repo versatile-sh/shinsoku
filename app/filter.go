@@ -79,9 +79,17 @@ func loadWorkspace(env Env) (port.Workspace, error) {
 }
 
 type selection struct {
-	set map[string]bool
-	why map[string]string
-	w   port.Workspace
+	set   map[string]bool
+	why   map[string]string
+	tasks map[string]string
+	w     port.Workspace
+}
+
+func (s selection) reason(step port.Step) string {
+	if s.tasks != nil {
+		return s.tasks[step.ID]
+	}
+	return s.why[step.Package]
 }
 
 func selectPackages(ctx context.Context, env Env, g port.Gate, raw []string, affected bool, stderr io.Writer) (selection, error) {
@@ -104,7 +112,7 @@ func selectPackages(ctx context.Context, env Env, g port.Gate, raw []string, aff
 	out := selection{w: w}
 	if affected {
 		var also []string
-		if out.why, also, err = affectedPackages(ctx, w, always, env, changes); err != nil {
+		if out.why, also, err = affectedPackages(ctx, w, always, env, changes, g.Future); err != nil {
 			return selection{}, filterError(err)
 		}
 		notes = append(notes, also...)
@@ -213,7 +221,10 @@ func filteredTasks(ctx context.Context, env Env, g port.Gate, raw []string, affe
 	if err != nil {
 		return nil, selection{}, err
 	}
-	if !taskLevel(sels) {
+	if affected && g.Future.AffectedUsingTaskInputs {
+		return affectedTasks(ctx, env, g, raw, stderr)
+	}
+	if !taskLevel(sels) && !(g.Future.FilterUsingTasks && len(sels) > 0) {
 		sel, err := selectPackages(ctx, env, g, raw, affected, stderr)
 		return inPackages(g, sel.set), sel, err
 	}
@@ -232,10 +243,47 @@ func filteredTasks(ctx context.Context, env Env, g port.Gate, raw []string, affe
 	return slices.DeleteFunc(ids, func(id string) bool { return !sel.set[byID[id]] }), sel, nil
 }
 
+func affectedTasks(ctx context.Context, env Env, g port.Gate, raw []string, stderr io.Writer) ([]string, selection, error) {
+	chosen, sel, err := filteredTasks(ctx, env, g, raw, false, stderr)
+	if err != nil {
+		return nil, selection{}, err
+	}
+	w, err := loadWorkspace(env)
+	if err != nil {
+		return nil, selection{}, err
+	}
+	aff, err := affectedIn(ctx, w, alwaysFiles(env, g), env, repoChanges(ctx, env), false, g.Future)
+	if err != nil {
+		return nil, selection{}, filterError(err)
+	}
+	for _, n := range aff.notes {
+		fmt.Fprintln(stderr, "shinsoku: "+n)
+	}
+	why := map[string]string{}
+	if aff.shallow {
+		for _, s := range g.Steps {
+			why[s.ID] = "shallow clone: the history needed to compare is missing"
+		}
+	} else if why, err = touchedTasks(ctx, env, g, aff.files, aff.locked); err != nil {
+		return nil, selection{}, err
+	}
+	sel.tasks = map[string]string{}
+	var out []string
+	for _, id := range chosen {
+		if why[id] != "" {
+			out = append(out, id)
+			sel.tasks[id] = why[id]
+		}
+	}
+	return out, sel, nil
+}
+
 func affectedReasons(g port.Gate, sel selection) map[string]string {
 	out := map[string]string{}
 	for _, s := range g.Steps {
-		if why, ok := sel.why[s.Package]; ok && s.Package != "" {
+		if why, ok := sel.tasks[s.ID]; ok {
+			out[s.ID] = why
+		} else if why, ok := sel.why[s.Package]; ok && s.Package != "" && sel.tasks == nil {
 			out[s.ID] = why
 		} else {
 			out[s.ID] = "needed by an affected task"
