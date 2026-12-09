@@ -15,7 +15,6 @@ import (
 
 	"github.com/versatile-sh/shinsoku/generate"
 	"github.com/versatile-sh/shinsoku/port"
-	"github.com/versatile-sh/shinsoku/workspace"
 )
 
 const generatorsDir = "generators"
@@ -240,7 +239,7 @@ func genWorkspace(env Env, args []string, stdout io.Writer) error {
 	if o.kind != "package" && o.kind != "app" {
 		return badUsage(fmt.Sprintf("--type %q: use package or app", o.kind))
 	}
-	layout, ok, err := workspace.ReadLayout(env.Dir)
+	layout, ok, err := env.workspaceFiles().ReadLayout(env.Dir)
 	if err != nil {
 		return err
 	}
@@ -331,7 +330,7 @@ func writePlan(env Env, files []generate.File, o genOptions, stdout io.Writer) e
 	if len(pkgs) == 0 {
 		return nil
 	}
-	w, _, err := workspace.Load(env.Dir)
+	w, _, err := env.workspaceFiles().Load(env.Dir)
 	if err != nil {
 		return fmt.Errorf("the files are written, and the workspace no longer loads: %w", err)
 	}
@@ -354,11 +353,11 @@ func placePackages(env Env, files []generate.File) ([]newPackage, error) {
 	if len(manifests) == 0 {
 		return nil, nil
 	}
-	layout, ok, err := workspace.ReadLayout(env.Dir)
+	layout, ok, err := env.workspaceFiles().ReadLayout(env.Dir)
 	if err != nil || !ok {
 		return nil, err
 	}
-	w, _, err := workspace.Load(env.Dir)
+	w, _, err := env.workspaceFiles().Load(env.Dir)
 	if err != nil {
 		return nil, err
 	}

@@ -19,16 +19,19 @@ type Layout struct {
 }
 
 // ReadLayout reads the package globs of the workspace rooted at root; ok is false when root holds no workspace.
-func ReadLayout(root string) (Layout, bool, error) {
-	r, err := os.OpenRoot(root)
+func ReadLayout(root string) (Layout, bool, error) { return Reader{}.ReadLayout(root) }
+
+// ReadLayout is the package ReadLayout under the options of r.
+func (r Reader) ReadLayout(root string) (Layout, bool, error) {
+	dir, err := os.OpenRoot(root)
 	if err != nil {
 		return Layout{}, false, err
 	}
-	defer r.Close()
-	return readLayout(r.FS())
+	defer dir.Close()
+	return r.readLayout(dir.FS())
 }
 
-func readLayout(fsys iofs.FS) (Layout, bool, error) {
+func (r Reader) readLayout(fsys iofs.FS) (Layout, bool, error) {
 	data, err := iofs.ReadFile(fsys, "package.json")
 	if errors.Is(err, iofs.ErrNotExist) {
 		return Layout{}, false, nil
@@ -48,7 +51,7 @@ func readLayout(fsys iofs.FS) (Layout, bool, error) {
 		return Layout{}, false, nil
 	}
 	l := Layout{link: true}
-	if l.Manager, err = detect(fsys, top, pnpmErr == nil); err != nil {
+	if l.Manager, err = r.detect(fsys, top, pnpmErr == nil); err != nil {
 		return Layout{}, false, err
 	}
 	if l.Manager == PNPM {

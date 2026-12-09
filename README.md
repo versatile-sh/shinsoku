@@ -131,6 +131,7 @@ shinsoku <command> [flags]
 | `--framework-inference=false` | In strict env mode, do not declare the public variable prefixes of a task's framework. Loose mode hashes every variable anyway. |
 | `--cache-workers <n>` | How many cache restores and stores run at once (default 10). |
 | `--remote-cache-timeout <seconds>` | The bound of every remote cache request, in whole seconds; the same as `--remote-timeout`. |
+| `--preflight` | Send an `OPTIONS` request before each remote cache request, go where its `Location` points and follow redirects. The token is sent only when the preflight allows `Authorization`, and never over plain `http` to a host that is not loopback. |
 | `--parallel` | Deprecated. Run the selected tasks at once, without the tasks they need and ignoring `--concurrency`. |
 | `--remote-only` | Deprecated. Same as `--cache=local:,remote:rw`. |
 | `--daemon`, `--no-daemon` | Deprecated and ignored. |
@@ -150,6 +151,32 @@ shinsoku <command> [flags]
 | `--cwd dir` | Read the configuration and `.shinsoku/` from `dir`. |
 
 Exit 0 when every task passed or was cached. Exit 1 when a task failed. Exit 2 for a usage or configuration error.
+
+Environment variables set the same options as Turborepo's. A flag wins over its variable, and a variable wins over the configuration file. An empty variable is unset; a bad value exits 2 and names the variable. A switch takes `true`, `1`, `false` or `0`.
+
+| Variable | Same as |
+|---|---|
+| `TURBO_FORCE` | `--force` |
+| `TURBO_CACHE` | `--cache` |
+| `TURBO_REMOTE_ONLY` | `--cache=local:,remote:rw`, without the deprecation line of `--remote-only`; `TURBO_CACHE` wins over it |
+| `TURBO_REMOTE_CACHE_READ_ONLY` | Drops `remote` writes from the cache sources, unless `--cache` or `--remote-only` is given |
+| `TURBO_CACHE_DIR` | `--cache-dir` (also for `cache status` and `cache clear`) |
+| `TURBO_CACHE_MAX_AGE`, `TURBO_CACHE_MAX_SIZE` | `cacheMaxAge`, `cacheMaxSize` (`7d`, `2w`; `500MB`, `10GB`) |
+| `TURBO_ENV_MODE` | `--env-mode` |
+| `TURBO_CONCURRENCY` | `--concurrency` |
+| `TURBO_UI` | `--ui=tui` (`true`, `1`) or `--ui=stream` (`false`, `0`); `tui` and `stream` work too. It falls back to `stream` on a non-terminal without the warning the flag prints |
+| `TURBO_RUN_SUMMARY` | `--summarize` |
+| `TURBO_LOG_ORDER` | `--log-order` |
+| `TURBO_LOG_FILE` | A path: `report.json` of the run is also copied there (relative to the project), after a failed run too, never on `--dry`. `true` or `1`: `--summarize`, since every run already keeps `report.json` under `.shinsoku/runs/` |
+| `TURBO_REMOTE_CACHE_TIMEOUT` | `--remote-cache-timeout` |
+| `TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT` | The bound of each upload, in whole seconds (default: the request bound) |
+| `TURBO_PREFLIGHT` | `--preflight` |
+| `TURBO_TEAMID` | `--team`, after `SHINSOKU_TEAM` and `TURBO_TEAM` |
+| `TURBO_ROOT_TURBO_JSON` | Read the root `turbo.json` from this path (relative to the project) instead of `turbo.json` or `turbo.jsonc`; a `shinsoku.*` file still wins. `watch` reloads when it changes |
+| `TURBO_DANGEROUSLY_DISABLE_PACKAGE_MANAGER_CHECK` | `true` reads a workspace that names no package manager and has no lockfile as npm, instead of refusing it |
+| `TURBO_PRINT_VERSION_DISABLED`, `TURBO_NO_UPDATE_NOTIFIER` | Accepted and ignored: shinsoku prints no version line and has no update notifier |
+
+Each task gets `TURBO_HASH`, its cache key (only when the run has a cache and the task has a key: none with `--no-cache` or `--cache=`, or for a task whose key cannot be computed), and `TURBO_IS_TUI`, `true` under `--ui=tui` and `false` otherwise. Neither reaches a key, even when the shell that starts shinsoku already exports them; nor does any variable of the table above, so a variable changes the cache only the way its flag does.
 
 <a id="configuration"></a>
 
@@ -316,9 +343,11 @@ Checked in CI (`.github/workflows/prune.yml`, `go test -tags prunediff ./prune/`
 |---|---|---|
 | Server address | `--api <url>` | `SHINSOKU_API`, `TURBO_API` |
 | Token | `--token <token>` | `SHINSOKU_TOKEN`, `TURBO_TOKEN` |
-| Team | `--team <id or slug>` (`team_...` is sent as `teamId`, anything else as `slug`) | `SHINSOKU_TEAM`, `TURBO_TEAM` |
+| Team | `--team <id or slug>` (`team_...` is sent as `teamId`, anything else as `slug`) | `SHINSOKU_TEAM`, `TURBO_TEAM`, `TURBO_TEAMID` |
 | Signing | `--signature`, key from the environment only | `SHINSOKU_REMOTE_CACHE_SIGNATURE_KEY`, `TURBO_REMOTE_CACHE_SIGNATURE_KEY` |
-| Request bound | `--remote-timeout <duration>` or `--remote-cache-timeout <seconds>` (default 30s) | |
+| Request bound | `--remote-timeout <duration>` or `--remote-cache-timeout <seconds>` (default 30s) | `TURBO_REMOTE_CACHE_TIMEOUT` |
+| Upload bound | | `TURBO_REMOTE_CACHE_UPLOAD_TIMEOUT` (seconds; default the request bound) |
+| Preflight | `--preflight` | `TURBO_PREFLIGHT` |
 
 - A local hit never waits for the network. Only a key the local cache lacks is asked of the server, and what comes back is kept locally, so the next run is a local hit. A result a run stores is uploaded with its output files and log.
 - A remote failure never fails a run: the first one prints a warning, the rest of the run uses the local cache, and the request that failed is a miss. Every request ends at the timeout. The token is never printed, and never sent over plain `http` to a host that is not loopback: such an address is refused with the fix (use `https`).

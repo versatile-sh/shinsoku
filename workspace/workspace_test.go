@@ -116,3 +116,23 @@ func TestLoadFallsBackToTheLockfile(t *testing.T) {
 		}
 	}
 }
+
+func TestAnyManagerReadsAWorkspaceWithNoManagerAsNpm(t *testing.T) {
+	dir := write(t, map[string]string{
+		"package.json":     `{"name":"r","workspaces":["p/*"]}`,
+		"p/a/package.json": `{"name":"a"}`,
+	})
+	w, ok, err := workspace.Reader{AnyManager: true}.Load(dir)
+	if err != nil || !ok || w.Manager != workspace.NPM || len(w.Packages) != 1 {
+		t.Fatalf("ok %v, err %v, %+v", ok, err, w)
+	}
+	if l, ok, err := (workspace.Reader{AnyManager: true}).ReadLayout(dir); err != nil || !ok || l.Manager != workspace.NPM {
+		t.Fatalf("layout: ok %v, err %v, %+v", ok, err, l)
+	}
+	if _, _, err := (workspace.Reader{}).Workspace(dir); err == nil {
+		t.Fatal("without AnyManager the workspace is refused")
+	}
+	if _, _, err := (workspace.Reader{AnyManager: true}).Workspace(write(t, map[string]string{"package.json": `{"packageManager":"deno@2","workspaces":["p/*"]}`})); err == nil {
+		t.Fatal("AnyManager still refuses a manager it does not know")
+	}
+}

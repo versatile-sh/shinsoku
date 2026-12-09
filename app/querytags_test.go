@@ -92,4 +92,13 @@ func TestQueryTakesTagSelectorsOnPackagesAndAffected(t *testing.T) {
 	if pkgs, _, _ := queried(t, env, "affected", "--base=HEAD~1", "--filter=d#build"); pkgs != nil {
 		t.Errorf("an unaffected package's task: %v", pkgs)
 	}
+	if _, ids, _ := queried(t, env, "tasks", "--filter=d", "--filter=tag:core"); !slices.Equal(ids, []string{"b#build", "d#build"}) {
+		t.Errorf("a package and a task selector: %v", ids)
+	}
+	if _, ids, _ := queried(t, env, "tasks", "--filter=...d", "--filter=!tag:core"); !slices.Equal(ids, []string{"a#build", "c#build", "d#build", "web#build"}) {
+		t.Errorf("a package selector narrowed by a task exclusion: %v", ids)
+	}
+	if pkgs, _, _ := queried(t, env, "packages", "--filter=d", "--filter=tag:core"); !slices.Equal(pkgs, []string{"b", "d"}) {
+		t.Errorf("packages of a mixed list: %v", pkgs)
+	}
 }
