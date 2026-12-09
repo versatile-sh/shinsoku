@@ -56,6 +56,7 @@ type queryTask struct {
 	Outputs    []string        `json:"outputs"`
 	Cache      bool            `json:"cache"`
 	Persistent bool            `json:"persistent"`
+	Tags       []string        `json:"tags,omitempty"`
 	Reasons    []filter.Reason `json:"reasons,omitempty"`
 }
 
@@ -198,6 +199,13 @@ func runQuery(ctx context.Context, env Env, what string, f queryFlags, stderr io
 		aff   affectedSet
 		hasWS bool
 	)
+	picked, err := queryPickTasks(ctx, env, g, f.filters, stderr)
+	if err != nil {
+		return queryDoc{}, err
+	}
+	if picked != nil {
+		f.filters = nil
+	}
 	if what != "tasks" || f.affected || len(f.filters) > 0 {
 		if w, hasWS, err = env.Registry.Workspace.Workspace(env.Dir); err != nil {
 			return queryDoc{}, err
@@ -208,6 +216,9 @@ func runQuery(ctx context.Context, env Env, what string, f queryFlags, stderr io
 		set, aff, err = queryPackageSet(ctx, env, g, w, f, &doc)
 		if err != nil {
 			return queryDoc{}, err
+		}
+		if picked != nil && what != "tasks" && what != "affected-tasks" {
+			set = ownersOf(g, picked, set)
 		}
 	}
 	for _, n := range doc.Notes {
@@ -232,7 +243,7 @@ func runQuery(ctx context.Context, env Env, what string, f queryFlags, stderr io
 		}
 		return doc, nil
 	}
-	doc.Tasks, err = queryTasks(g, cfg, f.names, set, aff)
+	doc.Tasks, err = queryTasks(g, cfg, f.names, set, picked, aff)
 	if hit := len(doc.Tasks) > 0; doc.Affected != nil {
 		doc.Affected = &hit
 	}
@@ -277,7 +288,33 @@ func queryPackageSet(ctx context.Context, env Env, g port.Gate, w port.Workspace
 	return set, aff, nil
 }
 
-func queryTasks(g port.Gate, cfg port.Config, names []string, set map[string]bool, aff affectedSet) ([]queryTask, error) {
+func queryPickTasks(ctx context.Context, env Env, g port.Gate, raw []string, stderr io.Writer) (map[string]bool, error) {
+	sels, err := parseSelectors(raw)
+	if err != nil || !taskLevel(sels) {
+		return nil, err
+	}
+	ids, err := selectTasks(ctx, env, g, sels, stderr)
+	if err != nil {
+		return nil, err
+	}
+	picked := map[string]bool{}
+	for _, id := range ids {
+		picked[id] = true
+	}
+	return picked, nil
+}
+
+func ownersOf(g port.Gate, picked, within map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	for _, s := range g.Steps {
+		if picked[s.ID] && s.Package != "" && within[s.Package] {
+			out[s.Package] = true
+		}
+	}
+	return out
+}
+
+func queryTasks(g port.Gate, cfg port.Config, names []string, set, picked map[string]bool, aff affectedSet) ([]queryTask, error) {
 	keep := map[string]bool{}
 	for _, t := range names {
 		if err := knownTask(g, cfg, t); err != nil {
@@ -292,7 +329,7 @@ func queryTasks(g port.Gate, cfg port.Config, names []string, set map[string]boo
 		if len(names) > 0 && !keep[s.ID] {
 			continue
 		}
-		if set != nil && !set[s.Package] {
+		if set != nil && !set[s.Package] || picked != nil && !picked[s.ID] {
 			continue
 		}
 		inputs, err := plan.AffectInputs(s)
@@ -302,7 +339,7 @@ func queryTasks(g port.Gate, cfg port.Config, names []string, set map[string]boo
 		out = append(out, queryTask{
 			ID: s.ID, Package: s.Package, Needs: orEmpty(s.Needs), Dir: s.Dir, Run: orEmpty(s.Run),
 			Inputs: orEmpty(inputs), Outputs: orEmpty(s.Outputs), Cache: !s.NoCache && !s.Persistent, Persistent: s.Persistent,
-			Reasons: aff.reasons[s.Package],
+			Tags: s.Tags, Reasons: aff.reasons[s.Package],
 		})
 	}
 	return out, nil

@@ -50,7 +50,7 @@ func packageSelectors(raw []string) ([]filter.Selector, error) {
 		return nil, err
 	}
 	if i := slices.IndexFunc(sels, filter.Selector.TaskLevel); i >= 0 {
-		return nil, badUsage(fmt.Sprintf("--filter %q selects tasks, and this command selects packages (fix: use it with run, ls or graph, or name packages)", sels[i].Raw))
+		return nil, badUsage(fmt.Sprintf("--filter %q selects tasks, and this command selects packages (fix: use it with run, ls, graph or query, or name packages)", sels[i].Raw))
 	}
 	return sels, nil
 }
