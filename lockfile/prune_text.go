@@ -243,6 +243,11 @@ func pruneYarn(data []byte, s selection, berry bool) ([]byte, error) {
 		if len(use) == 0 {
 			continue
 		}
+		for _, d := range descs {
+			if s.pinned[d] && !slices.Contains(use, d) {
+				use = append(use, d)
+			}
+		}
 		if len(use) < len(descs) {
 			slices.Sort(use)
 			k.body = append([]string{yarnKeyLine(use, first, berry) + k.body[0][len(first):]}, k.body[1:]...)
