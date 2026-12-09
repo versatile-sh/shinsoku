@@ -7,10 +7,16 @@ on:
         description: Interleaved measured runs per case
         default: "21"
       suite:
-        description: perf (timings), scenarios (stale-pass parity) or all
+        description: perf (timings), scenarios (stale-pass parity), matrix (scenario matrix with profiles) or all
         type: choice
-        options: [perf, scenarios, all]
+        options: [perf, scenarios, matrix, all]
         default: perf
+      reps:
+        description: Alternated reps per cell of the matrix
+        default: "5"
+      only:
+        description: One matrix fixture to run (echo, cobra, ws40 or ws300); empty runs each in its own job
+        default: ""
   schedule:
     - cron: "17 5 * * 1"
   pull_request:
@@ -25,7 +31,7 @@ concurrency:
 
 jobs:
   bench:
-    if: inputs.suite != 'scenarios' && (github.event_name != 'pull_request' || github.event.label.name == 'bench')
+    if: inputs.suite != 'scenarios' && inputs.suite != 'matrix' && (github.event_name != 'pull_request' || github.event.label.name == 'bench')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -90,3 +96,58 @@ jobs:
         with:
           name: scenarios
           path: ${{ runner.temp }}/scenarios.json
+
+  matrix:
+    if: inputs.suite == 'matrix' || inputs.suite == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: ${{ fromJSON(inputs.only && format('["{0}"]', inputs.only) || '["echo","cobra","ws40","ws300"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Build shinsoku and its profiling build
+        run: |
+          go build -o "$RUNNER_TEMP/bin/shinsoku" ./cmd/shinsoku
+          go build -tags benchprofile -o "$RUNNER_TEMP/bin/shinsoku-prof" ./cmd/shinsoku
+      - name: Install turbo 2.11.14
+        run: |
+          npm install --prefix "$RUNNER_TEMP/turbo" --no-fund --no-audit turbo@2.11.14
+          echo "TURBO_BIN=$RUNNER_TEMP/turbo/node_modules/@turbo/linux-64/bin/turbo" >> "$GITHUB_ENV"
+      - name: Go fixtures
+        if: matrix.fixture == 'echo' || matrix.fixture == 'cobra'
+        run: tools/bench/fixtures.sh "$RUNNER_TEMP/fixtures"
+      - name: Matrix
+        env:
+          REPS: ${{ inputs.reps || '5' }}
+          ONLY: ${{ matrix.fixture }}
+        run: |
+          python3 -I tools/bench/matrix.py --shinsoku "$RUNNER_TEMP/bin/shinsoku" --turbo "$TURBO_BIN" --work "$RUNNER_TEMP/matrix" \
+            --reps "$REPS" --only "$ONLY" --out "$RUNNER_TEMP/matrix.json" --go-fixtures "$RUNNER_TEMP/fixtures" \
+            --profile-bin "$RUNNER_TEMP/bin/shinsoku-prof" --profiles "$RUNNER_TEMP/profiles" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Profile tops
+        if: always()
+        run: |
+          for f in "$RUNNER_TEMP"/profiles/*.pprof; do
+            [ -e "$f" ] || continue
+            if [[ $f == *.allocs.pprof ]]; then idx=-sample_index=alloc_space; else idx=; fi
+            go tool pprof -top -nodecount=40 $idx "$RUNNER_TEMP/bin/shinsoku-prof" "$f" > "${f%.pprof}.top.txt" 2>&1 || true
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: matrix-${{ matrix.fixture }}
+          path: |
+            ${{ runner.temp }}/matrix.json
+            ${{ runner.temp }}/matrix/logs
+            ${{ runner.temp }}/profiles
