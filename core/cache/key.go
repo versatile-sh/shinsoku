@@ -50,6 +50,15 @@ type Ingredients struct {
 
 // Key is the hex SHA-256 of the canonical form of in: every list sorted, every map by key; empty when it cannot be encoded.
 func Key(in Ingredients) string {
+	h := sha256.New()
+	enc := json.NewEncoder(&untrailed{w: h})
+	if err := enc.Encode(canonical(in)); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func canonical(in Ingredients) Ingredients {
 	c := in
 	c.Command = slices.Clone(in.Command)
 	c.Inherited = sortedStrings(in.Inherited)
@@ -59,12 +68,7 @@ func Key(in Ingredients) string {
 	c.Always = sortedFiles(in.Always)
 	c.Tools = slices.SortedFunc(slices.Values(in.Tools), func(a, b Tool) int { return strings.Compare(a.Command, b.Command) })
 	c.Needs = slices.SortedFunc(slices.Values(in.Needs), func(a, b Need) int { return strings.Compare(a.ID, b.ID) })
-	h := sha256.New()
-	enc := json.NewEncoder(&untrailed{w: h})
-	if err := enc.Encode(c); err != nil {
-		return ""
-	}
-	return hex.EncodeToString(h.Sum(nil))
+	return c
 }
 
 type untrailed struct {
