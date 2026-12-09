@@ -45,7 +45,7 @@ The name is Japanese, 神速 (*shinsoku*), "godlike speed".
   <img src="docs/assets/section-status-light.svg" alt="Status" width="100%">
 </picture>
 
-shinsoku is new. The race-enabled tests of this repository pass on Linux and macOS, and CI runs them on both; on Windows, CI runs the tests without the race detector. The daemon is Linux only; on macOS and Windows every run scans. No benchmark is published, so this README states no speed.
+shinsoku is new. The race-enabled tests of this repository pass on Linux and macOS, and CI runs them on both; on Windows, CI runs the tests without the race detector. CI also checks that one fixture gets the same keys on Linux, macOS and Windows, under shinsoku and under Turborepo, and that the peak memory shinsoku reports on macOS agrees with `/usr/bin/time -l` within 10%. The daemon is Linux only; on macOS and Windows every run scans. No benchmark is published, so this README states no speed.
 
 <a id="how-it-works"></a>
 
