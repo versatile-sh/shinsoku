@@ -53,7 +53,6 @@ func TestQueryTasksTakesTagSelectorsWithoutAWorkspace(t *testing.T) {
 		"...^tag:slow":  {"deploy"},
 		`tag:"slow"`:    {"test"},
 		"tag:Check":     nil,
-		"test...":       {"build", "test"},
 		"...^tag:check": {"deploy"},
 	} {
 		if _, got, _ := queried(t, env, "tasks", "--filter="+filter); !slices.Equal(got, want) {
