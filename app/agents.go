@@ -65,7 +65,7 @@ func writeAgentGuidance(dir string) error {
 }
 
 func linkTarget(root *os.Root, name string) (string, error) {
-	for range maxLinkHops {
+	for range maxLinkHops + 1 {
 		st, err := root.Lstat(name)
 		if errors.Is(err, fs.ErrNotExist) {
 			return name, nil
