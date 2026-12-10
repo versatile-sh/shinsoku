@@ -10,6 +10,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - Remote cache: a remote hit is used only when its signature is verified (`--signature`) and the step is trusted locally; an unsigned remote hit always runs and is checked. The local cache records the origin of a remote entry and takes its tree, commit and run from local data. An entry that is not a passing result, or that lists a file with a mode beyond the permission bits, is refused, and a restore never applies setuid, setgid or sticky bits. A remote artifact is streamed to disk and unpacked with a hard cap on the archive and on its decoded tar, instead of being held whole in memory, in a folder inside the local cache. An agreement with an unsigned remote entry never adds to the streak. Cache entries carry a format version, so an entry written before it (including one fetched from a remote before remote entries were marked) is a miss. A stored path with `\` or `:` is refused on restore.
 - Remote cache: a remote entry records a fingerprint of the signing key it was verified with and is trusted only while that key is the current one, so a rotated key, or a run without `--signature`, runs and checks the entries fetched under the old key.
 
+### Changed
+
+- A `go vet` or `go test` task starts only after a ready or running `go build` or `go install` task of the same directory has ended, whatever its result, so a cold build cache is filled once instead of by every process at once. Needs, keys, reports and exit codes do not change.
+
 ### Added
 
 - `shinsoku explain <task...> [--against local|remote|<run>] [--json]` says why a task missed the cache by comparing its current key components with those stored beside its last entry (a file, a deleted file, a variable by name, a need, a tool, the command, the flags); `run --why` prints the first change next to each miss, and `shinsoku schema explain` describes the JSON. The components are written only when a miss passes, never on a hit, hold names and short digests and no value, and are removed by `cache clear`.

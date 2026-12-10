@@ -104,7 +104,7 @@ func (s Scheduler) Execute(ctx context.Context, g port.Gate, opt Options) Result
 func (s Scheduler) startInOrder(ctx context.Context, st *state, jobs int, stopping bool, done chan<- finished) {
 	for i := 0; i < len(st.order) && !stopping; i++ {
 		step := st.order[i]
-		if st.started[i] || st.records[i] != nil || !st.ready(step) || st.locked(step) {
+		if st.started[i] || st.records[i] != nil || !st.ready(step) || st.locked(step) || st.warming(step) {
 			continue
 		}
 		group := st.group(i)

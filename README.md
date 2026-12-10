@@ -60,7 +60,7 @@ shinsoku is new. The race-enabled tests of this repository pass on Linux and mac
 </picture>
 
 1. **Configuration.** Unknown keys, duplicate ids, unknown `needs` and cycles stop the load, with the file and the fix.
-2. **Waves.** Tasks run in parallel, in waves ordered by `needs`. A task whose need failed is skipped. `--fail-fast` stops scheduling further tasks.
+2. **Waves.** Tasks run in parallel, in waves ordered by `needs`. A task whose need failed is skipped. `--fail-fast` stops scheduling further tasks. A `go vet` or `go test` task starts only after a `go build` or `go install` task of the same directory that is ready or running has ended, whatever its result, so the packages compile once in the shared Go build cache instead of once per process.
 3. **Cache.** When the gate has `cache:`, a task with `inputs:` or `go:` gets a key. A hit is checked against a real run until it has agreed enough times, then it is served and the command does not run.
 4. **Records.** Every run writes `.shinsoku/runs/<run>/report.json` and one log per task.
 
