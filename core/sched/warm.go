@@ -15,7 +15,6 @@ const (
 	goCheck
 )
 
-// goKindOf reports whether the first command of a step is go build or go install (it fills the build cache) or go vet or go test (it reads it).
 func goKindOf(run []string) goKind {
 	if len(run) == 0 {
 		return notGo
@@ -40,7 +39,6 @@ func sameDir(a, b string) bool {
 	return filepath.Clean(a) == filepath.Clean(b)
 }
 
-// warming reports whether step is a go vet or go test that must wait for a go build or go install of its directory that is running, or ready and not yet started, so the packages compile once in the shared build cache.
 func (st *state) warming(step port.Step) bool {
 	if goKindOf(step.Run) != goCheck {
 		return false
