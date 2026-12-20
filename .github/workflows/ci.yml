@@ -30,7 +30,13 @@ jobs:
     timeout-minutes: 20
     env:
       MISE_DISABLE_TOOLS: go
+    permissions:
+      contents: read
+      actions: read
     steps:
+      - uses: versatile-sh/mitoshi/action@e8136046c3ef62236de1595d06c4c3f3cf40c0d8
+        with:
+          setup-go: "true"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -66,12 +72,22 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/golangci-lint
           key: lint-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+      - uses: versatile-sh/mitoshi/action@e8136046c3ef62236de1595d06c4c3f3cf40c0d8
+        if: always()
+        with:
+          command: stop
 
   test:
     if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.full) || contains(github.event.pull_request.labels.*.name, 'full') || startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
     steps:
+      - uses: versatile-sh/mitoshi/action@e8136046c3ef62236de1595d06c4c3f3cf40c0d8
+        with:
+          setup-go: "true"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -123,6 +139,10 @@ jobs:
             ~/.cache/go-build
             ~/go/pkg/mod
           key: test-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+      - uses: versatile-sh/mitoshi/action@e8136046c3ef62236de1595d06c4c3f3cf40c0d8
+        if: always()
+        with:
+          command: stop
 
   race:
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.full) || contains(github.event.pull_request.labels.*.name, 'full') || startsWith(github.ref, 'refs/tags/v') || contains(github.event.pull_request.labels.*.name, 'race') }}
