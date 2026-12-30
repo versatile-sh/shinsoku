@@ -1,0 +1,83 @@
+---
+title: "Coming from another runner"
+seoTitle: "Keep your turbo.json and switch runner · shinsoku"
+description: "With no file of its own, shinsoku reads the turbo.json you already have. This page lists what each command of the other runner becomes."
+updated: "2026-12-29"
+---
+
+With no `shinsoku.yml` and no `shinsoku.json`, shinsoku reads `turbo.json`. The two tools use different task hashes, so they do not hit each other’s cached results by themselves.
+
+## Commands
+
+| Other runner | shinsoku |
+|---|---|
+| `<runner> run <task>` | `shinsoku run <task>` |
+| `<runner> ls` | `shinsoku ls` |
+| `<runner> ls --affected` | `shinsoku ls --affected`: the tasks of the affected packages, each with the reason; `shinsoku ls --packages` lists the Go packages of each `go:` task |
+| `<runner> run --affected` | `shinsoku run --affected`: [Affected packages](/docs/filter#affected-packages) |
+| `<runner> ls --output=json` | `shinsoku ls --packages --json`: the workspace packages, their paths, scripts and dependencies |
+| `<runner> run build` with a `build` task in `turbo.json` | a `shinsoku.json` task `build` without `command` |
+| `<runner> query affected [--tasks] [--exit-code]` | `shinsoku query affected [--tasks] [--exit-code]`: [Query](/docs/query) |
+| `<runner> query ls` | `shinsoku query packages` (`query ls` works too) |
+| `<runner> query "<graphql>" [--variables file]`, `<runner> query --schema` | `shinsoku query "<graphql>" [--variables file\|json]`, `shinsoku query --schema`: [GraphQL](/docs/query#graphql); the playground only with `query --playground` |
+| `<runner> boundaries` | `shinsoku boundaries`: [Boundaries](/docs/workspaces#boundaries) |
+| `<runner> run --graph` | `shinsoku graph` and `shinsoku run --graph` |
+| `<runner> watch` | `shinsoku watch` |
+| `<runner> prune <pkg> [--docker] [--production] [--out-dir] [--use-gitignore]` | `shinsoku prune <pkg> [--docker] [--production] [--out-dir] [--use-gitignore]`: [Pruning a JS workspace](/docs/workspaces#pruning-a-js-workspace); `shinsoku prune <package pattern...>` for Go packages |
+| `<runner> run --dry` | `shinsoku run --dry` |
+| `<runner> gen workspace --empty` | `shinsoku gen workspace --name <name>`: [Generators](/docs/workspaces#generators) |
+| `<runner> gen workspace --copy <name>` | `shinsoku gen workspace --copy <package> --name <name>`; a URL source is refused |
+| `<runner> gen <generator>` | `shinsoku gen <generator>`, with a folder of templates in place of a plop file |
+| `<runner> dev` with a `microfrontends.json` | `shinsoku run dev`: the same local proxy, [Microfrontends](/docs/workspaces#microfrontends) |
+| `<runner> run --filter`, `<runner> ls --filter` | `shinsoku run --filter`, `ls`, `graph` and `prune --filter`: [Filtering packages](/docs/filter) |
+| `<runner> info`, `<runner> bin`, `<runner> docs` | `shinsoku info`, `shinsoku bin`, `shinsoku docs` (prints the address; no browser) |
+| `<runner> daemon start\|stop\|status\|restart\|clean\|logs` | the same `shinsoku daemon` subcommands; `logs` prints the last lines instead of following the file |
+| `<runner> scan`, `<runner> telemetry` | not implemented: `scan` is deprecated in the other runner, and shinsoku sends no telemetry to manage |
+
+`shinsoku.json` reads the task fields the other runner uses (`command`, `dependsOn`, `inputs`, `outputs`, `env`, `cache`) and adds `go`.
+
+## From a mise task
+
+```sh
+shinsoku init --from mise:check
+```
+
+Review the file it writes before the first run: the `env` values of the mise tasks it expands are written into `shinsoku.yml`, so keep secrets out of task `env`.
+
+## Reading a turbo.json
+
+With no `shinsoku.yml` and no `shinsoku.json`, shinsoku reads the `turbo.json` (or `turbo.jsonc`) at the project root, so a project of the other runner runs as it is. A `shinsoku.*` file wins over `turbo.json`; two turbo files, or two shinsoku files, are an error. Every JSON file accepts `//` and `/* */` comments, trailing commas and a byte order mark.
+
+A package directory may hold its own `turbo.json` that starts with `"extends": ["//"]`. Its `tasks` are merged over the root's for that package: a scalar it omits is inherited, an array it sets replaces the root array, and an array that starts with `"$TURBO_EXTENDS$"` appends to it (`dependsOn`, `env`, `inputs`, `outputs`, `passThroughEnv`, `with`). `"extends": false` on a task removes it from that package, or, with other keys, defines it without inheriting. A task only a package defines runs in that package. Only `["//"]` is accepted as `extends`; a package file may not hold root keys or `package#task` names. `$TURBO_DEFAULT$` and `$TURBO_ROOT$/` are read in `inputs`. `shinsoku run --dry=json` shows each resolved task: `needs`, `inputs`, `outputs`, `env`, `with`, `noCache` and `persistent`.
+
+Keys shinsoku does not act on, by what happens:
+
+| Key | Result |
+|---|---|
+| `$schema`, `tasks`, `globalDependencies`, `globalEnv`, `globalPassThroughEnv`, `envMode`, `concurrency`, `ui`, `boundaries`, `futureFlags`, `global`, `experimentalObservability`, `agentGuidance`; package `tags`; task `dependsOn`, `inputs`, `outputs`, `outputLogs`, `cache`, `env`, `passThroughEnv`, `persistent`, `interactive`, `interruptible`, `with`, `tags`, `description` | supported |
+| `extends` at the root, a `futureFlags` entry shinsoku does not know, root `tags` (they label the root package), `daemon`, `noUpdateNotifier`, `dangerouslyDisablePackageManagerCheck` | ignored: `run` prints one line on stderr naming each |
+| `pipeline`, an unknown key, `extends` on a root task, a root key that `globalConfiguration` moved under `global` | refused at load, naming the key and the fix |
+
+`futureFlags` turns on these behaviours, each off by default:
+
+| Flag | What changes |
+|---|---|
+| `hashFilePermissions` | the executable bit of each input file reaches the task's key |
+| `errorsOnlyShowHash` | with `--output-logs=errors-only`, the line of a task that passed shows its key: `<task>: cache hit, replaying logs (no errors) <key>` or `cache miss, executing <key> (only logging errors)` |
+| `longerSignatureKey` | `--signature` needs a key of at least 32 bytes; a shorter one exits 2 |
+| `affectedUsingTaskInputs` | `--affected` and `query affected` select the tasks whose `inputs` match a changed file, and the tasks that depend on them, instead of every task of a changed package |
+| `githubActionsRemoteBaseRefFallback` | `--affected` takes `GITHUB_BASE_REF` as the base, and `origin/<ref>` when the local branch is missing |
+| `watchUsingTaskInputs` | `watch` reruns a task when a file its `inputs` match changes (`--by inputs`); a flag `--by` wins |
+| `pruneIncludesGlobalFiles` | `prune` copies the files `globalDependencies` and `global.inputs` match (the ones git tracks); `!` globs exclude |
+| `filterUsingTasks` | `--filter` works on tasks: `[range]` keeps the tasks whose `inputs` match a changed file, and `...` follows the task graph |
+| `strictTaskEntrypointSelection` | `run <task>` starts only from packages that have the script when at least one does, so a package without it does not pull in its dependencies' tasks |
+| `globalConfiguration` | the root keys move under `global`: `inputs` (was `globalDependencies`; now prepended to the `inputs` of each task that declares inputs instead of reaching the global hash), `env` (`globalEnv`), `passThroughEnv` (`globalPassThroughEnv`), and `ui`, `envMode`, `cacheDir`, `cacheMaxAge`, `cacheMaxSize`, `concurrency`, `daemon`, `noUpdateNotifier`, `dangerouslyDisablePackageManagerCheck`, `remoteCache`, `experimentalObservability` by the same name; the old root key is an error |
+| `experimentalObservability` | the `experimentalObservability.otel` key is read (see below) |
+
+`experimentalObservability.otel` exports the run's metrics once, when it ends, over OTLP `http/protobuf` to `endpoint` (https only; `/v1/metrics` is added when the URL has no path). Keys: `enabled`, `protocol`, `endpoint`, `headers`, `timeoutMs` (default 10000), `intervalMs` (kept for parity: a run exports once), `resource`, `useRemoteCacheToken` (send the remote cache token as `Authorization: Bearer`), `metrics.runSummary` (default true: `turbo.run.duration_ms`, `turbo.run.tasks.attempted`, `.failed`, `.cached`), `metrics.taskDetails` (default false: `turbo.task.duration_ms`, `turbo.task.cache.events`), `metrics.runAttributes.{id,scmRevision}` and `metrics.taskAttributes.{id,hashes}`. Each key has a variable: `TURBO_EXPERIMENTAL_OTEL_ENABLED`, `_PROTOCOL`, `_ENDPOINT`, `_HEADERS`, `_TIMEOUT_MS`, `_INTERVAL_MS`, `_RESOURCE`, `_METRICS_RUN_SUMMARY`, `_METRICS_TASK_DETAILS`, `_METRICS_RUN_ATTRIBUTES_ID`, `_METRICS_RUN_ATTRIBUTES_SCM_REVISION`, `_METRICS_TASK_ATTRIBUTES_ID`, `_METRICS_TASK_ATTRIBUTES_HASHES` and `_USE_REMOTE_CACHE_TOKEN`. Most also have a `run --experimental-otel-*` flag. A flag wins over its variable, and a variable over the file. Headers and resources are `key=value` pairs separated by commas. `grpc` (the default protocol) and an unknown protocol print one warning with the fix and export nothing, as shinsoku sends no gRPC. The export never follows a redirect, so headers and the token reach only the endpoint. `turbo.run.exit_code` is the exit code of the run, the highest exit code of its failed tasks. Task commands are not exported, as they may carry secrets. An export that fails prints one line on stderr, never a header value, and the run keeps its exit code.
+
+A task `description` only documents it: `ls` and `query tasks` show it.
+
+`agentGuidance: true` makes `run` keep a block in the root `AGENTS.md` (created when missing) that points agents at `shinsoku help` and this README. Only the text between `<!-- shinsoku agent guidance: start -->` and `<!-- shinsoku agent guidance: end -->` is rewritten, and only when it differs; a file with a missing or repeated marker is left as it is, with one line on stderr. When `AGENTS.md` is a relative symbolic link to a file in the project, the block goes into that file and the link stays; a link out of the project, or an absolute one, is left as it is, with one line on stderr. A failed write leaves no temporary file. `false`, the default, never touches the file.
+
+A key that would change what a run does is refused rather than ignored. `concurrency` (`"4"`, `4` or `"50%"`) sets how many tasks `run` starts at once; `--concurrency` wins over it, and `--parallel` over both.

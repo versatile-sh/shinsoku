@@ -1,0 +1,44 @@
+---
+title: "Getting started"
+seoTitle: "Install shinsoku and run your first tasks · shinsoku"
+description: "Install shinsoku with one Go command, let init write shinsoku.yml, look at the plan with a dry run, then run your tasks side by side."
+updated: "2026-12-29"
+---
+
+shinsoku is a task runner. It runs what changed, skips what did not, and serves a stored result only after it has agreed with real runs. A task is a shell command. A task with `go:` names the Go packages its result depends on, so a later run can skip it when those packages are unchanged.
+
+## Install
+
+Needs Go 1.27 or later. [mise](https://mise.jdx.dev) is needed only for `init --from mise`. Install from source:
+
+```sh
+go install github.com/versatile-sh/shinsoku/cmd/shinsoku@latest
+```
+
+## First run
+
+```sh
+shinsoku init                 # writes shinsoku.yml
+shinsoku run --dry            # the tasks, in waves, and what the cache would do
+shinsoku run                  # runs them
+shinsoku report               # the latest run
+```
+
+From a mise task:
+
+```sh
+shinsoku init --from mise:check
+```
+
+`init` writes `shinsoku.yml`. `run --dry` prints the tasks in waves and what the cache would do, without running anything. `report` prints the latest run.
+
+## Next
+
+- [Tasks and waves](/docs/tasks): how the tasks are ordered.
+- [The result cache](/docs/cache): when a result is served instead of run.
+- [Coming from another runner](/docs/migrate): keep your `turbo.json`.
+
+## Works well with
+
+- [vtc](https://vtc.versatile.sh) splits one slow test suite into parts that end together, which shinsoku does not do. Give it a task of its own, `run: vtc run --gate test`, as in [Tasks and waves](/docs/tasks#write-a-gate). The tests of shinsoku itself run in CI with vtc.
+- [Mitoshi](https://mitoshi.versatile.sh) shows which jobs and steps of a GitHub Actions run take the time, so you know which one is worth a task with a cache. Its own pipeline skips the checks whose files did not change with shinsoku.

@@ -1,0 +1,136 @@
+---
+title: "JavaScript workspaces"
+seoTitle: "Run npm, pnpm, yarn and bun workspace scripts · shinsoku"
+description: "In a JavaScript workspace every package script is a task. shinsoku orders them by dependency and can prune, generate and check boundaries."
+updated: "2026-12-29"
+---
+
+## Scripts as tasks
+
+In a JS workspace, a `shinsoku.json` task without `command` is a task of every workspace package: `build` runs `npm run build` (or `pnpm`, `yarn`, `bun`) in each package that has a `build` script, as the step `<package>#build`. A package without the script has no step. `dependsOn: ["build"]` waits for the `build` of the same package, `"^build"` for the `build` of every workspace package it depends on, and `"ui#build"` for that one package's. A package without the script waits on nothing itself, but passes on what its own `dependsOn` reaches, so `^build` still orders a chain through it. A task with a `command` may name `ui#build`. Its `inputs` and `outputs` are globs of the package directory. With no `inputs`, the task is cached from the package's default files: everything git tracks there, plus untracked files git does not ignore, so `node_modules`, `dist` and `.env.local` never change the key and a new untracked `src/extra.ts` does. `$TURBO_DEFAULT$` puts that set back into an `inputs` list (`["$TURBO_DEFAULT$", "!**/*.md"]` keeps the default files except markdown). `$TURBO_ROOT$/tsconfig.base.json` reads a file from the repository root; `!$TURBO_ROOT$/` excludes one. Any other `$TURBO_` token, and a glob with `..`, is refused and the error names the fix. `shinsoku run build` runs that task of every package and what it depends on; `shinsoku run web#build` runs one. A task that reads another package without a `^` edge is not rerun when that package changes; the edge also puts the dependency's key into the task's key. The external dependencies are the other half of that key: each package task hashes the lockfile entries its own `dependencies`, `devDependencies`, `optionalDependencies` and required peers reach, including each entry's name, resolved version and integrity, and for pnpm the `patch_hash` recorded on that entry. A dependency used only by one package moves only that package's key; one shared by two moves both; a lockfile entry no package reaches moves none. The lockfile is not hashed as one file for a package task. There is no digest when the project has no lockfile. A lockfile that cannot be parsed, or a binary `bun.lockb` without `bun.lock`, makes the task uncacheable and names the fix (`bun install --save-text-lockfile` for the binary). `.npmrc` is not an input: npm, pnpm, yarn and bun do not put it in this hash. A pnpm patch counts through the hash stored in the lockfile, not through the bytes of `patches/`. An override counts because it changes the lockfile.
+
+A repository whose `package.json` names no workspaces is one package, as is any repository run with `shinsoku run --single-package`, which ignores the workspaces `package.json` names. A task without `command` then runs the root script of its name (`build` runs `npm run build` in the root) and is named `build`, not `<package>#build`. `^build` needs nothing, since the one package has no dependencies, and `web#build` is refused with the fix. A task with no root script has no step, and a configuration whose script tasks match no root script is refused. The package manager comes from `packageManager`, `devEngines` or the lockfile, and is refused with the fix when none is there. `--filter` and `--affected` with `--single-package` exit 2: there are no packages to choose. A task's default inputs are the files of the whole repository, so a lockfile change moves its key.
+
+The workspace is the root `package.json` `workspaces` (or `pnpm-workspace.yaml` for pnpm), with `!` excluding a folder wherever it is listed. The package manager comes from `packageManager` or `devEngines.packageManager`, else from the lockfile. A package depends on another when its `dependencies`, `optionalDependencies` or `devDependencies` name it with a specifier the manager links to the workspace: `workspace:` always; a range the package's version satisfies, `*`, `file:` or `link:` for npm, yarn and bun; only `workspace:` for pnpm unless `linkWorkspacePackages` is on. `peerDependencies` add no edge. Two packages with one name, and packages that depend on each other in a cycle, stop the load.
+
+## Pruning a JS workspace
+
+`shinsoku prune web` writes to `out/` the workspace packages `web` needs: `web` and every workspace package it depends on, directly or not, through `dependencies`, `devDependencies`, `optionalDependencies` or a workspace link. The lockfile is cut down to what the root package and the kept packages resolve. A kept entry is copied unchanged, except that a yarn key drops the descriptors no kept package asks for and `--production` drops the references to the packages it leaves out, so the install resolves the same versions as the original. npm (`package-lock.json` v2 and v3), pnpm (`pnpm-lock.yaml` v6 and v9), yarn 1, yarn 2 and later, and `bun.lock` are pruned. Pruning by name needs no configuration file; `--filter` reads the configuration like `run` does. Arguments that name workspace packages prune the JS workspace; Go package patterns (`./cmd/server`, `./...`) keep the Go prune; mixing the two exits 2.
+
+With `--docker`, the layout is the one `<runner> prune --docker` writes, so a Dockerfile can cache the install layer:
+
+| Path | Holds |
+|---|---|
+| `out/json/` | The root `package.json`, each kept package's `package.json`, `pnpm-workspace.yaml`, `.npmrc`, `.yarnrc.yml`, `bunfig.toml`, `.yarn/plugins`, `.yarn/releases`, `.yarn/patches`, the patch files the kept packages use, and the pruned lockfile: everything the install reads. |
+| `out/full/` | The root `package.json`, the workspace files above, `.gitignore`, `.gitattributes`, the shinsoku or `turbo.json` configuration and the whole directory of each kept package. |
+| `out/<lockfile>` | The pruned lockfile, and `pnpm-workspace.yaml` for pnpm. |
+
+```dockerfile
+COPY out/json/ .
+RUN pnpm install --frozen-lockfile
+COPY out/full/ .
+RUN pnpm --filter web build
+```
+
+- `--production` follows only `dependencies`, `optionalDependencies` and `peerDependencies` between workspace packages, so a package reached only through `devDependencies` is left out. The kept manifests and the lockfile drop their references to it, so a frozen install still passes.
+- `--use-gitignore` (default true) skips the files git ignores inside a kept package; `node_modules` and `.git` are always skipped. Outside a git repository nothing is skipped.
+- `--filter` chooses the packages to prune instead of, or as well as, the names.
+- The root `package.json` and `pnpm-workspace.yaml` keep their globs: a directory left out simply matches nothing.
+- Patches survive the prune. yarn 2 and later keep a `patch:` entry and the entry it patches, including a patch applied through the root `resolutions`. pnpm keeps in `patchedDependencies` only the patches of kept packages, drops the others from the lockfile, the root `package.json` and `pnpm-workspace.yaml`, and copies only the patch files it keeps. The patch file paths come from `patchedDependencies` in `pnpm-workspace.yaml` or the root `package.json`, so a pnpm 11 lockfile, which stores only the patch hash, prunes too.
+- A yarn 1 entry keeps the `<name>@<version>` descriptor a root `resolutions` entry adds to its key, so `yarn install --frozen-lockfile` accepts the pruned lockfile.
+- A missing lockfile, a missing patch file the pruned lockfile names, an unknown package or an `--out-dir` that is not empty exits with the fix. In a root with no `go.mod` or `go.work`, a name no workspace package has exits 2 instead of falling through to the Go prune.
+
+Checked in CI (`.github/workflows/prune.yml`, `go test -tags prunediff ./prune/`): for each package manager the pruned `json/` installs with `npm ci`, `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`, `yarn install --immutable` and `bun install --frozen-lockfile`, the target runs after `full/` is copied over it, and the file tree of `out/` equals the one `<runner> prune web --docker` (the other runner 2.11.14) writes for the same fixture, with and without `--production`. A second test patches `ms` (kept) and `is-number` (left out) with `pnpm patch` and `pnpm patch-commit`, and `ms` with `yarn patch` and `yarn patch-commit -s`; the pruned `json/` installs frozen and `packages/b` loads the patched `ms`. A third test changes what the workspace resolves before it prunes: npm `overrides`, yarn 1 `resolutions`, pnpm `overrides` with a `catalog:` dependency, a workspace package reached only as a `peerDependency` (npm and pnpm, with and without `--production`), and `bun patch` of a kept and a dropped package; each pruned `json/` installs frozen, the target runs, and `packages/b` resolves the pinned or patched `ms`.
+
+## Boundaries
+
+`shinsoku boundaries` reads every `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.mts` and `.cts` file of each workspace package that git tracks or does not ignore (`node_modules` never) and reports, with the file and line:
+
+| `kind` | When |
+|---|---|
+| `outside-package` | A relative, absolute or tsconfig `paths` import resolves outside the package directory. `target` is the file it reaches, and `tasks` names the cached tasks of the package whose inputs do not hash that file, so a change there would not rerun them. |
+| `undeclared-dependency` | A static import, re-export, `require()` or `import()` names a package that the package's `package.json` does not list in `dependencies`, `devDependencies`, `peerDependencies` or `optionalDependencies`. Node builtins (`fs`, `node:fs`), URLs and `#` subpath imports pass; a type-only import passes when `@types/<name>` is declared. |
+| `tag-denied` | A package with a tag has a dependency (or dependent), directly or through others, whose tag or name the tag's `deny` lists. `path` is the shortest chain of workspace edges, importer first. |
+| `tag-not-allowed` | The same, for a package that matches nothing in the tag's `allow`; a package without tags matches nothing. |
+
+A comment holding `@boundaries-ignore` that ends on the line before an import, or before it on its own line, skips that import, even when it follows code, as in the other runner. A tsconfig `paths` import takes the pattern TypeScript takes: an exact one, else the one with the longest prefix before `*`. Tags are the `tags` of a package `turbo.json` (or `turbo.jsonc`). The rules are the `boundaries` key of the configuration file shinsoku reads, the root `shinsoku.json` or `turbo.json`, in the other runner's shape. `shinsoku.yml` cannot declare them, and a `turbo.json` with `boundaries` next to it exits 2 with the fix, instead of lending its rules:
+
+```json
+{
+  "boundaries": {
+    "implicitDependencies": ["virtual-env"],
+    "tags": {
+      "public": {"dependencies": {"deny": ["internal"]}},
+      "internal": {"dependents": {"allow": ["public", "@repo/admin"]}}
+    }
+  }
+}
+```
+
+`allow` and `deny` take tags or package names; `"allow": []` allows nothing. `implicitDependencies` are packages any package may import without declaring them. An unknown key or a value of the wrong shape stops the load, for `run` too. A tsconfig `paths` alias is read from the package's own `tsconfig.json` (`extends` is not followed). `--filter` checks only the packages it selects. Exit 0 when there is no violation, 1 when there is one or more, 2 for a usage or configuration error. `--json` prints `{"schema": 1, "files", "packages", "violations": [...]}`; a field is only ever added under the same schema. The violations agree with `<runner> boundaries` (checked against the other runner 2.11.14 with `mise run turbo-diff`).
+
+## Generators
+
+`shinsoku gen workspace --name <name>` adds an empty package to a JS workspace: a `package.json` with `version` `0.0.0`, `private` and placeholder `dev`, `build`, `test` and `lint` scripts, and a `README.md`, the same files `<runner> gen workspace --empty` writes. `--type app` puts it in the folder of the `apps/*` workspace glob, `--type package` (the default) in that of `packages/*`, else the first `<dir>/*` glob; a scoped name keeps only its last part for the folder. `--destination <dir>` chooses the folder. The root `package.json` and the lockfile are not changed; run the package manager's install to link it.
+
+`shinsoku gen workspace --copy <package> --name <name>` starts the package from an existing workspace package, named or given by its folder, instead of empty: the files git tracks in it (staged additions included; untracked and ignored files, such as `node_modules` and build output, are left behind; a tracked file such as a committed `.env` is copied like any other, so review what the source tracks; a tracked file deleted from the folder is skipped) are copied with their executable bit, and only the `name` of the copy's `package.json` is rewritten, in place, so the rest of the file keeps its order and spacing. Only that top-level `package.json` makes a package; a nested one, such as `src/package.json`, is copied as a plain file. `--destination` and `--type` place it as for an empty package; a destination inside the source package, a name another package has, a folder that already holds files, a source that is not a regular file (a symbolic link) or a package without a tracked `package.json` exit 2. A URL source is refused: shinsoku fetches no code from the network, so clone the repository, add the package to the workspace and copy it by name. `--empty` is the default and cannot be given with `--copy`. `--root <dir>` is `--cwd`.
+
+A custom generator is a folder `generators/<name>/` with a `generator.json`:
+
+```json
+{
+  "description": "A library",
+  "destination": "packages/{{ name | kebab }}",
+  "prompts": [
+    {"name": "name", "message": "library name", "required": true},
+    {"name": "license", "default": "MIT"}
+  ]
+}
+```
+
+`shinsoku gen <name> --name "Data Grid" --license Apache-2.0` renders every other file of the folder under the destination (`--destination` overrides it). Each prompt is a flag, or an answer after `--args`, in the order `generator.json` lists the prompts (`shinsoku gen lib --args "Data Grid" Apache-2.0`); an answer and a flag for the same prompt must agree. An answer that starts with `-` goes after `--` (`--args -- -x`), which ends the flags. A required prompt without a flag or a default exits 2 and names the flag, and nothing prompts on the terminal. `args` and `root` are not prompt names, since `gen` reads them itself. `{{ name }}` stands for the value of the prompt `name`, and `{{ name | kebab }}` for it passed through a filter: `lower`, `upper`, `kebab`, `snake`, `camel` or `pascal`, chained left to right (`{{ name | kebab | upper }}`). Placeholders are expanded in every file and folder name, so `{{ name | pascal }}.tsx` names a file. Only a file ending in `.tmpl` has its content expanded too, and it loses the suffix; other files, such as code that uses `{{`, are copied as they are. A placeholder that names no prompt, an unknown filter or a `{{` without `}}` is an error that lists them. Nothing in a template runs code: a placeholder is a name and filters, nothing else. `shinsoku gen` lists the generators.
+
+Both forms check the whole plan before writing anything:
+
+- A path that renders outside the project, an absolute path or one with `..`, is refused, and writes go through the project root, so a symlink cannot lead out of it. A `generators/` folder or generator folder that is a symbolic link is refused.
+- A file that already exists stops the command with nothing written, unless `--force`. A folder where a file goes, a file where a folder goes, or two files of the plan on one path stop it even with `--force`. `--force` replaces a symbolic link with a regular file and never writes through it, and an overwritten file takes the template's mode. A write that fails halfway removes only the files and folders it created and puts back what it replaced, content, mode and links; a file that appears after the check is never overwritten without `--force`.
+- In a JS workspace, a generated `package.json` must land in a folder the workspace globs cover and carry a name no other package, and no other file of the plan, has. After writing, the workspace is read again and each new package is shown as it joins. Outside a workspace, a `package.json` is written like any other file.
+- `--dry-run` prints the files that would be written and writes nothing; it fails where the real run would.
+
+`shinsoku gen` lists a generator whose `generator.json` does not load with its error, and warns that a `generators/workspace` folder is hidden by the built-in generator.
+
+## Microfrontends
+
+A `microfrontends.json` (or `microfrontends.jsonc`) in one workspace package puts several applications behind one local port. `shinsoku run` starts the proxy when it runs the development task of one of its applications, and stops it when the run ends, Ctrl-C included, after the tasks and their process groups.
+
+```json
+{
+  "applications": {
+    "web": {"development": {"local": 3000}},
+    "docs": {
+      "routing": [{"paths": ["/docs", "/docs/:path*"]}],
+      "development": {"local": 3001}
+    }
+  },
+  "options": {"localProxyPort": 3024}
+}
+```
+
+With a persistent `dev` task, `shinsoku run dev` starts `web#dev` and `docs#dev`, and `http://localhost:3024/docs/intro` reaches `docs` on port 3001 while every other path reaches `web`. `shinsoku microfrontends` prints this table, and `--json` the same as JSON.
+
+| Key | Meaning |
+|---|---|
+| `applications.<name>` | One application, in file order. Its package is the workspace package `<name>`, or `packageName`. |
+| `development.local` | Where it listens: a port, `host:port` or an `http://` URL with a port. Required. |
+| `development.task` | The task that serves it, `dev` by default. The proxy starts when a run includes `<package>#<task>` as a persistent task. |
+| `routing[].paths` | The paths it owns. The one application without `routing` is the default and takes every other path; there must be exactly one. |
+| `options.localProxyPort` | The proxy port, `3024` by default. It listens on `127.0.0.1`. |
+
+- A path pattern is matched segment by segment and case-sensitively against the path as sent, with empty segments and a trailing slash ignored: `/docs` matches `/docs` and `/docs/`, never `/docsx`; `:name` matches one segment; a last `:name*` matches any number and `:name+` at least one. An optional `:name?` or a regular expression is refused at load, as the other runner's proxy refuses it. Dot segments (`/docs/../x`) are resolved before matching, and the path is passed on as sent. The first application, in file order, with a matching pattern takes the request.
+- An application that is not answering, because its task stopped or has not started, gets a 502 that names it and its task. The request never falls through to another application.
+- The development task of each application gets `TURBO_PORT` and `TURBO_MFE_PORT` set to its port and `TURBO_TASK_HAS_MFE_PROXY=true`, as under the other runner, so a server can listen on the port the file names.
+- A taken proxy port stops the run before any task starts and names the fix. So does an application on the proxy's own port, two applications on one address, or one key given twice. A request that comes back to the proxy carrying its `X-Shinsoku-Mfe-Hop` header gets a 508 instead of looping.
+- The other runner's proxy also refuses an application port outside 3000 to 9999; shinsoku accepts any port, and any host: the file is trusted like the `package.json` scripts, and it may name a host off this machine.
+- `$schema`, `version`, `options.disableOverrides`, `development.fallback`, `routing[].group`, `routing[].flag`, `assetPrefix` and `projectId` are read and ignored, with one line each on stderr from `run` and `shinsoku microfrontends`; any other key is refused. Because `assetPrefix` is ignored, a child application's assets under that prefix reach the default application unless a `paths` entry routes them. Two configuration files in one workspace are refused.
+- A file that is refused stops only a run that includes the development task of an application it names (or of the package that holds it). Any other run, such as `run storybook` or `run dev --filter <other>`, prints one `microfrontends ignored` line on stderr and runs without the proxy.
+- The request keeps its `Host` and gains the `X-Forwarded-*` headers.

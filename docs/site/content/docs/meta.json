@@ -1,0 +1,18 @@
+{
+  "pages": [
+    "index",
+    "tasks",
+    "cache",
+    "explain",
+    "filter",
+    "workspaces",
+    "migrate",
+    "watch",
+    "query",
+    "commands",
+    "configuration",
+    "remote-cache",
+    "how-it-works",
+    "limits"
+  ]
+}
