@@ -56,10 +56,14 @@ shinsoku is new. The race-enabled tests of this repository pass on Linux and mac
   <img src="docs/assets/section-how-it-works-light.svg" alt="How it works" width="100%">
 </picture>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/diagram-architecture-dark.svg">
-  <img src="docs/assets/diagram-architecture-light.svg" alt="shinsoku architecture. The configuration file gives the tasks and the task graph orders them in waves; the selection narrows them with the filter and the affected packages from the git changed files. The fingerprint reads the files a task depends on, from the Go module and the JavaScript workspace with the digest of its lockfile closure, into a key. The scheduler hands each task to the cache decision, which looks the key up in the artifact cache, backed by an optional remote cache, and serves a hit only after enough agreeing runs, putting the stored outputs back. On a miss the executor runs the command through the shell. The run record keeps the report and one log per task, and reports render text, JSON, the terminal view and OTLP. Watch reruns the tasks a change reaches, and an opt-in daemon replays an unchanged run from its record." width="100%">
-</picture>
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/assets/diagram-system-phone-dark.svg">
+    <source media="(max-width: 600px)" srcset="docs/assets/diagram-system-phone-light.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/diagram-system-dark.svg">
+    <img src="docs/assets/diagram-system-light.svg" alt="How shinsoku works. The configuration file gives the tasks. Filters and git changes narrow them, and the scheduler runs them in parallel in waves ordered by needs. When the gate has a cache, each task with inputs or Go packages gets a key from the content of those files. A stored hit is checked against real runs until it has agreed enough times, then it is served: the command does not run and its stored outputs are put back. Otherwise the command runs in the shell and a passing result is stored, locally or in a remote cache. Every run is recorded under .shinsoku/runs and reported as text, JSON, a terminal view or OTLP." width="100%">
+  </picture>
+</p>
 
 1. **Configuration.** Unknown keys, duplicate ids, unknown `needs` and cycles stop the load, with the file and the fix.
 2. **Waves.** Tasks run in parallel, in waves ordered by `needs`. A task whose need failed is skipped. `--fail-fast` stops scheduling further tasks. A `go vet` or `go test` task starts only after a `go build` or `go install` task of the same directory that is ready or running has ended, whatever its result, so the packages compile once in the shared Go build cache instead of once per process.
