@@ -76,10 +76,11 @@ export default function Page({ loaderData }: Route.ComponentProps) {
   const { path, slug, lang } = loaderData;
   const pageTree = useMemo(() => source.getPageTree(lang), [lang]);
   usePreloadPages(lang);
+  const options = docsOptions(lang);
 
   return (
     <>
-      <DocsLayout {...docsOptions(lang)} slots={{ header: DocsHeader }} tabs={false} tree={pageTree}>
+      <DocsLayout {...options} slots={{ ...options.slots, header: DocsHeader }} tabs={false} tree={pageTree}>
         <Content path={path} slug={slug} />
       </DocsLayout>
       <SiteFooter lang={lang} />
