@@ -13,7 +13,7 @@
     "SAME or DIFF proof",
     "Go only"
   ],
-  "heroLabel": "shinsoku: Run a Go check in parallel and prove it is the same check. A Go-only task runner, in the role Turborepo plays for JavaScript.",
+  "heroLabel": "shinsoku: Run what changed. Skip what did not. A task runner with a result cache.",
   "sections": [
     [
       "what-it-is",
@@ -137,5 +137,16 @@
     ]
   ],
   "diagrams": [],
-  "diagramsWhy": "The architecture diagram is a blueprint of components and data flow, built from architecture.json by build-architecture.mjs (kind: map, shipped as diagram-architecture-dark.svg and diagram-architecture-light.svg)."
+  "diagramsWhy": "The architecture diagram is a blueprint of components and data flow, built from architecture.json by build-architecture.mjs (kind: map, shipped as diagram-architecture-dark.svg and diagram-architecture-light.svg).",
+  "clay": {
+    "accent": "lime",
+    "scene": "scene-shinsoku",
+    "lines": [
+      "Run what",
+      "changed."
+    ],
+    "last": "Skip what did not.",
+    "say": "A task runner with a result cache."
+  },
+  "look": "clay.mjs"
 }

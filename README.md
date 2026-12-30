@@ -1,7 +1,9 @@
 <p align="center">
   <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/assets/banner-hero-phone-dark.svg">
+    <source media="(max-width: 600px)" srcset="docs/assets/banner-hero-phone-light.svg">
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-hero-dark.svg">
-    <img src="docs/assets/banner-hero-light.svg" alt="shinsoku: a task runner with a result cache." width="100%">
+    <img src="docs/assets/banner-hero-light.svg" alt="shinsoku: Run what changed. Skip what did not. A task runner with a result cache." width="100%">
   </picture>
 </p>
 
