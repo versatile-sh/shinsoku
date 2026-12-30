@@ -1,0 +1,529 @@
+.hero {
+  display: grid;
+  justify-items: center;
+  gap: var(--gap-2);
+  padding-top: clamp(0.5rem, 1.5vh, 2rem);
+  text-align: center;
+}
+.hero > h1 {
+  font-size: clamp(2.25rem, min(1.1rem + 4.6vw, 8vh), 5rem);
+}
+.hero > .k-lead {
+  max-width: none;
+}
+.hero-act {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--gap-4);
+  max-width: 100%;
+  margin-block: var(--gap-2) var(--gap-5);
+}
+
+.graph {
+  --ball: 2.375rem;
+  --groove: 2.625rem;
+  --root: 9.5rem;
+  --high: clamp(3.75rem, 7.2vh, 4.5rem);
+  --between: 0.75rem;
+  --big: 1.75;
+  --shut: inset(-10% 110% -10% -10% round 0 1.25rem 1.25rem 0);
+  --bare: inset(-10% -10% -10% -10% round 0 1.25rem 1.25rem 0);
+  width: 100%;
+  padding: clamp(1.25rem, 2.4vw, 2rem) clamp(0.75rem, 2.8vw, 2.5rem) clamp(1.25rem, 2.8vw, 2.5rem);
+  text-align: start;
+}
+.graph-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-3) var(--gap-4);
+  margin-bottom: var(--gap-5);
+}
+.graph-clay.k-clay {
+  margin: -3.25rem 0 -0.625rem;
+}
+.graph-head > p {
+  flex: 1 1 12rem;
+  margin: 0;
+  color: var(--fg);
+  font: 400 var(--size-lead) / 1.3 var(--face-title);
+}
+.graph-files .k-segment {
+  font-family: var(--face-code);
+  font-size: var(--size-meta);
+}
+
+.graph-board {
+  position: relative;
+  display: grid;
+  grid-template: repeat(4, var(--high)) / var(--root) repeat(3, minmax(0, 1fr) minmax(0, 3fr));
+  row-gap: var(--between);
+  container-type: inline-size;
+}
+.graph-tasks {
+  display: contents;
+  list-style: none;
+}
+.graph-groove {
+  grid-area: var(--lane) / calc(var(--wave) * 2 + 2) / span var(--lanes);
+  align-self: center;
+  margin-inline: -1.25rem;
+}
+.graph-root {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-area: 1 / 1 / -1;
+  grid-template: minmax(0, 1fr) auto minmax(0, 1fr) / minmax(0, 1fr);
+  justify-items: center;
+  gap: var(--gap-4);
+  font: 500 var(--size-small) / 1.4 var(--face-code);
+}
+.graph-root > code {
+  align-self: end;
+}
+.graph-cup {
+  width: calc(var(--ball) * var(--big) + 1rem);
+  aspect-ratio: 1;
+  border-radius: var(--round-bead);
+  background: var(--dip);
+  box-shadow: var(--down);
+}
+.graph-file {
+  justify-items: center;
+  color: var(--fg-soft);
+  font: 400 var(--size-meta) / 1.4 var(--face-code);
+}
+.graph-task {
+  position: relative;
+  z-index: 1;
+  grid-area: var(--lane) / calc(var(--wave) * 2 + 3) / span var(--lanes);
+}
+.graph-words {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
+  gap: 0 var(--gap-2);
+  height: 100%;
+  padding: calc(var(--high) / 2 - 1.1875rem) var(--gap-4) 0;
+}
+.graph-words > code {
+  font-weight: 500;
+  font-size: var(--size-small);
+  line-height: 1.4;
+}
+.graph-words > small {
+  font: 400 var(--size-meta) / 1.5 var(--face-text);
+}
+.graph-why {
+  grid-column: 1 / -1;
+  min-height: 1lh;
+  font: 400 var(--size-meta) / 1.35 var(--face-code);
+}
+.graph-face {
+  position: absolute;
+  inset: -1px;
+  padding: calc(var(--high) / 2 - 1.125rem) calc(var(--gap-4) + 1px) 0;
+  box-shadow:
+    inset 0 1px 1px var(--shine),
+    inset 2px 3px 5px -2px var(--glow),
+    inset -2px -5px 6px -3px var(--haze),
+    inset 0 -1.5px 1.5px var(--dusk);
+  clip-path: var(--shut);
+}
+.graph-face[data-now] {
+  z-index: 1;
+  clip-path: var(--bare);
+}
+
+.graph-sum {
+  grid-area: 3 / 7 / span 2;
+  align-self: center;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--gap-4);
+  margin: 0;
+  padding-left: var(--gap-4);
+}
+.graph-sum > span {
+  display: grid;
+  justify-items: start;
+  gap: var(--gap-2);
+}
+.graph-sum .k-count {
+  color: var(--fg);
+  font: 300 clamp(2.75rem, 5vw, 4.5rem) / 1 var(--face-title);
+  letter-spacing: -0.045em;
+}
+.graph-sum small {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  color: var(--fg);
+  font: 400 var(--size-small) / 1.3 var(--face-text);
+}
+.graph-sum small::before {
+  content: '';
+  flex: none;
+  width: 0.875rem;
+  aspect-ratio: 1;
+  border-radius: 32% 30% 33% 10%;
+  background: var(--block);
+  box-shadow: 0 1px 2px var(--cast);
+}
+.graph-sum [data-tone='pigment']::before {
+  background: var(--pigment);
+}
+.graph-note {
+  margin: var(--gap-3) auto 0;
+  color: var(--muted);
+  font-size: var(--size-meta);
+  text-wrap: balance;
+}
+
+.graph-balls {
+  --pitch: calc((100cqw - var(--root)) / 3);
+  --lane-step: calc(var(--high) + var(--between));
+  --nudge: 0.4375rem 0;
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+.graph-balls[data-gone] {
+  opacity: 0;
+}
+.graph-balls > * {
+  top: 50%;
+  left: calc(var(--root) / 2);
+}
+.graph-way {
+  --far: var(--pitch);
+  --far-x: var(--far);
+  --far-y: 0rem;
+  --aside-x: 0rem;
+  --aside-y: calc(var(--aside) * var(--lane-step));
+  display: none;
+}
+.graph-balls > .graph-way {
+  --far: calc(var(--root) / 2 + var(--pitch) / 4 - var(--ball) / 2);
+}
+.graph-last {
+  --far: calc(var(--pitch) * 0.75 + var(--ball) / 2 - 1.5rem);
+  --aside: 0;
+}
+.graph-way,
+.graph-push,
+.graph-ball {
+  position: absolute;
+}
+.graph-ball {
+  width: 1em;
+  height: 1em;
+  margin: -0.5em;
+  border-radius: var(--round-bead);
+  background: var(--pigment);
+  font-size: var(--ball);
+}
+.graph-next {
+  font-size: calc(var(--ball) * var(--big));
+}
+.graph-ball > i,
+.graph-ball::before,
+.graph-ball::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.graph-ball::before {
+  box-shadow:
+    0 0.03em 0.03em var(--cast),
+    0 0.12em 0.14em -0.03em var(--cast),
+    0 0.3em 0.3em -0.18em var(--cast);
+}
+.graph-ball > i {
+  background:
+    radial-gradient(24% 18% at 71% 27%, var(--pigment-haze) 40%, transparent),
+    radial-gradient(13% 17% at 24% 62%, var(--pigment-dusk), transparent),
+    radial-gradient(22% 12% at 62% 80%, var(--pigment-shine), transparent),
+    url('../kit/matter/skin.webp') center / 6em;
+  background-blend-mode: normal, normal, normal, soft-light;
+}
+.graph-ball::after {
+  background: radial-gradient(circle at 33% 24%, rgb(255 255 255 / 0.62), rgb(255 255 255 / 0) 40%);
+  box-shadow:
+    inset 0.03em 0.04em 0.05em var(--pigment-shine),
+    inset -0.07em -0.13em 0.18em -0.04em var(--pigment-dusk),
+    inset 0 -0.035em 0.04em var(--pigment-dusk);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .graph-face {
+    transition: clip-path 0s linear calc(var(--at) + var(--over) * 1.2);
+  }
+  .graph-task[data-state='ran'] > .graph-face {
+    transition-delay: calc(var(--at) + var(--beat) * var(--beats));
+  }
+  .graph-face[data-now] {
+    transition: clip-path calc(var(--over) * 1.2) linear var(--at);
+  }
+  .graph-task[data-state='ran'] > .graph-face[data-now] {
+    transition: clip-path calc(var(--beat) * var(--beats)) var(--kneads) var(--at);
+  }
+  @starting-style {
+    .graph-face[data-now] {
+      clip-path: var(--shut);
+    }
+    .graph-sum .k-digit::before {
+      translate: 0 0;
+    }
+  }
+  .graph-face .k-swap > * {
+    transition-delay: calc(var(--at) + 0.1s), calc(var(--at) + 0.1s), var(--at);
+  }
+  .graph-face .k-swap > [inert] {
+    transition-delay: var(--at), calc(var(--at) + 0.12s), calc(var(--at) + 0.12s);
+  }
+  .graph-board {
+    --knock: graph-press;
+  }
+  .graph-board[data-turn] {
+    --knock: graph-press-again;
+  }
+  .graph-task {
+    --squash: 1.006 0.95;
+    animation: var(--knock) 0.44s var(--spring) var(--at);
+  }
+  .graph-task[data-state='ran'] {
+    --squash: 0.972 1.035;
+    --kneads: linear(0, 0.3 11%, 0.33 33%, 0.63 44%, 0.66 66%, 0.97 77%, 1);
+    transform-origin: 100% 50%;
+    animation-duration: var(--beat);
+    animation-iteration-count: var(--beats);
+  }
+  .graph-way {
+    display: block;
+    animation:
+      graph-roll var(--leg) linear var(--from) both,
+      graph-drift var(--over) cubic-bezier(0.5, 0, 0.5, 1) var(--from) both;
+  }
+  .graph-balls > .graph-way {
+    animation-duration: var(--leave), calc(var(--leave) * 0.68);
+    animation-timing-function: cubic-bezier(0.4, 0, 0.7, 0.54), cubic-bezier(0.5, 0, 0.6, 1);
+  }
+  .graph-last {
+    animation-duration: var(--over);
+  }
+  .graph-push {
+    animation: graph-push var(--beat) var(--spring) var(--at) var(--beats);
+  }
+  .graph-way .graph-ball {
+    animation:
+      graph-leave var(--leave) ease-in-out var(--start) backwards,
+      graph-sink 0.16s ease-in var(--end) forwards;
+  }
+  .graph-way .graph-ball::before {
+    animation: graph-shade 0.12s linear var(--parts, -9s) backwards;
+  }
+  .graph-ball > i {
+    animation: graph-turn var(--leg) linear both;
+    animation-name: graph-turn, graph-turn, graph-turn, graph-turn;
+    animation-duration: var(--leave), var(--leg), var(--leg), var(--over);
+    animation-delay: var(--turn-1, -9s), var(--turn-2, -9s), var(--turn-3, -9s), var(--turn-4, -9s);
+    animation-composition: add;
+  }
+  .graph-next {
+    animation: graph-rise 0.5s var(--spring) calc(var(--end) + 0.12s) backwards;
+  }
+}
+@keyframes graph-press {
+  30% {
+    scale: var(--squash);
+  }
+}
+@keyframes graph-press-again {
+  30% {
+    scale: var(--squash);
+  }
+}
+@keyframes graph-push {
+  30% {
+    translate: var(--nudge);
+  }
+}
+@keyframes graph-roll {
+  from {
+    translate: 0;
+  }
+  to {
+    translate: var(--far-x) var(--far-y);
+  }
+}
+@keyframes graph-drift {
+  from {
+    transform: translate(0, 0);
+  }
+  to {
+    transform: translate(var(--aside-x), var(--aside-y));
+  }
+}
+@keyframes graph-leave {
+  from {
+    scale: var(--big);
+  }
+  26% {
+    scale: calc(var(--big) * 1.08) calc(var(--big) * 0.84);
+  }
+}
+@keyframes graph-shade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes graph-sink {
+  to {
+    scale: 1.3 0.25;
+    opacity: 0;
+  }
+}
+@keyframes graph-rise {
+  from {
+    scale: 1.2 0.2;
+    opacity: 0;
+  }
+}
+@keyframes graph-turn {
+  from {
+    rotate: 0deg;
+  }
+  to {
+    rotate: 540deg;
+  }
+}
+
+@media (width < 76rem) {
+  .graph {
+    --root: 4.5rem;
+    --high: 5rem;
+    --shut: inset(-10% -10% 110% -10% round 0 0 1.25rem 1.25rem);
+    --bare: inset(-10% -10% -10% -10% round 0 0 1.25rem 1.25rem);
+  }
+  .graph-board {
+    grid-template: var(--root) repeat(3, calc(var(--high) / 3) var(--high)) / repeat(4, minmax(0, 1fr));
+    gap: 0 var(--between);
+  }
+  .graph-groove {
+    grid-area: calc(var(--wave) * 2 + 2) / var(--lane) / auto / span var(--lanes);
+    align-self: stretch;
+    justify-self: center;
+    width: var(--groove);
+    height: auto;
+    margin: -1.25rem 0;
+  }
+  .graph-root {
+    grid-area: 1 / 1 / auto / -1;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+  }
+  .graph-root > code {
+    align-self: auto;
+  }
+  .graph-cup {
+    width: calc(var(--ball) * var(--big) - 0.25rem);
+  }
+  .graph-words {
+    padding-top: 0.875rem;
+  }
+  .graph-face {
+    padding-top: calc(0.875rem + 1px);
+  }
+  .graph-task {
+    grid-area: calc(var(--wave) * 2 + 3) / var(--lane) / auto / span var(--lanes);
+  }
+  .graph-sum {
+    grid-area: 7 / 3 / auto / span 2;
+  }
+  .graph-balls {
+    --pitch: calc(var(--high) * 4 / 3);
+    --lane-step: calc((100cqw + var(--between)) / 4);
+    --nudge: 0 0.25rem;
+  }
+  .graph-balls > * {
+    top: calc(var(--root) / 2);
+    left: 50%;
+  }
+  .graph-way {
+    --far-x: 0rem;
+    --far-y: var(--far);
+    --aside-x: calc(var(--aside) * var(--lane-step));
+    --aside-y: 0rem;
+  }
+  .graph-task[data-state='ran'] {
+    --squash: 1.02 0.94;
+    transform-origin: 50% 100%;
+  }
+}
+@media (width < 56rem) {
+  .graph {
+    --high: 4.5rem;
+  }
+  .graph-words {
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--gap-3) var(--gap-3) 0;
+  }
+  .graph-face {
+    padding: calc(var(--gap-3) + 1px) calc(var(--gap-3) + 1px) 0;
+  }
+  .graph-why {
+    display: none;
+  }
+}
+@media (width < 40rem) {
+  .graph {
+    --ball: 1.75rem;
+    --groove: 2rem;
+    --root: 3.75rem;
+    --between: 0.375rem;
+  }
+  .graph-clay.k-clay {
+    width: 3.75rem;
+    margin-block: -2.5rem -0.25rem;
+  }
+  .graph-files {
+    flex: 1 1 100%;
+  }
+  .graph-files .k-segment {
+    padding-inline: var(--gap-1);
+  }
+  .graph-folder {
+    display: none;
+  }
+  .graph-words {
+    padding: var(--gap-2) 0.375rem 0 var(--gap-2);
+  }
+  .graph-face {
+    padding: calc(var(--gap-2) + 1px) calc(0.375rem + 1px) 0 calc(var(--gap-2) + 1px);
+  }
+  .graph-words > code {
+    font-size: var(--size-meta);
+  }
+  .graph-sum {
+    grid-template-columns: auto auto;
+    justify-content: space-around;
+    gap: var(--gap-1);
+    padding: 0;
+  }
+  .graph-sum small {
+    gap: var(--gap-1);
+    font-size: var(--size-meta);
+    white-space: nowrap;
+  }
+  .graph-sum small::before {
+    width: 0.625rem;
+  }
+}

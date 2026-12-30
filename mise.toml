@@ -1,4 +1,6 @@
 [tools]
+bun = "1.4.4"
+node = "24"
 go = "1.27.3"
 golangci-lint = "2.15.0"
 "go:github.com/versatile-sh/go-lint/cmd/vlint" = "0.3.1"
@@ -52,12 +54,18 @@ semgrep scan --metrics=off --disable-version-check --error --severity WARNING --
 description = "Tests of tools/pr-body-check.sh, the script behind the contributor-gate check"
 run = "tools/pr-body-check.test.sh"
 
+[tasks.site]
+description = "The site in docs/site: frozen install, types, tests and build"
+dir = "docs/site"
+run = ["bun install --frozen-lockfile", "bun run typecheck", "bun run test", "bun run build"]
+
 [tasks.check]
-description = "Everything: lint, cross-OS build and vet, tests, Semgrep"
+description = "Everything: lint, cross-OS build and vet, tests, the site, Semgrep"
 run = [
   { task = "lint" },
   { task = "cross" },
   { task = "test" },
   { task = "pr-body:test" },
+  { task = "site" },
   { task = "semgrep" },
 ]

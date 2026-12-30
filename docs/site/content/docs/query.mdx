@@ -1,0 +1,62 @@
+---
+title: "Query"
+seoTitle: "Ask what a change affects, as JSON · shinsoku"
+description: "shinsoku query answers three questions without running anything: which packages there are, which tasks, and what a change affects and why."
+updated: "2026-12-29"
+---
+
+`shinsoku query` answers three questions without running anything. It prints a table, or with `--json` a document whose shape only grows: a field is added under the same `schema`, never renamed or removed.
+
+| Command | Answers |
+|---|---|
+| `query packages [--filter s] [--affected]` | The workspace packages: name, path, every package each depends on (directly or not), and every package that depends on it. |
+| `query tasks [task...] [--filter s] [--affected]` | The tasks: id, package, needs, command, the inputs a change is matched against (root-relative globs), outputs, whether it is cached, whether it is persistent, and its `tags` (when it has any). A task selector (`--filter=tag:check`, `web#build`) chooses the tasks. |
+| `query affected [--tasks [task...]] [--exit-code]` | The affected packages, or with `--tasks` their tasks, each with every reason. |
+
+`affected` uses the base and head of [`--affected`](/docs/filter#affected-packages); `--base <ref>` and `--head <ref>` override them. `--exit-code` exits 1 when anything is affected and 0 when nothing is, so a CI step can skip work; a usage or configuration error exits 2. A package's `reasons` list every cause, in this order and with no truncation:
+
+| `kind` | Fields | Means |
+|---|---|---|
+| `global` | `file` | A global file changed (`globalDependencies`, the default `always` list, a root configuration file, the root `package.json`); every package lists each one. |
+| `file` | `file` | A file of the package changed. A rename lists both paths. |
+| `lockfile` | `file`, `detail` | The lockfile (`file`, the first lockfile among the changed files, the one `detail` names) changed and the package's external dependency closure differs, or the closures could not be compared. |
+| `dependency` | `package`, `path` | A package it depends on changed; `path` is the shortest chain of workspace edges from this package to that one (`["web", "a", "b"]`). |
+| `shallow` | `detail` | A shallow clone lacks the history, so every package counts. |
+
+```json
+{
+  "schema": 1,
+  "query": "affected",
+  "base": "main",
+  "affected": true,
+  "packages": [
+    {"name": "web", "path": "apps/web", "dependencies": ["a", "b"], "dependents": [],
+     "reasons": [{"kind": "dependency", "package": "b", "path": ["web", "a", "b"]}]}
+  ],
+  "notes": []
+}
+```
+
+Here `web` depends on `a`, which depends on `b`, so its `dependencies` (every package it depends on, directly or not) are `a` and `b`. `head` is present only when one is set; `affected` only for `query affected` and `--affected`; `packages` (for `query packages` and `query affected`) or `tasks` (for `query tasks` and `query affected --tasks`) is always present and always an array, `[]` when nothing matches. A task carries the reasons of its package. The affected set and the reason of each package agree with `<runner> query affected` (checked against the other runner 2.11.14 with `mise run turbo-diff`); where the other runner gives one reason, shinsoku lists every one.
+
+## GraphQL
+
+`shinsoku query '<query>'`, or a `.gql` or `.graphql` file, runs a GraphQL query over the packages, tasks, affected packages and tasks, and the global environment, and prints `{"data": ...}`. `shinsoku query --schema` prints the schema in SDL. `--variables` takes a JSON object, or a file that holds one; `--gate` and `--cwd` apply as above, and the flags of `query packages|tasks|affected` are refused with a query.
+
+```sh
+shinsoku query 'query { packages { items { name path } } }'
+shinsoku query '{ affectedPackages(base: "origin/main") { items { name reason { __typename ... on FileChanged { filePath } } } } }'
+shinsoku query 'query($tasks: [String!]) { affectedTasks(tasks: $tasks) { items { fullName } withDependencies { length items { fullName } } } globalEnvironment { env passThroughEnv } }' --variables '{"tasks": ["build"]}'
+```
+
+| Root field | Returns |
+|---|---|
+| `packages` | Every workspace package. |
+| `package(name)` | One package, or `null`. |
+| `affectedPackages(base, head)` | The affected packages, each with its first `reason`. |
+| `affectedTasks(base, head, tasks)` | The tasks of the affected packages, or only the tasks named. |
+| `globalEnvironment` | `env` (the `globalEnv` names and the names of the values every task gets) and `passThroughEnv` of the root `shinsoku.json` or `turbo.json`; empty for `shinsoku.yml`. |
+
+A collection has `items`, `length` and `count`, and a task collection `withDependencies` (its tasks and every task they need). A package has `name`, `path`, `tasks`, `directDependencies`, `allDependencies`, `directDependents`, `allDependents` and `reason`; a task has `name`, `fullName`, `package`, `script`, `command`, `directDependencies`, `allDependencies`, `withDependencies`, `environment`, `tags`, `inputs`, `outputs`, `cache`, `persistent` and `reason`. A `reason` is one of `FileChanged { filePath }`, `GlobalDepsChanged { filePath }`, `LockfileChanged { detail }`, `DependencyChanged { dependencyName path }` and `ScmError { message }`; select `__typename` and the fields with `... on Type { }`.
+
+The subset is one `query` operation with an optional name and variables (with defaults), fields, aliases, arguments, inline fragments and `__typename`. Named fragments, directives, block strings, mutations and subscriptions are refused, as are an unknown field or argument, a missing required argument, an undeclared variable and a value in `--variables` the query does not declare. A query is at most 256 KiB, nests at most 64 levels (selections, list and object values, and types), and holds at most 2000 fields and 100 aliases. Each refusal prints `{"data": null, "errors": [{"message", "locations": [{"line", "column"}]}]}` and exits 2. The other runner's `packages(filter)`, `taskFilter`, package `tags`, `hash` and `logFile` are not implemented. `shinsoku query --playground [--addr host:port]` serves a small page to run queries in a browser, until Ctrl-C; it is served only on request, never by `shinsoku query` alone (which exits 2 with the usage). It listens on a loopback address only (default `127.0.0.1` on a free port, printed): a name in `--addr` must resolve to loopback addresses only, and the address it bound is checked again. It answers only requests whose `Host` is a loopback name with the port it listens on, so another site cannot reach it through DNS rebinding, takes queries only as `application/json` `POST /graphql` (a cross-site form cannot send one), and sends the page with a content security policy; a body is at most 1 MiB, and a request must arrive within 30 seconds. Each query reads the workspace again, so edits show without a restart.

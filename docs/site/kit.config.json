@@ -1,0 +1,32 @@
+{
+  "to": "app/kit",
+  "bundler": "vite",
+  "docs": true,
+  "clay": [
+    "stopwatch",
+    "unplugged",
+    "ball-tiny",
+    "platypus-tiny",
+    "camera-tiny",
+    "binoculars-tiny",
+    "toolbox",
+    "flag",
+    "padlock-tiny",
+    "magnifier",
+    "signpost",
+    "funnel",
+    "plug",
+    "cone",
+    "gears",
+    "clipboard",
+    "pegboard",
+    "hourglass",
+    "padlock",
+    "key",
+    "stamp"
+  ],
+  "icons": [
+    "magnifying-glass",
+    "arrow-up-right"
+  ]
+}

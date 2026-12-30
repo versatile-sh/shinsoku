@@ -1,0 +1,46 @@
+---
+title: "Tasks and waves"
+seoTitle: "Write tasks and run them in parallel · shinsoku"
+description: "A task is a shell command. Tasks run side by side in waves: each one starts when the tasks it needs have passed, and a lock keeps two apart."
+updated: "2026-12-29"
+---
+
+Tasks run together when their `needs` allow it. Two tasks that share a `lock` never run together. Each task gets its own empty `TMPDIR`. A task can run in a git worktree of `HEAD` (`isolate: worktree`). Every run is kept under `.shinsoku/runs/` with the status, wall time, CPU time, peak memory and log of each task.
+
+## Write a gate
+
+`shinsoku.yml` and `shinsoku.json` are the same configuration. One project has one of them. Unknown keys are an error.
+
+```yaml
+version: 1
+gates:
+  check:
+    cache: {agreements: 1}
+    steps:
+      - id: build
+        run: go build ./...
+        go: {packages: [./...]}
+      - id: test
+        run: go test -count=1 ./...
+        needs: [build]
+        go:
+          packages: [./...]
+          flags: "-count=1"
+      - id: upstream
+        run: vtc run --gate test
+        cache: false
+```
+
+`go.packages` is a list of `go list` patterns. An empty `go: {}` still marks the task as a Go task and lists `./...`. `go.flags` is one string of build flags passed to `go list` (`-tags`, `-mod`). `cache: false` on a task means that task is never cached. The task `upstream` gives its tests to [vtc](https://vtc.versatile.sh), a separate program that splits a test suite into parts and keeps records of its own.
+
+`inputs` are globs of files the task reads, relative to the project. `outputs` are globs of files it writes; `outputs: []` says it writes none. `dir`, `env`, `timeout`, `locks` and `isolate: worktree` are per task. A gate may set `env`, `always` (globs that reach every task), `tools` (commands whose output is part of every key) and `cache`.
+
+The tree hash that keys the cache leaves out the `.vtc/` and `.shinsoku/` folders, so the records of a run never change a key.
+
+## Waves
+
+Tasks run in parallel, in waves ordered by `needs`. A task whose need failed is skipped. `--fail-fast` stops scheduling further tasks. A `go vet` or `go test` task starts only after a `go build` or `go install` task of the same directory that is ready or running has ended, whatever its result, so the packages compile once in the shared Go build cache instead of once per process.
+
+## Long-running tasks
+
+Long-running tasks take four keys, in `shinsoku.json` and `shinsoku.yml`. `persistent: true` marks a dev server: it runs until Ctrl-C, is never cached, and a task that needs it is refused at load; the run needs `--concurrency` of at least the number of persistent tasks it selects. `with: ["api"]` starts those tasks in the same pass as this one, so `shinsoku run web` brings up `api` too, and Ctrl-C stops them all with their process groups. `interactive: true` (persistent tasks only; off by default, as in the other runner's resolved task definition) means that in the stream view the first interactive task that starts gets the terminal's input as its foreground, the others get none. In the TUI view each interactive task reads a pipe: select it and press `i`, and every key you type goes to it (Ctrl-C included) until Ctrl-Z gives the keys back to the view; the input closes when the task ends. `interruptible: true` lets `shinsoku watch` cancel and restart a persistent task when a file it reaches changes; without it, watch leaves the running persistent task alone and prints a note. `interactive` and `interruptible` without `persistent` are refused.

@@ -1,0 +1,19 @@
+---
+title: "How it works"
+seoTitle: "How shinsoku decides to run or skip a task · shinsoku"
+description: "shinsoku reads the configuration, orders the tasks in waves, gives each one a key from what it reads, and then runs it or serves its result."
+updated: "2026-12-29"
+---
+
+1. **Configuration.** Unknown keys, duplicate ids, unknown `needs` and cycles stop the load, with the file and the fix.
+2. **Waves.** Tasks run in parallel, in waves ordered by `needs`. A task whose need failed is skipped. `--fail-fast` stops scheduling further tasks. A `go vet` or `go test` task starts only after a `go build` or `go install` task of the same directory that is ready or running has ended, whatever its result, so the packages compile once in the shared Go build cache instead of once per process.
+3. **Cache.** When the gate has `cache:`, a task with `inputs:` or `go:` gets a key. A hit is checked against a real run until it has agreed enough times, then it is served and the command does not run.
+4. **Records.** Every run writes `.shinsoku/runs/<run>/report.json` and one log per task.
+
+## The key of a task
+
+A task can be cached when it has `inputs:` or `go:`, and a workspace task with neither still is, from the package's default files. Its outputs are declared when another task needs them, and every task it needs has a key. The key covers the command, the definition, the inputs, the Go files of the package closure (build files, test files, `testdata`, and `go.mod` / `go.sum`), the tools, the keys of the tasks it needs, and, for a workspace package, the digest of its external dependency closure. That digest mixes in the package manager and the lockfile format version. It is left out of the key when it is empty, so a Go task and any task that is not a workspace package keep the key they had.
+
+## The names of things
+
+Every run is kept under `.shinsoku/runs/` with the status, wall time, CPU time, peak memory and log of each task. The ledger of the cache is `.shinsoku/cache/ledger.jsonl`. The components that `explain` compares are kept in `.shinsoku/cache/components/`.

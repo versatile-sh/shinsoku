@@ -1,0 +1,27 @@
+---
+title: "Why a task ran"
+seoTitle: "Why did this task run? · shinsoku"
+description: "shinsoku explain names the input that changed since the stored result: a file, a variable or a task it needs. Every run is kept on disk."
+updated: "2026-12-29"
+---
+
+## Ask why a task missed
+
+`shinsoku explain <task...>` recomputes the key of each task and compares its components with those stored beside the latest entry of that task. It runs nothing and writes no entry; it takes the key-changing flags of `run` (`--gate`, `--cache`, `--cache-dir`, `--env-mode`, `--api`, `--token`, `--team`, `--signature`, `--cwd`).
+
+```
+test  miss: changed since the entry of run 20261209-101500 (2026-12-09T10:15:02Z):
+  need build changed
+  src/a.go changed
+  variable FOO changed
+```
+
+A line names a file (`changed`, `added`, `deleted`), a variable (by name, never by value), a need's key, a tool's output, the command, the flags, the directory, the isolation, a Go module, a package or the external closure, in that order. With a hit it says which cache holds the key; with no earlier entry it says so. `--against <run>` compares with the entry that run stored; `--against remote` only says whether the remote holds the key, because a remote entry keeps no components. `run --why` prints the first change next to each miss. `--json` prints `{"schema": 1, "gate", "against", "tasks": [{"task", "key", "status", "held", "decision", "reason", "previous", "differences": [{"class", "name", "change", "line"}]}]}`; see `shinsoku schema explain`.
+
+The components are written to `.shinsoku/cache/components/` only when a miss passes and its entry is stored, never on a hit, and never read by a run. They hold names and short digests: a file path and a 16-character digest, a variable name and a digest of its value, never the value. The listing of files stops at 256 KiB and says when a change lies beyond it; the latest 8 entries of each task are kept; `cache clear` removes them.
+
+## Run records
+
+Every run writes `.shinsoku/runs/<run>/report.json` and one log per task.
+
+`shinsoku report [run]` prints a run. The default is the latest.
