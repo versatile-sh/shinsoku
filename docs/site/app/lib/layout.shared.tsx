@@ -37,5 +37,5 @@ export const docsOptions = (lang: Lang) =>
     nav: { title: <Logo />, url: homeOf(lang), mode: 'top' as const },
     themeSwitch: { enabled: false },
     searchToggle: { enabled: false },
-    i18n: false,
+    slots: { languageSelect: false as const },
   }) satisfies BaseLayoutProps & { nav: { mode: 'top' } };
